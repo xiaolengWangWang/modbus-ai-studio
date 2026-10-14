@@ -33,6 +33,33 @@ type Point struct {
 	Max    *float64       `json:",omitempty"`
 	Enum   map[int]string `json:",omitempty"` // 状态类点的取值含义
 	Len    int            `json:",omitempty"` // STRING 的字符数（字节数）
+	Bit    *int           `json:",omitempty"` // 寄存器里的位（0–15）：4x0001#3 这种位点，类型是 BOOL
+}
+
+// BitIndex 返回位点在寄存器里的位号；不是位点时 ok 为 false。
+func (p Point) BitIndex() (bit int, ok bool) {
+	if p.Bit == nil {
+		return 0, false
+	}
+	return *p.Bit, true
+}
+
+// Ref 是点的地址写法：40001、30005，位点写成 40001#3。
+func (p Point) Ref() string {
+	ref := modbus.Reference(p.Area, p.Offset)
+	if b, ok := p.BitIndex(); ok {
+		ref += "#" + strconv.Itoa(b)
+	}
+	return ref
+}
+
+// Key 是点在点表里的位置。
+func (p Point) Key() Key {
+	k := Key{Area: p.Area, Offset: p.Offset}
+	if b, ok := p.BitIndex(); ok {
+		k.Bit = b + 1
+	}
+	return k
 }
 
 // TypeString 是点表里的字符串类型：每个寄存器两个字符，高字节在前（字节序 AB），BA 表示每个寄存器内字节交换。
@@ -41,8 +68,11 @@ const TypeString modbus.DataType = "STRING"
 // MaxStringLen 是字符串点的最大字符数，一次读取最多 125 个寄存器。
 const MaxStringLen = 240
 
-// regs 返回点占用的寄存器数。
+// regs 返回点占用的寄存器数。位点占它所在的那一个寄存器（同一个寄存器上可以有 16 个位点）。
 func (p Point) Regs() int {
+	if p.Bit != nil {
+		return 1
+	}
 	if p.Type == TypeString {
 		return (p.Len + 1) / 2
 	}
@@ -73,6 +103,7 @@ func (p Point) Limits() (lo, hi float64, ok bool) {
 type Key struct {
 	Area   modbus.Area
 	Offset uint16
+	Bit    int // 位点是位号 + 1；整个寄存器（或线圈）的点是 0
 }
 
 // Table 是一个工作区的点表。每个主窗口各有一份，初始为空。
@@ -81,14 +112,56 @@ type Table map[Key]Point
 func NewTable(ps []Point) Table {
 	t := Table{}
 	for _, p := range ps {
-		t[Key{p.Area, p.Offset}] = p
+		t[p.Key()] = p
 	}
 	return t
 }
 
+// Get 返回从 off 开始的整寄存器（或线圈）点；位点用 Bits 取。
 func (t Table) Get(area modbus.Area, off uint16) (Point, bool) {
-	p, ok := t[Key{area, off}]
+	p, ok := t[Key{Area: area, Offset: off}]
 	return p, ok
+}
+
+// SplitBitRef 拆出地址里寄存器的位号：40001#3、4x0001#3、40001.3；没有位号时 ok 为 false。
+func SplitBitRef(s string) (addr string, bit int, ok bool, err error) {
+	return splitBit(strings.TrimSpace(s), "BOOL")
+}
+
+// Find 按地址找点：40001、4x0001、346（原始 Offset 按保持寄存器），位点写 40001#3 或 40001.3。
+func (t Table) Find(ref string) (Point, bool) {
+	addr, bit, hasBit, err := splitBit(strings.TrimSpace(ref), "BOOL")
+	if err != nil {
+		return Point{}, false
+	}
+	cands, err := modbus.ParseAddress(addr)
+	if err != nil {
+		return Point{}, false
+	}
+	for _, c := range cands {
+		k := Key{Area: c.Area, Offset: c.Offset}
+		if k.Area == modbus.AreaNone {
+			k.Area = modbus.AreaHoldingRegisters
+		}
+		if hasBit {
+			k.Bit = bit + 1
+		}
+		if p, ok := t[k]; ok {
+			return p, true
+		}
+	}
+	return Point{}, false
+}
+
+// Bits 按位号返回寄存器 off 上的全部位点。
+func (t Table) Bits(area modbus.Area, off uint16) []Point {
+	var out []Point
+	for b := 1; b <= 16; b++ {
+		if p, ok := t[Key{Area: area, Offset: off, Bit: b}]; ok {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // cover 返回占用 off 的多寄存器点（32 位或字符串）：off 是它的第 2 个及以后的寄存器。
@@ -114,10 +187,14 @@ func (t Table) List() []Point {
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Area != out[j].Area {
-			return out[i].Area < out[j].Area
+		a, b := out[i].Key(), out[j].Key()
+		if a.Area != b.Area {
+			return a.Area < b.Area
 		}
-		return out[i].Offset < out[j].Offset
+		if a.Offset != b.Offset {
+			return a.Offset < b.Offset
+		}
+		return a.Bit < b.Bit
 	})
 	return out
 }
@@ -150,6 +227,20 @@ func ParseType(s string) (modbus.DataType, bool) {
 func (p *Point) Normalize() error {
 	if p.Scale == 0 {
 		p.Scale = 1
+	}
+	if b, ok := p.BitIndex(); ok {
+		switch {
+		case b < 0 || b > 15:
+			return fmt.Errorf("位号 %d 应为 0–15", b)
+		case p.Area != modbus.AreaHoldingRegisters && p.Area != modbus.AreaInputRegisters:
+			return errors.New("线圈、离散输入本身就是位，只有 3x、4x 寄存器的点能写 #位号")
+		case p.Type != modbus.TypeBool:
+			return fmt.Errorf("位点的类型应为 BOOL，不是 %s", p.Type)
+		case p.RW && p.Area != modbus.AreaHoldingRegisters:
+			return fmt.Errorf("%s 是输入寄存器的位，只能读", p.Ref())
+		}
+		p.Order, p.Scale = modbus.OrderAB, 1
+		return nil
 	}
 	if (p.Area == modbus.AreaCoils || p.Area == modbus.AreaDiscreteInputs) && (p.Type == TypeString || p.Type.Registers() != 1) {
 		return fmt.Errorf("%s 位区只能使用 BOOL 或 16 位整数类型", p.Area.Prefix())
@@ -322,23 +413,33 @@ type overlapError string
 func (e overlapError) Error() string { return string(e) }
 
 // add 加入一个点，与已有的点重复或重叠时报错，说明是和哪个点冲突。
+// 同一个寄存器上可以有 16 个位点（位号不同），但不能再有占这个寄存器的整寄存器点。
 func (t Table) Add(p Point) error {
-	ref := modbus.Reference(p.Area, p.Offset)
+	ref := p.Ref()
 	if int(p.Offset)+p.Regs() > 0x10000 {
 		return fmt.Errorf("%s 占用 %d 个地址，超出协议地址范围", ref, p.Regs())
 	}
-	if prev, dup := t.Get(p.Area, p.Offset); dup {
+	if prev, dup := t[p.Key()]; dup {
 		return overlapError(fmt.Sprintf("地址 %s 与“%s”重复", ref, prev.Name))
+	}
+	_, isBit := p.BitIndex()
+	if prev, ok := t.Get(p.Area, p.Offset); ok && isBit {
+		return overlapError(fmt.Sprintf("地址 %s 所在的寄存器已经是“%s”（%s），不能再按位定义", ref, prev.Name, prev.Type))
 	}
 	if prev, ok := t.Cover(p.Area, p.Offset); ok {
 		return overlapError(fmt.Sprintf("地址 %s 被“%s”占用：它是 %s，占 %s", ref, prev.Name, prev.Type, modbus.ReferenceSpan(prev.Area, prev.Offset, prev.Regs())))
+	}
+	for k := 0; k < p.Regs() && !isBit; k++ {
+		if bits := t.Bits(p.Area, p.Offset+uint16(k)); len(bits) > 0 {
+			return overlapError(fmt.Sprintf("%s 占用的寄存器 %s 已经按位定义了“%s”等 %d 个位点", ref, modbus.Reference(p.Area, p.Offset+uint16(k)), bits[0].Name, len(bits)))
+		}
 	}
 	for k := 1; k < p.Regs(); k++ {
 		if next, ok := t.Get(p.Area, p.Offset+uint16(k)); ok {
 			return overlapError(fmt.Sprintf("%s 占用 %d 个寄存器，其中 %s 已经是“%s”", ref, p.Regs(), modbus.Reference(p.Area, next.Offset), next.Name))
 		}
 	}
-	t[Key{p.Area, p.Offset}] = p
+	t[p.Key()] = p
 	return nil
 }
 
@@ -498,18 +599,35 @@ func formulaScale(f string) (scale string, ok bool) {
 
 func parsePoint(get func(string) string, attrTable bool) (Point, error) {
 	p := Point{Name: get("名称"), Scale: 1, Unit: get("单位")}
-	addr := strings.TrimSpace(get("地址"))
+	addr, typText := strings.TrimSpace(get("地址")), strings.TrimSpace(get("类型"))
+	// 地址和类型写在一格里：4x0001#0:BOOL（平台导出的写法），类型列可以空着
+	if a, t, ok := strings.Cut(strings.ReplaceAll(addr, "：", ":"), ":"); ok {
+		addr = strings.TrimSpace(a)
+		if typText == "" {
+			typText = strings.TrimSpace(t)
+		}
+	}
+	addr, bit, hasBit, err := splitBit(addr, typText)
+	if err != nil {
+		return p, err
+	}
+	if hasBit && typText == "" {
+		typText = "BOOL"
+	}
+	if hasBit && attrTable && strings.HasPrefix(strings.ToLower(addr), "0x") {
+		return p, errors.New("0x 是线圈，线圈本身就是位，地址不用写位号")
+	}
 	var cands []modbus.AddressCandidate
-	var err error
 	// 线圈写法：设备属性表里的 0xNNNN，以及 BOOL 点的 0xNNNN、00001。其他类型的 0x 开头仍按十六进制 Offset，
-	// 旧点表里的 0x0001,温度,INT16 含义不变
-	isBool := typeAliases[strings.ToUpper(get("类型"))] == modbus.TypeBool
+	// 旧点表里的 0x0001,温度,INT16 含义不变。带位号的是寄存器里的位，不是线圈
+	isBool := typeAliases[strings.ToUpper(typText)] == modbus.TypeBool
 	s := strings.ToLower(addr)
 	digits := func(s string) bool {
 		return s != "" && strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) < 0
 	}
 	coil := ""
 	switch {
+	case hasBit:
 	case (attrTable || isBool) && strings.HasPrefix(s, "0x") && digits(s[2:]):
 		coil = s[2:]
 	case isBool && (len(s) == 5 || len(s) == 6) && s[0] == '0' && digits(s):
@@ -543,11 +661,14 @@ func parsePoint(get func(string) string, attrTable bool) (Point, error) {
 	if p.Name == "" {
 		return p, errors.New("名称不能为空")
 	}
-	t, ok := typeAliases[strings.ToUpper(get("类型"))]
+	t, ok := typeAliases[strings.ToUpper(typText)]
 	if !ok {
-		return p, fmt.Errorf("类型“%s”不认识，应为 BOOL、INT16、UINT16、INT32、UINT32、FLOAT32、INT64、UINT64、FLOAT64、STRING", get("类型"))
+		return p, fmt.Errorf("类型“%s”不认识，应为 BOOL、INT16、UINT16、INT32、UINT32、FLOAT32、INT64、UINT64、FLOAT64、STRING", typText)
 	}
 	p.Type = t
+	if hasBit {
+		p.Bit = &bit
+	}
 	if (p.Area == modbus.AreaCoils || p.Area == modbus.AreaDiscreteInputs) && (t == TypeString || t.Registers() != 1) {
 		return p, fmt.Errorf("%s 位区只能使用 BOOL 或 16 位整数类型", p.Area.Prefix())
 	}
@@ -605,5 +726,30 @@ func parsePoint(get func(string) string, attrTable bool) (Point, error) {
 			p.Enum[n] = strings.TrimSpace(v)
 		}
 	}
+	if hasBit {
+		return p, p.Normalize() // 位号、数据区、类型；位点不用字节序和倍率
+	}
 	return p, nil
+}
+
+// splitBit 拆出地址里寄存器的位号：4x0001#3、40001#3、40001.3。typ 是这个点的类型：
+// 类型写明不是 BOOL 时，小数点写法按普通地址处理（Excel 里的 40001.0 还是 40001），免得旧点表变了含义。
+// Excel 会把 40001.10 存成数字 40001.1（第 1 位），第 10–15 位要用 # 写法。
+func splitBit(addr, typ string) (string, int, bool, error) {
+	i := strings.LastIndexAny(addr, "#.")
+	if i < 0 {
+		return addr, 0, false, nil
+	}
+	head, tail := addr[:i], addr[i+1:]
+	if addr[i] == '.' && typ != "" && typeAliases[strings.ToUpper(typ)] != modbus.TypeBool {
+		if strings.Trim(tail, "0") == "" {
+			return head, 0, false, nil // 40001.0
+		}
+		return addr, 0, false, fmt.Errorf("地址“%s”：只有 BOOL 点能写位号", addr)
+	}
+	n, err := strconv.Atoi(tail)
+	if err != nil || n < 0 || n > 15 || head == "" {
+		return addr, 0, false, fmt.Errorf("地址“%s”的位号应为 0–15，写成 4x0001#3、40001#3 或 40001.3", addr)
+	}
+	return head, n, true, nil
 }

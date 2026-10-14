@@ -433,7 +433,7 @@ function openWrite(t, row) {
   if (row) f.address.value = coil ? String(row.offset) : row.ref;
   setupTypes(f.type, f.order, row ? row.type : f.type.value || 'UINT16', row ? row.order : f.order.value);
   if (row) f.scale.value = row.scale || 1;
-  f.value.value = row ? row.value : '';
+  f.value.value = row ? String(row.value).split(' ')[0] : ''; // 去掉枚举含义：1 运行 → 1
   updateWriteFields();
   $('write-result').hidden = true;
   $('write-error').textContent = '';
@@ -445,6 +445,7 @@ function updateWriteFields() {
   const f = $('write-form').elements;
   const coil = f.target.value === 'coil';
   $('write-form').querySelectorAll('.reg-only').forEach((el) => { el.hidden = coil; });
+  $('write-bit-note').hidden = coil || !f.address.value.includes('#');
   // 占多个寄存器的类型（32 / 64 位）只能用 16
   const opts = coil ? [['0', '自动（05）'], ['5', '05 写单个线圈'], ['15', '15 写多个线圈']]
     : WIDTH[f.type.value] ? [['0', '自动（16）'], ['16', '16 写多个寄存器']]
@@ -1104,6 +1105,7 @@ function bind() {
   const wf = $('write-form');
   wf.elements.target.onchange = updateWriteFields;
   wf.elements.type.addEventListener('change', updateWriteFields); // onchange 留给 setupTypes 换字节序
+  wf.elements.address.addEventListener('input', updateWriteFields); // 地址带 #位号 时说明按位写
   wf.addEventListener('submit', (e) => {
     if (e.submitter && e.submitter.value === 'write') { e.preventDefault(); doWrite(); }
   });

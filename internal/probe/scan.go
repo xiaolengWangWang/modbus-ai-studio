@@ -56,10 +56,13 @@ func PointDef(pts pointTable, d Def) (Def, []Segment, bool) {
 	var segs []Segment
 	for _, p := range ps {
 		n := p.Regs()
-		if k := len(segs); k > 0 && int(p.Offset) == end && segs[k-1].N+n <= d.maxQty() {
+		switch k := len(segs); {
+		case k > 0 && int(p.Offset)+n <= end: // 同一个寄存器上的另一个位点：寄存器已经在这一段里
+			segs[k-1].Points = append(segs[k-1].Points, p)
+		case k > 0 && int(p.Offset) == end && segs[k-1].N+n <= d.maxQty():
 			segs[k-1].N += n
 			segs[k-1].Points = append(segs[k-1].Points, p)
-		} else {
+		default:
 			segs = append(segs, Segment{Start: int(p.Offset) - first, N: n, Points: []point{p}})
 		}
 		end = max(end, int(p.Offset)+n)

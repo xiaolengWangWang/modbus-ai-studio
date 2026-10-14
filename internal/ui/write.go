@@ -63,6 +63,10 @@ func (ws *Workspace) showWrite(w *readWindow) {
 	case d.Function == modbus.FuncReadCoils:
 		ws.showCoilWrite(w, off)
 	case d.Kind == kindPoint:
+		if bits := writableBits(w.bitPoints(off)); len(bits) > 0 {
+			ws.showBitWrite(w, off, bits)
+			return
+		}
 		if p, ok := ws.points.Get(modbus.AreaHoldingRegisters, off); ok {
 			ws.showPointWrite(w, p)
 			return
@@ -84,7 +88,11 @@ func (ws *Workspace) writeForm(title string, fields []*widget.FormItem, build fu
 	update = func() {
 		spec, notes, err := build()
 		var lines []string
-		if err == nil {
+		if b := spec.target.Bit; err == nil && b != nil {
+			// 按位写要先读整个寄存器才知道写回什么，这里只能说明怎么写
+			lines = append(lines, fmt.Sprintf("寄存器  %s 第 %d 位 = %d：先读整个寄存器，只改这一位，用 FC06 写回",
+				modbus.Reference(modbus.AreaHoldingRegisters, spec.target.Address), *b, spec.regs[0]))
+		} else if err == nil {
 			req := control.WriteRequest(spec.target, spec.regs)
 			if pdu, perr := req.PDU(); perr == nil && ws.session != nil {
 				if spec.target.Area != modbus.AreaCoils {
@@ -203,6 +211,75 @@ func (ws *Workspace) showPointWrite(w *readWindow, p point) {
 	update := ws.writeForm(fmt.Sprintf("写入 %s %s", addrSpan(p.Offset, p.Type.Registers()), p.Name), fields, build)
 	value.OnChanged = func(string) { update() }
 	order.OnChanged = func(string) { update() }
+}
+
+// showBitWrite 写寄存器里的一位（点表里 4x0001#3 这种位点）：选哪一位、写 0 还是 1。
+// 先读整个寄存器，只改这一位，用 FC06 写回，回读只看这一位（control.Target.Bit）。
+func (ws *Workspace) showBitWrite(w *readWindow, off uint16, bits []point) {
+	regs, _, _ := w.snapshot()
+	i := int(off - w.def.Start)
+	has := i < len(regs)
+	ref := modbus.Reference(modbus.AreaHoldingRegisters, off)
+	opts := make([]string, len(bits))
+	for k, p := range bits {
+		b, _ := p.BitIndex()
+		cur := "—"
+		if has {
+			cur, _, _ = pointText(p, regs[i:i+1])
+		}
+		opts[k] = fmt.Sprintf("#%d %s（当前 %s）", b, p.Name, cur)
+	}
+	which, value := widget.NewSelect(opts, nil), widget.NewSelect(nil, nil)
+	chosen := func() point {
+		for k, o := range opts {
+			if o == which.Selected {
+				return bits[k]
+			}
+		}
+		return bits[0]
+	}
+	var update func()
+	which.OnChanged = func(string) {
+		p := chosen()
+		value.Options = []string{formatEng(p, 0), formatEng(p, 1)} // 带枚举含义：0 停止、1 运行
+		v := 1.0                                                   // 预填和当前相反的值
+		if has {
+			if cur, _, err := decodePoint(p, regs[i:i+1]); err == nil {
+				v = 1 - cur
+			}
+		}
+		value.SetSelected(value.Options[int(v)])
+		if update != nil {
+			update()
+		}
+	}
+	which.SetSelected(opts[0])
+	build := func() (writeSpec, []string, error) {
+		p := chosen()
+		b, _ := p.BitIndex()
+		t := control.Target{Slave: w.def.Slave, Area: modbus.AreaHoldingRegisters, Address: off, Type: modbus.TypeBool,
+			ReadOrder: modbus.OrderAB, Scaling: modbus.Scaling{Scale: 1}, Bit: &b}
+		spec := writeSpec{title: p.Name, target: t, format: func(v float64) string { return formatEng(p, v) }}
+		v := 0.0
+		if value.SelectedIndex() == 1 {
+			v = 1
+		}
+		regs, _, err := control.Encode(t, v)
+		spec.regs, spec.value = regs, v
+		notes := []string{fmt.Sprintf("只改第 %d 位：读到的其他位原样写回。读和写之间设备改了别的位会被覆盖", b)}
+		return spec, notes, err
+	}
+	cur := "—"
+	if has {
+		cur = fmt.Sprintf("0x%04X · %s", regs[i], formatReg(kindBinary, regs[i]))
+	}
+	fields := []*widget.FormItem{
+		widget.NewFormItem("位", which),
+		widget.NewFormItem("目标值", value),
+		widget.NewFormItem("寄存器", widget.NewLabel(fmt.Sprintf("%s · Slave %d · 当前 %s", ref, w.def.Slave, cur))),
+	}
+	update = ws.writeForm(fmt.Sprintf("按位写入 %s", ref), fields, build)
+	value.OnChanged = func(string) { update() }
 }
 
 // showRegisterWrite 按窗口的显示格式写原始值：Signed / Unsigned / Hex / Binary 写 1 个寄存器，32 位格式写 2 个，64 位格式写 4 个。
@@ -386,6 +463,10 @@ func (ws *Workspace) showReport(spec writeSpec, rep control.Report) {
 	original := spec.showRegs(rep.OriginalRegs, t.ReadOrder, rep.Original)
 	if rep.OriginalRegs != nil {
 		lines = append(lines, "原值："+original, "目标："+spec.showRegs(spec.regs, t.EncodeOrder(), spec.value), "协议写入："+proto)
+		if t.Bit != nil && len(rep.Written) == 1 {
+			lines = append(lines, fmt.Sprintf("写回：%s = 0x%04X（只改第 %d 位，原来 0x%04X）",
+				modbus.Reference(modbus.AreaHoldingRegisters, t.Address), rep.Written[0], *t.Bit, rep.OriginalRegs[0]))
+		}
 	}
 	for _, rb := range rep.Readbacks {
 		if rb.Err != nil {

@@ -340,6 +340,8 @@ func describeRegisters(w *fieldWriter, area modbus.Area, addr int, b []byte) {
 					meaning += fmt.Sprintf(" · %s %s %s", pt.Name, formatEng(pt, eng), pt.Unit)
 				}
 			}
+		} else if bits := w.pts.Bits(area, uint16(off)); len(bits) > 0 {
+			meaning += " · " + bitValues(bits, v) // 寄存器里的位点逐个写出
 		}
 		w.add(modbus.Reference(area, uint16(off)), b[i:i+2], "%s", meaning)
 	}

@@ -95,3 +95,37 @@ func TestTableErrorUsesSharedDiagnosis(t *testing.T) {
 		}
 	}
 }
+
+// 寄存器里的位点：导入 40353#0、一格里写的 40353#1:BOOL，读出 0 / 1；按位写只改这一位，用 FC06 写回整个寄存器。
+func TestBitPointsReadWrite(t *testing.T) {
+	e := newEnv(t)
+	e.login()
+	if code := e.call("POST", "/api/demo", nil, nil); code != 200 {
+		t.Fatalf("示例 %d", code)
+	}
+	table := "地址,名称,类型,读写,枚举\n" + // 示例里 40353 是运行模式，值为 1
+		"40353#0,自动位,BOOL,R,0=手动;1=自动\n" +
+		"40353#1:BOOL,测试位,,RW,\n"
+	var res importView
+	if code := e.call("POST", "/api/points", importRequest{Name: "位点.csv", Data: []byte(table)}, &res); code != 200 || res.Points != 2 || res.Tables != 1 {
+		t.Fatalf("导入 %d：%+v", code, res)
+	}
+	e.wait("按位读出", func(st stateView) bool {
+		r0, ok0 := rowByName(st, "自动位")
+		r1, ok1 := rowByName(st, "测试位")
+		return ok0 && ok1 && r0.Value == "1 自动" && r1.Value == "0" && r0.Ref == "40353#0" && r1.Writable && !r0.Writable
+	})
+
+	var w writeResult
+	if code := e.call("POST", "/api/write", writeRequest{Slave: 1, Address: "40353#1", Type: "BOOL", Value: "1"}, &w); code != 200 || w.Result != "PASS" ||
+		w.Written != "0003" || w.Original != "0" || w.Target != "1" {
+		t.Fatalf("按位写 %d：%+v", code, w)
+	}
+	e.wait("写入后读出", func(st stateView) bool { r, _ := rowByName(st, "测试位"); return r.Value == "1" })
+	if code := e.call("POST", "/api/write", writeRequest{Slave: 1, Address: "40353#1", Type: "BOOL", Value: "1", Function: 16}, nil); code != 400 {
+		t.Errorf("按位写只能用 06：%d", code)
+	}
+	if code := e.call("POST", "/api/write", writeRequest{Slave: 1, Address: "40353#16", Type: "BOOL", Value: "1"}, nil); code != 400 {
+		t.Errorf("位号超出应拒绝：%d", code)
+	}
+}

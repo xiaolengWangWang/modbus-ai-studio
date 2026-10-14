@@ -46,7 +46,7 @@ func PointText(d Def, res []int8, segs []Segment) (text, summary string, bad int
 			counts[st]++
 			segCounts[st]++
 			if st < 0 {
-				badLines = append(badLines, fmt.Sprintf("  %s %s（%s）：%s", modbus.Reference(d.area(), p.Offset), p.Name, p.Type, probeStateName[st]))
+				badLines = append(badLines, fmt.Sprintf("  %s %s（%s）：%s", p.Ref(), p.Name, p.Type, probeStateName[st]))
 			}
 		}
 		points += len(s.Points)
@@ -177,7 +177,7 @@ func OutputFor(d Def, res []int8, stopErr error, segs ...Segment) (Output, int, 
 		for _, s := range segs {
 			for _, p := range s.Points {
 				if st := pointState(d, res, p); st < 0 {
-					out.CSVRows = append(out.CSVRows, []string{modbus.Reference(d.area(), p.Offset), fmt.Sprint(p.Offset), p.Name, string(p.Type), fmt.Sprint(p.Regs()), probeStateName[st]})
+					out.CSVRows = append(out.CSVRows, []string{p.Ref(), fmt.Sprint(p.Offset), p.Name, string(p.Type), fmt.Sprint(p.Regs()), probeStateName[st]})
 				}
 			}
 		}
@@ -213,7 +213,7 @@ func EachPointOutput(d Def, checks []PointCheck, segs []Segment, stopErr error) 
 		CSVHeader: []string{"地址", "Offset", "名称", "类型", "寄存器数", "整段读取", "整段返回原始字", "单独读取", "整段有返回、单独读不通"}}
 	for _, c := range checks {
 		if c.Single < 0 {
-			out.CSVRows = append(out.CSVRows, []string{modbus.Reference(d.area(), c.Offset), fmt.Sprint(c.Offset), c.Name, string(c.Type), fmt.Sprint(c.Regs()),
+			out.CSVRows = append(out.CSVRows, []string{c.Ref(), fmt.Sprint(c.Offset), c.Name, string(c.Type), fmt.Sprint(c.Regs()),
 				probeStateName[c.Batch], wordsText(c.Words), probeStateName[c.Single], map[bool]string{true: "是", false: "否"}[c.Contradicts()]})
 		}
 	}
@@ -244,7 +244,7 @@ func EachPointText(d Def, checks []PointCheck, segs []Segment) (text, summary st
 		if c.Single >= 0 {
 			continue
 		}
-		line := fmt.Sprintf("  %s %s（%s）：单独读取%s", modbus.Reference(d.area(), c.Offset), c.Name, c.Type, probeStateName[c.Single])
+		line := fmt.Sprintf("  %s %s（%s）：单独读取%s", c.Ref(), c.Name, c.Type, probeStateName[c.Single])
 		if c.Contradicts() {
 			contra = append(contra, line+"；整段返回 "+wordsText(c.Words))
 			if c.AllZero() {

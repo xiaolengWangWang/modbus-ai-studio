@@ -43,6 +43,7 @@ type PointConfig struct {
 	Max      *float64       `json:"max,omitempty"`
 	Enum     map[int]string `json:"enum,omitempty"`   // 状态类点的取值含义，例如 0=停止
 	Len      int            `json:"length,omitempty"` // STRING 的字符数
+	Bit      *int           `json:"bit,omitempty"`    // 寄存器里的位（0–15）：4x0001#3 这种位点，类型是 BOOL
 }
 
 // point 把配置换成点表的点，补全默认值并检查。
@@ -52,14 +53,14 @@ func (pc PointConfig) point(area modbus.Area) (points.Point, error) {
 		return points.Point{}, fmt.Errorf("不支持的数据类型 %q", pc.Type)
 	}
 	p := points.Point{Area: area, Offset: pc.Offset, Name: pc.Name, Type: t, Order: modbus.ByteOrder(pc.Order), Scale: pc.Scale,
-		Unit: pc.Unit, RW: pc.Writable, Min: pc.Min, Max: pc.Max, Enum: pc.Enum, Len: pc.Len}
+		Unit: pc.Unit, RW: pc.Writable, Min: pc.Min, Max: pc.Max, Enum: pc.Enum, Len: pc.Len, Bit: pc.Bit}
 	return p, p.Normalize()
 }
 
 // configOf 是点在接口里的写法。
 func configOf(p points.Point) PointConfig {
 	return PointConfig{Offset: p.Offset, Name: p.Name, Type: string(p.Type), Order: string(p.Order), Scale: p.Scale, Unit: p.Unit,
-		Writable: p.RW, Min: p.Min, Max: p.Max, Enum: p.Enum, Len: p.Len}
+		Writable: p.RW, Min: p.Min, Max: p.Max, Enum: p.Enum, Len: p.Len, Bit: p.Bit}
 }
 
 // RowView 是读取表的一行。Type / Order / Scale 供页面预填写入。
@@ -389,7 +390,7 @@ func (t *table) decode(resp *modbus.Response) []RowView {
 	rows := make([]RowView, 0, len(t.points))
 	for _, p := range t.points {
 		i := int(p.Offset - t.start)
-		row := RowView{Ref: modbus.Reference(area, p.Offset), Offset: int(p.Offset), Name: p.Name, Unit: p.Unit,
+		row := RowView{Ref: p.Ref(), Offset: int(p.Offset), Name: p.Name, Unit: p.Unit,
 			Type: string(p.Type), Order: string(p.Order), Scale: p.Scale, Writable: p.RW}
 		var regs []uint16
 		if t.fn == modbus.FuncReadCoils || t.fn == modbus.FuncReadDiscreteInputs {

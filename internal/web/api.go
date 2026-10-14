@@ -263,10 +263,22 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	area, dt, order := modbus.AreaHoldingRegisters, modbus.TypeUint16, modbus.OrderAB
 	allowed := []int{0, 6, 16}
-	if in.Coil {
-		area, allowed = modbus.AreaCoils, []int{0, 5, 15}
-	} else {
-		var err error
+	// 寄存器里的位：地址写 40001#3。先读整个寄存器，只改这一位，用 FC06 写回
+	addr, bitNo, isBit, err := points.SplitBitRef(in.Address)
+	var bit *int
+	switch {
+	case in.Coil:
+		area, allowed, addr = modbus.AreaCoils, []int{0, 5, 15}, in.Address
+	case err != nil:
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	case isBit:
+		if in.Function != 0 && in.Function != 6 {
+			writeError(w, http.StatusBadRequest, "写寄存器的位只能用 06：先读整个寄存器，只改这一位再写回")
+			return
+		}
+		bit, dt, order = &bitNo, modbus.TypeBool, modbus.OrderAB
+	default:
 		if dt, order, err = parseType(in.Type, in.Order); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -276,7 +288,7 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "功能码与写入对象不符：寄存器用 06 / 16（多个寄存器只能 16），线圈用 05 / 15")
 		return
 	}
-	off, err := resolveAddress(in.Address, area)
+	off, err := resolveAddress(addr, area)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -286,7 +298,7 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 		scale = 1
 	}
 	target := control.Target{Slave: byte(in.Slave), Area: area, Address: off, Type: dt, ReadOrder: order,
-		Scaling: modbus.Scaling{Scale: scale}, Function: modbus.FunctionCode(in.Function)}
+		Scaling: modbus.Scaling{Scale: scale}, Function: modbus.FunctionCode(in.Function), Bit: bit}
 	regs, _, rounded, err := control.EncodeText(target, in.Value)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -305,14 +317,18 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 		if in.Coil {
 			return strconv.Itoa(int(regs[0]))
 		}
-		v, _, err := points.Point{Type: dt, Order: order, Scale: scale}.Text(regs) // 和读取表、桌面版同样的格式
+		v, _, err := points.Point{Type: dt, Order: order, Scale: scale, Bit: bit}.Text(regs) // 和读取表、桌面版同样的格式
 		if err != nil {
 			return "—"
 		}
 		return v
 	}
+	targetText := show(regs)
+	if bit != nil {
+		targetText = strconv.Itoa(int(regs[0])) // regs 是这一位的值；写回的整个寄存器在 Written 里
+	}
 	out := writeResult{Result: string(rep.Result), Text: resultText[rep.Result], Hint: rep.Hint, Rounded: rounded,
-		Written: hexRegs(rep.Written), Original: show(rep.OriginalRegs), Target: show(regs), Readbacks: []readbackView{}}
+		Written: hexRegs(rep.Written), Original: show(rep.OriginalRegs), Target: targetText, Readbacks: []readbackView{}}
 	if rep.WriteErr != nil {
 		out.WriteError = explain(rep.WriteErr)
 	}
@@ -324,6 +340,9 @@ func (s *Server) handleWrite(w http.ResponseWriter, r *http.Request) {
 		out.Readbacks = append(out.Readbacks, v)
 	}
 	ref := modbus.Reference(area, off)
+	if bit != nil {
+		ref += fmt.Sprintf("#%d", *bit)
+	}
 	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "WRITE", Detail: fmt.Sprintf("Slave %d %s = %s：%s", in.Slave, ref, strings.TrimSpace(in.Value), out.Text)})
 	s.changed()
 	writeJSON(w, http.StatusOK, out)

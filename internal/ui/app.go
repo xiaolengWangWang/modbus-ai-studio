@@ -94,14 +94,14 @@ type Workspace struct {
 	pauseAllBtn   *widget.Button
 	readOnlyCheck *widget.Check
 
-	session       *session
-	connecting    bool
-	connErr       string // 上次连接失败的原因，重试时清空。
-	probeRunning  bool   // 检测及停止清理期间，同一工作区只允许一次检测
-	scanRunning   bool   // 正在搜索站号，读取窗口显示“搜索站号中”
+	session      *session
+	connecting   bool
+	connErr      string // 上次连接失败的原因，重试时清空。
+	probeRunning bool   // 检测及停止清理期间，同一工作区只允许一次检测
+	scanRunning  bool   // 正在搜索站号，读取窗口显示“搜索站号中”
 	// pollGate 读取窗口每次读取拿读锁；搜索站号拿写锁：等在途的读取结束、不再发新的，
 	// 不能直接取消在途的读取，设备照样会回，迟到的应答会撞上搜索的请求
-	pollGate sync.RWMutex
+	pollGate      sync.RWMutex
 	probeCancel   context.CancelFunc
 	importTask    *pointImportTask
 	workspaceBusy bool                     // 正在后台打开或保存工作区文件，同一时刻只做一件
@@ -382,7 +382,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 				ws.openHistory()
 			}
 		}),
-		widget.NewButtonWithIcon("新建主窗口", theme.ContentCopyIcon(), func() { ws.openNew() }), ws.readOnlyCheck)
+		ws.readOnlyCheck) // 新建主窗口在“文件 → 新建窗口”（Ctrl+N）：操作栏在 960 宽的窗口里要排成一行，读取区才够高
 	for _, o := range actions.Objects {
 		if b, ok := o.(*widget.Button); ok {
 			b.Importance = widget.LowImportance

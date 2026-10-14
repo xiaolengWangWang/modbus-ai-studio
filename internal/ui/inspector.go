@@ -212,6 +212,15 @@ func registerInsight(w *readWindow) []decodeRow {
 		decodeRow{Name: "寄存器", Hex: hexs(b), Meaning: fmt.Sprintf("Unsigned %d · Signed %d · Hex 0x%04X", r, int16(r), r)},
 		decodeRow{Name: "Binary", Meaning: formatReg(kindBinary, r)},
 	)
+	for _, bp := range w.bitPoints(off) { // 寄存器里的位点逐位列出
+		b, _ := bp.BitIndex()
+		text, _, _ := pointText(bp, []uint16{r})
+		access := "只读"
+		if bp.RW {
+			access = "可写"
+		}
+		rows = append(rows, decodeRow{Name: fmt.Sprintf("位 %d", b), Meaning: fmt.Sprintf("%s = %s · %s", bp.Name, text, access)})
+	}
 	sw := r>>8 | r<<8
 	rows = append(rows, decodeRow{Name: "BA 字节交换", Hex: hexs([]byte{b[1], b[0]}), Meaning: fmt.Sprintf("Unsigned %d · Signed %d", sw, int16(sw))})
 	rows = append(rows, decodeRow{Name: "ASCII", Hex: hexs(b), Meaning: asciiText(b)})

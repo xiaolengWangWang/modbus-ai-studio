@@ -154,7 +154,7 @@
           <option value="coil">线圈（0x）</option>
         </select>
       </label>
-      <label>地址 <input name="address" value="40001" required autocomplete="off"></label>
+      <label>地址 <input name="address" value="40001" required autocomplete="off" title="寄存器里的位写成 40001#3"></label>
       <label class="reg-only">数据类型 <select name="type"></select></label>
       <label class="reg-only">字节序 <select name="order"></select></label>
       <label class="reg-only">倍率 <input name="scale" type="number" step="any" value="1"></label>
@@ -162,6 +162,7 @@
       <label>写入值 <input name="value" required autocomplete="off"></label>
     </div>
     <p class="muted small">写入后在 0 ms、200 ms、1000 ms 回读，判断是否真正生效、是否被设备改回。</p>
+    <p class="muted small" id="write-bit-note" hidden>写的是寄存器里的一位：先读出整个寄存器，只改这一位，用 06 写回，回读只看这一位。读和写之间设备改了别的位会被覆盖。</p>
     <p class="error" id="write-error"></p>
     <div class="result" id="write-result" hidden></div>
     <div class="buttons">

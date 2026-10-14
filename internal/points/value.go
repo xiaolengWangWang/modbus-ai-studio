@@ -1,6 +1,7 @@
 package points
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"strconv"
@@ -13,7 +14,14 @@ import (
 func (p Point) Scaling() modbus.Scaling { return modbus.Scaling{Scale: p.Scale} }
 
 // Value 把点的寄存器解码为工程值，plausible 表示浮点结果像不像真实数据（字节序错了常常是天文数字）。
+// 位点传它所在的那一个寄存器，值是那一位的 0 或 1。
 func (p Point) Value(regs []uint16) (v float64, plausible bool, err error) {
+	if b, ok := p.BitIndex(); ok {
+		if len(regs) < 1 {
+			return 0, false, errors.New("没有寄存器")
+		}
+		return float64(regs[0] >> b & 1), true, nil
+	}
 	raw, err := modbus.DecodeRaw(p.Type, p.Order, regs)
 	if err != nil {
 		return 0, false, err
@@ -25,6 +33,7 @@ func (p Point) Value(regs []uint16) (v float64, plausible bool, err error) {
 // STRING 解成文字。线圈、离散输入的点把 0 / 1 当成一个寄存器传进来。
 func (p Point) Text(regs []uint16) (text string, plausible bool, err error) {
 	switch {
+	case p.Bit != nil:
 	case p.Type == TypeString:
 		return DecodeString(p.Order, regs), true, nil
 	case ExactInt(p.Type, p.Scaling()):

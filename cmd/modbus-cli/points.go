@@ -34,7 +34,7 @@ type pointInfo struct {
 }
 
 func infoOf(p points.Point) pointInfo {
-	return pointInfo{Name: p.Name, Address: modbus.Reference(p.Area, p.Offset), Type: string(p.Type), Order: string(p.Order),
+	return pointInfo{Name: p.Name, Address: p.Ref(), Type: string(p.Type), Order: string(p.Order),
 		Scale: p.Scale, Unit: p.Unit, RW: p.RW, Min: p.Min, Max: p.Max, Enum: p.Enum, Len: p.Len}
 }
 
@@ -69,7 +69,7 @@ func findPoint(t points.Table, name string) points.Point {
 	names := func(ps []points.Point) string {
 		var out []string
 		for _, p := range ps[:min(len(ps), 8)] {
-			out = append(out, p.Name+"（"+modbus.Reference(p.Area, p.Offset)+"）")
+			out = append(out, p.Name+"（"+p.Ref()+"）")
 		}
 		return strings.Join(out, "、")
 	}
@@ -83,16 +83,8 @@ func findPoint(t points.Table, name string) points.Point {
 	case len(partial) > 1:
 		fail("“%s”对上了 %d 个点：%s，写全名", name, len(partial), names(partial))
 	}
-	if cands, err := modbus.ParseAddress(name); err == nil {
-		for _, c := range cands {
-			area := c.Area
-			if area == modbus.AreaNone {
-				area = modbus.AreaHoldingRegisters
-			}
-			if p, ok := t.Get(area, c.Offset); ok {
-				return p
-			}
-		}
+	if p, ok := t.Find(name); ok {
+		return p
 	}
 	fail("点表里没有“%s”，运行 modbus-cli -points %s points 查看全部点", name, *pointsFile)
 	return points.Point{}
@@ -177,11 +169,11 @@ func runGet(ctx context.Context, names []string) {
 			if p.Area != r.Area || p.Offset < r.Start || int(p.Offset)+p.Regs() > int(r.Start)+r.Count {
 				continue
 			}
-			v := pointValue{Name: p.Name, Address: modbus.Reference(p.Area, p.Offset), Unit: p.Unit}
+			v := pointValue{Name: p.Name, Address: p.Ref(), Unit: p.Unit}
 			if err != nil {
 				v.Error = describe(rq, err)
 				res.OK = false
-				got[points.Key{Area: p.Area, Offset: p.Offset}] = v
+				got[p.Key()] = v
 				continue
 			}
 			i := int(p.Offset - r.Start)
@@ -209,11 +201,11 @@ func runGet(ctx context.Context, names []string) {
 				}
 			}
 			v.Value = text
-			got[points.Key{Area: p.Area, Offset: p.Offset}] = v
+			got[p.Key()] = v
 		}
 	}
 	for _, p := range selected { // 按点名或点表的顺序输出
-		res.Values = append(res.Values, got[points.Key{Area: p.Area, Offset: p.Offset}])
+		res.Values = append(res.Values, got[p.Key()])
 	}
 	res.ElapsedMS = time.Since(start).Milliseconds()
 	if !res.OK {
@@ -276,7 +268,7 @@ func runSet(ctx context.Context, name, text string) {
 	case p.Area != modbus.AreaCoils && p.Area != modbus.AreaHoldingRegisters:
 		fail("“%s”在 %s 区，只读", p.Name, p.Area.Prefix())
 	}
-	tg := control.Target{Slave: byte(*slave), Area: p.Area, Address: p.Offset, Type: p.Type, ReadOrder: p.Order, Scaling: p.Scaling()}
+	tg := control.Target{Slave: byte(*slave), Area: p.Area, Address: p.Offset, Type: p.Type, ReadOrder: p.Order, Scaling: p.Scaling(), Bit: p.Bit}
 	text = strings.TrimSpace(text)
 	var regs []uint16
 	var value float64
@@ -285,7 +277,7 @@ func runSet(ctx context.Context, name, text string) {
 		value = float64(k)
 		regs, _, err = control.Encode(tg, value)
 	} else {
-		if p.Area == modbus.AreaCoils {
+		if p.Area == modbus.AreaCoils || p.Bit != nil {
 			if v, ok := map[string]string{"on": "1", "off": "0", "true": "1", "false": "0"}[strings.ToLower(text)]; ok {
 				text = v
 			}
@@ -301,10 +293,10 @@ func runSet(ctx context.Context, name, text string) {
 	c := connect(ctx, 1)
 	defer c.Close()
 	rep := control.Verify(ctx, c, tg, regs, nil)
-	res := setResult{OK: rep.Result == control.ResultPass, Name: p.Name, Address: modbus.Reference(p.Area, p.Offset), Unit: p.Unit,
+	res := setResult{OK: rep.Result == control.ResultPass, Name: p.Name, Address: p.Ref(), Unit: p.Unit,
 		Original: p.Format(rep.Original), Target: p.Format(rep.Target), Result: string(rep.Result), Hint: rep.Hint, Readbacks: []readbackValue{}}
 	if rep.WriteErr != nil {
-		res.Hint = strings.TrimPrefix(res.Hint+"；写入："+describe(control.WriteRequest(tg, regs), rep.WriteErr), "；")
+		res.Hint = strings.TrimPrefix(res.Hint+"；写入："+describe(control.WriteRequest(tg, rep.Written), rep.WriteErr), "；")
 	}
 	for _, rb := range rep.Readbacks {
 		v := readbackValue{AtMS: rb.At.Milliseconds()}

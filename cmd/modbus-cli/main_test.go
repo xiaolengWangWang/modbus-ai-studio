@@ -251,3 +251,34 @@ func TestSetPoint(t *testing.T) {
 		t.Errorf("写后读：%v", v)
 	}
 }
+
+// 寄存器里的位点：40353 是运行模式（值为 1）。get 读出 0 / 1，set 只改这一位；按地址 40353#1 也能找到点。
+func TestBitPoints(t *testing.T) {
+	addr, _ := heatStation(t)
+	file := filepath.Join(t.TempDir(), "位点.csv")
+	table := "地址,名称,类型,读写,枚举\n" +
+		"40353#0,自动位,BOOL,R,0=手动;1=自动\n" +
+		"4x0353#1:BOOL,测试位,,RW,\n"
+	if err := os.WriteFile(file, []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v, code := jsonCLI(t, "-points", file, "points")
+	if list, _ := v["points"].([]any); code != 0 || len(list) != 2 || list[1].(map[string]any)["address"] != "40353#1" {
+		t.Fatalf("列出位点：%d %v", code, v)
+	}
+	v, code = jsonCLI(t, "-target", addr, "-points", file, "get")
+	got := values(v)
+	if code != 0 || got["自动位"]["value"] != "1 自动" || got["测试位"]["value"] != "0" || got["测试位"]["address"] != "40353#1" {
+		t.Fatalf("读位点：%d %v", code, v)
+	}
+	v, code = jsonCLI(t, "-target", addr, "-points", file, "set", "40353#1", "on")
+	if code != 0 || v["result"] != "PASS" || v["original"] != "0" || v["target"] != "1" {
+		t.Fatalf("按地址写位点：%d %v", code, v)
+	}
+	if v, _ := jsonCLI(t, "-target", addr, "-points", file, "get"); values(v)["测试位"]["value"] != "1" || values(v)["自动位"]["value"] != "1 自动" {
+		t.Errorf("只改了这一位，别的位不变：%v", v)
+	}
+	if v, code := jsonCLI(t, "-target", addr, "-points", file, "set", "测试位", "2"); code != 1 || !strings.Contains(v["error"].(string), "0 或 1") {
+		t.Errorf("位只能写 0 或 1：%d %v", code, v)
+	}
+}

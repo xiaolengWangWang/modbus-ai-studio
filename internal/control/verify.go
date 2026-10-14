@@ -24,9 +24,27 @@ type Target struct {
 	WriteOrder modbus.ByteOrder // 写入字节序，为空时与采集一致
 	Scaling    modbus.Scaling
 	Function   modbus.FunctionCode // FC06 或 FC16（线圈为 FC05 或 FC15）；为 0 时单个寄存器 / 线圈用 FC06 / FC05，否则 FC16
+	// Bit 是保持寄存器里的位（0–15）：值只有 0 / 1；写入时先读整个寄存器，只改这一位，用 FC06 写回，
+	// 回读只比较这一位。读和写之间设备改了别的位会被覆盖（Modbus 没有原子的改位请求，FC22 很多设备不支持）
+	Bit *int
 }
 
 func (t Target) coil() bool { return t.Area == modbus.AreaCoils }
+
+func (t Target) bit() (int, bool) {
+	if t.Bit == nil {
+		return 0, false
+	}
+	return *t.Bit, true
+}
+
+// withBit 把寄存器 reg 的第 b 位改成 on，其他位不变。
+func withBit(reg uint16, b int, on bool) uint16 {
+	if on {
+		return reg | 1<<b
+	}
+	return reg &^ (1 << b)
+}
 
 // EncodeOrder 是写入时实际使用的字节序。
 func (t Target) EncodeOrder() modbus.ByteOrder {
@@ -73,10 +91,15 @@ type Report struct {
 
 // Encode 把工程值编码为要写入的寄存器（编码预览同样调用它）。
 // 线圈只接受 0 或 1，编码为一个值为 0 / 1 的“寄存器”。
+// 寄存器的位同样只接受 0 或 1，编码为这一位的值；Verify 读出整个寄存器后再换成要写回的寄存器。
 func Encode(t Target, value float64) (regs []uint16, rounded bool, err error) {
-	if t.coil() {
+	if _, isBit := t.bit(); t.coil() || isBit {
 		if value != 0 && value != 1 {
-			return nil, false, fmt.Errorf("线圈只能写 0（OFF）或 1（ON），得到 %v", value)
+			what := "线圈"
+			if isBit {
+				what = "寄存器的位"
+			}
+			return nil, false, fmt.Errorf("%s只能写 0 或 1，得到 %v", what, value)
 		}
 		return []uint16{uint16(value)}, false, nil
 	}
@@ -92,7 +115,7 @@ func EncodeText(t Target, s string) (regs []uint16, value float64, rounded bool,
 	if s == "" {
 		return nil, 0, false, errors.New("请输入数值")
 	}
-	if (t.Type == modbus.TypeInt64 || t.Type == modbus.TypeUint64) && t.Scaling.Identity() && !t.coil() {
+	if (t.Type == modbus.TypeInt64 || t.Type == modbus.TypeUint64) && t.Scaling.Identity() && !t.coil() && t.Bit == nil {
 		if regs, err = modbus.ParseRaw(t.Type, t.EncodeOrder(), s); err != nil {
 			return nil, 0, false, err
 		}
@@ -121,7 +144,7 @@ func WriteRequest(t Target, regs []uint16) modbus.Request {
 		return modbus.Request{Slave: t.Slave, Function: fc, Address: t.Address, Bits: bits}
 	}
 	fc := t.Function
-	if fc == 0 {
+	if _, isBit := t.bit(); fc == 0 || isBit {
 		fc = modbus.FuncWriteMultipleRegisters
 		if len(regs) == 1 {
 			fc = modbus.FuncWriteSingleRegister
@@ -145,6 +168,9 @@ func (t Target) read(ctx context.Context, c *modbus.Client) ([]uint16, float64, 
 		Address: t.Address, Quantity: uint16(t.Type.Registers())})
 	if err != nil {
 		return nil, 0, err
+	}
+	if b, ok := t.bit(); ok {
+		return resp.Registers, float64(resp.Registers[0] >> b & 1), nil
 	}
 	raw, err := modbus.DecodeRaw(t.Type, t.ReadOrder, resp.Registers)
 	return resp.Registers, t.Scaling.Engineering(raw), err
@@ -174,6 +200,9 @@ func (t Target) same(got []uint16, o modbus.ByteOrder, want []uint16, wantOrder 
 	if t.coil() {
 		return len(got) == 1 && len(want) == 1 && (got[0] != 0) == (want[0] != 0)
 	}
+	if b, ok := t.bit(); ok {
+		return len(got) == 1 && len(want) == 1 && got[0]>>b&1 == want[0]>>b&1
+	}
 	if !t.Type.Float() {
 		a, err1 := modbus.Bits(t.Type, o, got)
 		b, err2 := modbus.Bits(t.Type, wantOrder, want)
@@ -195,7 +224,7 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		rep.Result, rep.Hint = ResultProtocolError, "没有要写入的值"
 		return rep
 	}
-	if t.coil() {
+	if _, isBit := t.bit(); t.coil() || isBit {
 		rep.Target = float64(min(regs[0], 1))
 	} else if raw, err := modbus.DecodeRaw(t.Type, t.EncodeOrder(), regs); err == nil {
 		rep.Target = t.Scaling.Engineering(raw)
@@ -209,6 +238,9 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		return rep
 	}
 	rep.OriginalRegs, rep.Original = orig, origVal
+	if b, ok := t.bit(); ok {
+		rep.Written = []uint16{withBit(orig[0], b, regs[0] != 0)} // 只改这一位，其他位按刚读到的写回
+	}
 	rep.WriteErr = t.write(ctx, c, rep.Written)
 	ack := false
 	if ex, ok := modbus.AsException(rep.WriteErr); ok {
@@ -273,7 +305,7 @@ func classify(t Target, rep Report) (Result, string) {
 	case last.Err != nil && rep.WriteErr != nil:
 		return ResultUnknown, "写入超时且回读失败，无法判断设备是否执行"
 	}
-	if last.Err != nil || t.coil() {
+	if last.Err != nil || t.coil() || t.Bit != nil {
 		return ResultMismatch, "疑似数据类型、Scale 或地址配置错误"
 	}
 	// 值变了但不等于目标：尝试其他字节序，找出是不是写入字节序与采集不一致

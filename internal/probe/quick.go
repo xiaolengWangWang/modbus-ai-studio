@@ -266,7 +266,7 @@ func abs(x int) int { return max(x, -x) }
 func quickUnitName(d Def, u QuickUnit) string {
 	ref := refSpan(d.area(), d.Start+uint16(u.Off), u.N)
 	if u.P != nil {
-		return fmt.Sprintf("%s %s（%s）", modbus.Reference(d.area(), u.P.Offset), u.P.Name, u.P.Type)
+		return fmt.Sprintf("%s %s（%s）", u.P.Ref(), u.P.Name, u.P.Type)
 	}
 	return ref
 }

@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -333,6 +334,10 @@ func (w *readWindow) updateCell(id widget.TableCellID, c *cell) {
 			c.SetText(p.Name)
 			return
 		}
+		if bits := w.bitPoints(off); len(bits) > 0 {
+			c.SetText(bitNames(bits))
+			return
+		}
 		c.SetText("")
 	case colUnit:
 		if isPoint {
@@ -357,6 +362,8 @@ func (w *readWindow) updateCell(id widget.TableCellID, c *cell) {
 		if f.kind == kindPoint {
 			if p, ok := w.ws.points.Get(d.area(), off); ok {
 				c.SetText(string(p.Type) + " " + string(p.Order))
+			} else if bits := w.bitPoints(off); len(bits) > 0 {
+				c.SetText(fmt.Sprintf("BOOL × %d 位", len(bits)))
 			} else {
 				c.SetText("Unsigned AB")
 			}
@@ -399,6 +406,9 @@ func (w *readWindow) valueText(i int) (string, widget.Importance) {
 		}
 		p, ok := pts.Get(d.area(), off)
 		if !ok {
+			if bits := w.bitPoints(off); len(bits) > 0 {
+				return bitValues(bits, regs[i]), imp(1)
+			}
 			return strconv.Itoa(int(regs[i])), imp(1)
 		}
 		n := p.Regs()
@@ -463,6 +473,9 @@ func (w *readWindow) canWrite() bool {
 		}
 		return true
 	case modbus.FuncReadHoldingRegisters:
+		if bits := w.bitPoints(d.Start + uint16(w.sel)); len(bits) > 0 && d.Kind == kindPoint {
+			return len(writableBits(bits)) > 0 // 有位点的寄存器按位写，不按原始值写
+		}
 		if d.Kind == kindPoint && len(d.Formats) > 0 {
 			for i := w.sel; i < w.sel+f.width; i++ {
 				a := d.Start + uint16(i)
@@ -738,6 +751,43 @@ func diffRegs(old, cur []uint16) []bool {
 	out := make([]bool, len(cur))
 	for i := range cur {
 		out[i] = old[i] != cur[i]
+	}
+	return out
+}
+
+// bitPoints 是寄存器 off 上的位点（4x0001#3 这种）。只有按点表显示的寄存器窗口才有。
+func (w *readWindow) bitPoints(off uint16) []point {
+	if !w.def.usesPoints() || w.def.bits() {
+		return nil
+	}
+	return w.ws.points.Bits(w.def.area(), off)
+}
+
+// bitNames 是有位点的寄存器在“名称”列的写法：一个位点写它的名字和位号，几个时写第一个和个数。
+func bitNames(bits []point) string {
+	if len(bits) == 1 {
+		b, _ := bits[0].BitIndex()
+		return fmt.Sprintf("%s（#%d）", bits[0].Name, b)
+	}
+	return fmt.Sprintf("%s 等 %d 个位", bits[0].Name, len(bits))
+}
+
+// bitValues 是有位点的寄存器在“值”列的写法：每个位点的名字和值，完整的在解析面板里逐位列出。
+func bitValues(bits []point, reg uint16) string {
+	parts := make([]string, 0, len(bits))
+	for _, p := range bits {
+		text, _, _ := pointText(p, []uint16{reg})
+		parts = append(parts, p.Name+"="+text)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func writableBits(bits []point) []point {
+	var out []point
+	for _, p := range bits {
+		if p.RW {
+			out = append(out, p)
+		}
 	}
 	return out
 }

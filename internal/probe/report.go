@@ -148,7 +148,11 @@ type Output struct {
 func pointsDigest(ps []point) string {
 	h := sha256.New()
 	for _, p := range ps {
-		fmt.Fprintf(h, "%d\t%d\t%s\t%d\t%s\t%s\n", p.Area, p.Offset, p.Type, p.Regs(), p.Order, p.Name)
+		bit := "" // 位点在地址后加 #位号；没有位点的点表摘要和以前一样
+		if b, ok := p.BitIndex(); ok {
+			bit = fmt.Sprintf("#%d", b)
+		}
+		fmt.Fprintf(h, "%d\t%d%s\t%s\t%d\t%s\t%s\n", p.Area, p.Offset, bit, p.Type, p.Regs(), p.Order, p.Name)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
