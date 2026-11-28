@@ -191,12 +191,6 @@ func (t *trafficPanel) push(p modbus.Packet) {
 	t.mu.Unlock()
 }
 
-func (t *trafficPanel) hasPending() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.pending) > 0
-}
-
 func retainNewest(dst, incoming []modbus.Packet) []modbus.Packet {
 	if len(incoming) >= maxTraffic {
 		dst = dst[:0]

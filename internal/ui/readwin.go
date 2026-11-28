@@ -33,6 +33,7 @@ type readWindow struct {
 	diagDo func()
 
 	mu      sync.Mutex // 保护下面由轮询 goroutine 写入的字段
+	dirty   bool       // 新采集值尚未显示，下一次界面刷新时读取最新值
 	gen     int        // 每次开始轮询加 1，旧 goroutine 的结果直接丢弃
 	fault   string     // 正在出的错误种类（faultKey），为空表示正常；同一种错误连续出现只记一条日志
 	faultAt time.Time
@@ -588,9 +589,19 @@ func (w *readWindow) updateState(err error, hasData bool) {
 	}
 }
 
+func (w *readWindow) refreshIfDirty() {
+	w.mu.Lock()
+	dirty := w.dirty
+	w.mu.Unlock()
+	if dirty {
+		w.refresh()
+	}
+}
+
 // refresh 刷新状态行、错误分析和表格，只在 UI 线程调用。
 func (w *readWindow) refresh() {
 	w.mu.Lock()
+	w.dirty = false
 	tx, errN, err, lastOK, regs := w.tx, w.errN, w.err, w.lastOK, w.regs
 	w.mu.Unlock()
 	w.updateState(err, len(regs) > 0 && !lastOK.IsZero())
@@ -691,6 +702,7 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 			return
 		}
 		w.tx++
+		w.dirty = true
 		// 日志：开始出某种错误时记一条（带这次请求的原始报文），恢复正常时再记一条
 		var logFail, logOK bool
 		since, fails := w.faultAt, w.faultN
@@ -712,7 +724,6 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 		}
 		w.mu.Unlock()
 		w.ws.stats.poll(err == nil)
-		uiDo(w.refresh)
 		if logFail {
 			tx, res, _ := w.ws.ring.exchange(sameRequest(req))
 			uiDo(func() { w.ws.logReadFail(w, d, err, tx, res) })

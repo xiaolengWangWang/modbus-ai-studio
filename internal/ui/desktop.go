@@ -135,6 +135,7 @@ func (ws *Workspace) hide() {
 	for _, tool := range ws.tools {
 		tool.Hide()
 	}
+	ws.trayHidden = true
 	ws.win.Hide()
 }
 
@@ -142,7 +143,9 @@ func (ws *Workspace) show() {
 	if ws.closed {
 		return
 	}
+	ws.trayHidden = false
 	ws.win.Show()
+	ws.refreshVisibleReads()
 	ws.win.RequestFocus()
 }
 
