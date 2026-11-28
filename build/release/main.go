@@ -1,14 +1,15 @@
 // release 在本机发版：等 GitHub Actions 测试和打包，下载并核对桌面版三个安装包和 Linux Web 版两个包，
 // 发布到 GitHub 和 Gitee，再核对发布结果。
-// 版本号取自 cmd/modbus-ai/main.go，发布说明取自 dist/release-<版本>-summary.md（第一行“# Modbus AI Studio <版本>”）。
+// 版本号取自 cmd/modbus-ai/main.go，发布说明取自 dist/v<版本>/release-<版本>-summary.md（第一行“# Modbus AI Studio <版本>”）。
 //
 //	go run ./build/release prepare  # 等测试通过、打包，下载并核对安装包，生成带 SHA-256 的发布说明
-//	go run ./build/release publish  # 打 tag，发布到 GitHub 和 Gitee，核对下载和检查更新，删掉旧版本的文件
+//	go run ./build/release publish  # 打 tag，发布到 GitHub 和 Gitee，核对下载和检查更新
 //	go run ./build/release verify   # 只核对已发布的结果
-//	go run ./build/release clean    # 删掉 dist/ 里旧版本的文件
+//	go run ./build/release clean    # 删掉当前版本的临时下载目录
+//	MODBUS_RELEASE_WINDOWS_ONLY=1 go run ./build/release prepare  # 仅发布 Windows 标准版和兼容版
 //
 // 每一步先查已有状态再动手，网络出错自动重试；仍失败时重跑同一条命令，做完的步骤会跳过。
-// 过程同时记在 dist/release-<版本>.log。
+// 过程同时记在 dist/v<版本>/release-<版本>.log。
 package main
 
 import (
@@ -32,10 +33,13 @@ import (
 )
 
 type release struct {
-	root, dist string
-	version    string
-	tag        string
-	log        *log.Logger
+	root, dist  string
+	version     string
+	tag         string
+	branch      string
+	windowsOnly bool
+	log         *log.Logger
+	logFile     *os.File
 }
 
 func main() {
@@ -58,6 +62,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	defer r.logFile.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	r.log.Printf("== %s %s ==", os.Args[1], r.version)
@@ -89,7 +94,17 @@ func open() (*release, error) {
 	if v == "" {
 		return nil, errors.New("cmd/modbus-ai/main.go 里没找到 x.y.z 形式的版本号")
 	}
-	dist := filepath.Join(root, "dist")
+	cmd := exec.Command("git", "branch", "--show-current")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("读取当前 Git 分支：%w", err)
+	}
+	branch := strings.TrimSpace(string(out))
+	if err := releaseBranchForVersion(branch, v); err != nil {
+		return nil, err
+	}
+	dist := filepath.Join(root, "dist", "v"+v)
 	if err := os.MkdirAll(dist, 0o755); err != nil {
 		return nil, err
 	}
@@ -97,7 +112,18 @@ func open() (*release, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &release{root, dist, v, "v" + v, log.New(io.MultiWriter(os.Stdout, f), "", log.Ldate|log.Ltime)}, nil
+	return &release{root: root, dist: dist, version: v, tag: "v" + v, branch: branch, windowsOnly: os.Getenv("MODBUS_RELEASE_WINDOWS_ONLY") == "1", log: log.New(io.MultiWriter(os.Stdout, f), "", log.Ldate|log.Ltime), logFile: f}, nil
+}
+
+func releaseBranchForVersion(branch, version string) error {
+	if branch == "main" {
+		return nil
+	}
+	parts := strings.Split(version, ".")
+	if len(parts) == 3 && branch == "maintenance/v"+parts[0]+"."+parts[1] {
+		return nil
+	}
+	return fmt.Errorf("当前分支 %q 不能发布 %s：请切到 main 或 maintenance/v主版本.次版本", branch, version)
 }
 
 // readmeTemplate 是打进 Windows zip 的明文说明模板；prepare 会检查提交中的内容没有被加密软件改成密文。
@@ -112,7 +138,7 @@ func versionOf(src []byte) string {
 	return ""
 }
 
-// file 是 dist/ 下这个版本的发布文件：release-<版本><suffix>。
+// file 是 dist/v<版本>/ 下这个版本的发布文件：release-<版本><suffix>。
 func (r *release) file(suffix string) string {
 	return filepath.Join(r.dist, "release-"+r.version+suffix)
 }
@@ -145,7 +171,7 @@ func (r *release) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := retry(ctx, r.log, "核对 GitHub 上的 main", func() error { return r.checkPushed(ctx, gh, head) }); err != nil {
+	if err := retry(ctx, r.log, "核对 GitHub 上的 "+r.branch, func() error { return r.checkPushed(ctx, gh, head) }); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Minute)
@@ -158,12 +184,12 @@ func (r *release) prepare(ctx context.Context) error {
 	if err := r.downloadArtifacts(ctx, gh, run, ci); err != nil {
 		return err
 	}
-	m := manifest{Version: r.version, Commit: head, Run: run.HTMLURL}
+	m := manifest{Version: r.version, Commit: head, Run: run.HTMLURL, WindowsOnly: r.windowsOnly}
 	if m.Assets, err = r.checkInstallers(ci); err != nil {
 		return err
 	}
 	notes := withChecksums(summary, m.Assets)
-	if err := checkUpdaterView(localView(notes, m.Assets), m.Assets, false); err != nil {
+	if err := checkUpdaterView(localView(notes, m.Assets), m.Assets, false, m.WindowsOnly); err != nil {
 		return err
 	}
 	for _, a := range m.Assets {
@@ -186,18 +212,18 @@ func (r *release) prepare(ctx context.Context) error {
 	return nil
 }
 
-// checkPushed 确认 GitHub 上的 main 就是本地 HEAD，且版本号比已发布的新。
+// checkPushed 确认 GitHub 上的当前分支就是本地 HEAD，且版本号比已发布的新。
 func (r *release) checkPushed(ctx context.Context, gh *api, head string) error {
 	var ref struct {
 		Object struct {
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := gh.call(ctx, "GET", "/git/ref/heads/main", nil, &ref); err != nil {
+	if err := gh.call(ctx, "GET", "/git/ref/heads/"+r.branch, nil, &ref); err != nil {
 		return err
 	}
 	if ref.Object.SHA != head {
-		return permanent("GitHub 上的 main 是 %.8s，本地 HEAD 是 %.8s：先推送，或切到要发布的提交", ref.Object.SHA, head)
+		return permanent("GitHub 上的 %s 是 %.8s，本地 HEAD 是 %.8s：先推送，或切到要发布的提交", r.branch, ref.Object.SHA, head)
 	}
 	var latest ghRelease
 	if err := gh.call(ctx, "GET", "/releases/latest", nil, &latest); err != nil && !isStatus(err, 404) {
@@ -209,7 +235,7 @@ func (r *release) checkPushed(ctx context.Context, gh *api, head string) error {
 	return nil
 }
 
-// publish 打 tag，发布到 GitHub 和 Gitee，核对发布结果，最后删掉旧版本的文件。
+// publish 打 tag，发布到 GitHub 和 Gitee，核对发布结果，最后清理临时下载目录。
 func (r *release) publish(ctx context.Context) error {
 	m, notes, err := r.load()
 	if err != nil {
@@ -305,11 +331,11 @@ func (r *release) verify(ctx context.Context) error {
 		if rel.Version() != r.version || rel.Source != update.Sources[0].Name {
 			return fmt.Errorf("检查更新查到 %s 上的 %s，应该是 %s 上的 %s", rel.Source, rel.Version(), update.Sources[0].Name, r.version)
 		}
-		return checkUpdaterView(rel, m.Assets, true)
+		return checkUpdaterView(rel, m.Assets, true, m.WindowsOnly)
 	}); err != nil {
 		return err
 	}
-	r.log.Printf("检查更新核对通过：从 %s 查到 %s，四个桌面版安装包和校验值一致，另一个下载源可备用", rel.Source, rel.Version())
+	r.log.Printf("检查更新核对通过：从 %s 查到 %s，本次桌面版安装包和校验值一致，另一个下载源可备用", rel.Source, rel.Version())
 	if err := writeJSON(r.file("-verification.json"), map[string]any{
 		"version":     r.version,
 		"commit":      m.Commit,
@@ -319,7 +345,7 @@ func (r *release) verify(ctx context.Context) error {
 		"checks": []string{
 			"GitHub 最新正式版是这个版本，说明一致，全部文件的 SHA-256 摘要与 CI 产物一致",
 			"Gitee 说明一致，全部安装包下载后的 SHA-256 与 CI 产物一致",
-			"检查更新优先查到 Gitee 上的这个版本，四个桌面版安装包和校验值一致，GitHub 可备用",
+			"检查更新优先查到 Gitee 上的这个版本，本次桌面版安装包和校验值一致，GitHub 可备用",
 		},
 		"assets": m.Assets,
 	}); err != nil {
@@ -328,24 +354,12 @@ func (r *release) verify(ctx context.Context) error {
 	return os.RemoveAll(dir)
 }
 
-var versionInName = regexp.MustCompile(`\d+\.\d+\.\d+`)
-
-// clean 删掉 dist/ 里比当前版本旧的文件（安装包、解压目录、发布记录）。正在运行的程序删不掉，跳过。
+// clean 只清理当前版本的 CI 和 Gitee 临时下载目录，保留所有版本的安装包和发布记录。
 func (r *release) clean() error {
-	entries, err := os.ReadDir(r.dist)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		v := versionInName.FindString(e.Name())
-		if v == "" || !update.Newer(r.version, v) {
-			continue
+	for _, name := range []string{"ci-" + r.version, "gitee-" + r.version} {
+		if err := os.RemoveAll(filepath.Join(r.dist, name)); err != nil {
+			return fmt.Errorf("清理 %s：%w", name, err)
 		}
-		if err := os.RemoveAll(filepath.Join(r.dist, e.Name())); err != nil {
-			r.log.Printf("没删掉 %s（程序正开着？）：%v", e.Name(), err)
-			continue
-		}
-		r.log.Printf("已删除 %s", e.Name())
 	}
 	return nil
 }

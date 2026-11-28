@@ -5,9 +5,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-VERSION=${VERSION:-$(sed -n 's/^var version = "\([0-9.]*\)".*/\1/p' cmd/modbus-ai/main.go)}
-[ -n "$VERSION" ] || { echo "cmd/modbus-ai/main.go 里没找到版本号"; exit 1; }
-DIST=dist
+SOURCE_VERSION=$(sed -n 's/^var version = "\([0-9.]*\)".*/\1/p' cmd/modbus-ai/main.go)
+[ -n "$SOURCE_VERSION" ] || { echo "cmd/modbus-ai/main.go 里没找到版本号"; exit 1; }
+VERSION=${VERSION:-$SOURCE_VERSION}
+[ "$VERSION" = "$SOURCE_VERSION" ] || { echo "VERSION=$VERSION 与源码版本 $SOURCE_VERSION 不一致"; exit 1; }
+DIST=dist/v$VERSION
 mkdir -p "$DIST"
 
 sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi; }
@@ -21,13 +23,13 @@ for ARCH in amd64 arm64; do
 	rm -rf "$STAGE" "$TGZ"
 	mkdir -p "$STAGE"
 
-	echo "编译 Linux $LABEL…"
+	echo "编译 Linux ${LABEL}…"
 	CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
 		-ldflags "-s -w -X main.version=$VERSION" -o "$STAGE/modbus-web" ./cmd/modbus-web
 
 	# 说明直接在这里生成：仓库里的文本模板会被加密软件改成密文。不用 heredoc：在装了加密软件的电脑上，
 	# heredoc 经过的临时文件同样会被加密，写出的说明是密文；printf 不经过临时文件。
-	printf '%s\n' "Modbus AI Studio Web 版 $VERSION（Linux $LABEL）
+	printf '%s\n' "Modbus AI Studio Web 版 ${VERSION}（Linux ${LABEL}）
 
 在网关或服务器上运行，用浏览器调试 Modbus 设备：连接（TCP / RTU over TCP / ASCII over TCP / 串口 RTU / ASCII）、
 读取表、写入并回读验证、协议识别、通信报文监视，收发报文按天记进 SQLite，可在页面上下载。
@@ -82,6 +84,12 @@ for ARCH in amd64 arm64; do
 	fi
 	gzip -9 "$STAGE.tar"
 	rm -rf "$STAGE"
+	parity="$TGZ-differences.md"
+	sed -e "s/{{VERSION}}/$VERSION/g" -e "s/{{PACKAGE}}/$(basename "$TGZ")/g" docs/platform-parity/linux-web.md >"$parity"
+	if grep -q E-Safe "$parity" || grep -F -q -e '{{' -e '}}' "$parity"; then
+		echo "$parity 不是完整的明文差异说明"; exit 1
+	fi
 	echo "  $TGZ"
+	echo "  $parity"
 	sha256 "$TGZ"
 done

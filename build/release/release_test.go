@@ -50,23 +50,132 @@ func testAssets(version string) []asset {
 	return assets
 }
 
+func validParityDoc(version, pkg string) string {
+	return "# 与 Windows 桌面版的功能差异\n\n目标版本：" + version + "\nWindows 基准版本：" + version + "\n对应安装包：" + pkg + "\n检查日期：2026-10-15\n\n| 功能 | Windows 标准版 | Windows 兼容版 | 本版状态 | 原因 | 处理决定 | 验证依据 |\n| --- | --- | --- | --- | --- | --- | --- |\n| 软件渲染 | 不支持 | 支持 | 不适用 | 平台不同 | 不适用 | platform/windows.go |\n"
+}
+
+func TestParityNames(t *testing.T) {
+	version := "2.0.0"
+	want := []string{
+		"ModbusAIStudio-2.0.0-macOS-Intel.dmg-differences.md",
+		"ModbusAIStudio-2.0.0-macOS-AppleSilicon.dmg-differences.md",
+		"ModbusAIStudio-Web-2.0.0-Linux-x64.tar.gz-differences.md",
+		"ModbusAIStudio-Web-2.0.0-Linux-arm64.tar.gz-differences.md",
+	}
+	if got := parityDocs(version); !slices.Equal(got, want) {
+		t.Fatalf("parityDocs = %v, want %v", got, want)
+	}
+	if got := releaseAssets(version); !slices.Equal(got, append(packages(version), want...)) {
+		t.Fatalf("releaseAssets = %v", got)
+	}
+}
+
+func TestParityDocValidation(t *testing.T) {
+	pkg := "ModbusAIStudio-2.0.0-macOS-Intel.dmg"
+	path := filepath.Join(t.TempDir(), "parity.md")
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"valid", validParityDoc("2.0.0", pkg), true},
+		{"wrong version", validParityDoc("2.0.1", pkg), false},
+		{"wrong package", validParityDoc("2.0.0", "other.dmg"), false},
+		{"missing decision", strings.Replace(validParityDoc("2.0.0", pkg), "处理决定", "计划", 1), false},
+		{"placeholder", validParityDoc("2.0.0", pkg) + "\n{{TODO}}", false},
+		{"encrypted", "E-SafeNet encrypted content", false},
+		{"NUL", validParityDoc("2.0.0", pkg) + "\x00", false},
+		{"invalid UTF-8", validParityDoc("2.0.0", pkg) + "\xff", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkParityDoc(path, "2.0.0", pkg); (err == nil) != tc.valid {
+				t.Fatalf("checkParityDoc error = %v, valid = %v", err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestParityExtractionRejectsMissingOrDuplicate(t *testing.T) {
+	ci, dst := t.TempDir(), t.TempDir()
+	name := parityDocs("2.0.0")[0]
+	writeZip(t, filepath.Join(ci, "one.zip"), map[string]string{name: "one"})
+	if err := extractInstallers(ci, dst, parityDocs("2.0.0")); err == nil {
+		t.Fatal("missing parity documents should fail")
+	}
+	writeZip(t, filepath.Join(ci, "two.zip"), map[string]string{name: "duplicate"})
+	if err := extractInstallers(ci, dst, []string{name}); err == nil {
+		t.Fatal("duplicate parity document should fail")
+	}
+}
+
+func TestParitySourceDocuments(t *testing.T) {
+	for _, name := range parityDocs("2.0.0") {
+		template := "macos.md"
+		if strings.Contains(name, "-Linux-") {
+			template = "linux-web.md"
+		}
+		b, err := os.ReadFile(filepath.Join("..", "..", "docs", "platform-parity", template))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkg := strings.TrimSuffix(name, "-differences.md")
+		body := strings.ReplaceAll(strings.ReplaceAll(string(b), "{{VERSION}}", "2.0.0"), "{{PACKAGE}}", pkg)
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkParityDoc(path, "2.0.0", pkg); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // 生成的说明要能被程序的检查更新代码认出三个平台的安装包和校验值（Linux Web 版的包不干扰），更新内容不含 SHA-256 段落。
 func TestNotesReadableByUpdater(t *testing.T) {
 	assets := testAssets("1.2.3")
 	summary := "# Modbus AI Studio 1.2.3\n\n- 修复"
 	rel := localView(withChecksums(summary, assets), assets)
-	if err := checkUpdaterView(rel, assets, false); err != nil {
+	if err := checkUpdaterView(rel, assets, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if rel.Notes() != summary {
 		t.Fatalf("更新内容 = %q", rel.Notes())
 	}
-	if err := checkUpdaterView(rel, assets, true); err == nil {
+	if err := checkUpdaterView(rel, assets, true, false); err == nil {
 		t.Fatal("没有备用下载源时应报错")
 	}
 	assets[0].SHA256 = strings.Repeat("f", 64)
-	if err := checkUpdaterView(rel, assets, false); err == nil {
+	if err := checkUpdaterView(rel, assets, false, false); err == nil {
 		t.Fatal("校验值对不上时应报错")
+	}
+}
+
+func TestWindowsOnlyNotesReadableByUpdater(t *testing.T) {
+	version := "2.1.0"
+	names := installers(version)
+	if got, want := releaseAssetsFor(version, true), []string{names[0], names[3]}; !slices.Equal(got, want) {
+		t.Fatalf("Windows-only assets = %v, want %v", got, want)
+	}
+	assets := []asset{
+		{names[0], 10, strings.Repeat("a", 64)},
+		{names[3], 20, strings.Repeat("b", 64)},
+	}
+	rel := localView(withChecksums("# Modbus AI Studio 2.1.0\n\n- Windows 报文刷新优化", assets), assets)
+	if err := checkUpdaterView(rel, assets, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rel.Asset("darwin", "amd64"); ok {
+		t.Fatal("Windows-only 发布不应包含 macOS 安装包")
+	}
+}
+
+func TestWindowsOnlyArtifactNames(t *testing.T) {
+	r := testRelease(t, "2.1.0")
+	r.windowsOnly = true
+	if got, want := r.artifactNames(), []string{"installers-Linux"}; !slices.Equal(got, want) {
+		t.Fatalf("Windows-only CI artifacts = %v, want %v", got, want)
 	}
 }
 
@@ -98,14 +207,29 @@ func preparedRelease(t *testing.T) (*release, manifest, string) {
 		t.Fatal(err)
 	}
 	m := manifest{Version: "1.2.3", Commit: strings.Repeat("a", 40)}
-	for _, name := range packages("1.2.3") {
+	for _, name := range releaseAssets("1.2.3") {
 		body := []byte("installer " + name)
+		if strings.HasSuffix(name, "-differences.md") {
+			body = []byte(validParityDoc("1.2.3", strings.TrimSuffix(name, "-differences.md")))
+		}
 		if err := os.WriteFile(filepath.Join(r.dist, name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		m.Assets = append(m.Assets, asset{name, int64(len(body)), sha256Hex(body)})
 	}
 	return r, m, withChecksums("# Modbus AI Studio 1.2.3\n\n- 初稿", m.Assets)
+}
+
+func TestLoadRejectsChangedParityDocument(t *testing.T) {
+	r, m, notes := preparedRelease(t)
+	writePreparedRecord(t, r, m, notes)
+	name := parityDocs("1.2.3")[0]
+	if err := os.WriteFile(filepath.Join(r.dist, name), []byte(validParityDoc("1.2.3", strings.TrimSuffix(name, "-differences.md"))+"\nchanged"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.load(); err == nil {
+		t.Fatal("changed parity document should fail checksum validation")
+	}
 }
 
 func writePreparedRecord(t *testing.T, r *release, m manifest, notes string) {
@@ -631,21 +755,147 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestCleanRemovesOlderVersionsOnly(t *testing.T) {
-	r := testRelease(t, "1.0.3")
-	for _, name := range []string{"ModbusAIStudio-1.0.2-Windows-x64.zip", "release-0.11.15.md", "release-1.0.3.md", "release-1.0.10-summary.md", "AppIcon.icns"} {
-		os.WriteFile(filepath.Join(r.dist, name), nil, 0o644)
+func TestCleanPreservesVersionedAssets(t *testing.T) {
+	root := t.TempDir()
+	r := &release{dist: filepath.Join(root, "dist", "v2.0.0"), version: "2.0.0", log: log.New(io.Discard, "", 0)}
+	for _, version := range []string{"1.5.0", "2.0.0"} {
+		dir := filepath.Join(root, "dist", "v"+version)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"ModbusAIStudio-" + version + "-Windows-x64.zip", "ModbusAIStudio-" + version + "-Windows-x64.zip.sha256", "release-" + version + ".md"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(version), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	os.MkdirAll(filepath.Join(r.dist, "ModbusAIStudio-1.0.2-Windows-x64"), 0o755)
+	for _, name := range []string{"ci-2.0.0", "gitee-2.0.0"} {
+		if err := os.Mkdir(filepath.Join(r.dist, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := r.clean(); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := os.ReadDir(r.dist)
-	var left []string
-	for _, e := range entries {
-		left = append(left, e.Name())
+	for _, version := range []string{"1.5.0", "2.0.0"} {
+		dir := filepath.Join(root, "dist", "v"+version)
+		for _, name := range []string{"ModbusAIStudio-" + version + "-Windows-x64.zip", "ModbusAIStudio-" + version + "-Windows-x64.zip.sha256", "release-" + version + ".md"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				t.Fatalf("%s should remain: %v", name, err)
+			}
+		}
 	}
-	if want := []string{"AppIcon.icns", "release-1.0.10-summary.md", "release-1.0.3.md"}; !slices.Equal(left, want) {
-		t.Fatalf("剩下 %v，应为 %v", left, want)
+	for _, name := range []string{"ci-2.0.0", "gitee-2.0.0"} {
+		if _, err := os.Stat(filepath.Join(r.dist, name)); !os.IsNotExist(err) {
+			t.Fatalf("temporary directory %s should be removed: %v", name, err)
+		}
+	}
+}
+
+func TestReleaseDistUsesVersionDirectory(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "cmd", "modbus-ai")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "main.go"), []byte("package main\nvar version = \"2.0.0\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", "-b", "main", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(previous) })
+	r, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.logFile.Close() })
+	if want := filepath.Join(r.root, "dist", "v2.0.0"); r.dist != want {
+		t.Fatalf("release.dist = %q, want %q", r.dist, want)
+	}
+}
+
+func TestReleaseBranchForVersion(t *testing.T) {
+	for _, tc := range []struct {
+		branch, version string
+		valid           bool
+	}{
+		{"main", "2.0.0", true},
+		{"maintenance/v2.0", "2.0.1", true},
+		{"maintenance/v1.5", "2.0.1", false},
+		{"feat/versioned-builds", "2.0.0", false},
+		{"", "2.0.0", false},
+	} {
+		if err := releaseBranchForVersion(tc.branch, tc.version); (err == nil) != tc.valid {
+			t.Errorf("branch %q version %q: error %v, valid %v", tc.branch, tc.version, err, tc.valid)
+		}
+	}
+}
+
+func TestCheckPushedUsesMaintenanceBranch(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	var seen string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/git/ref/heads/") {
+			seen = req.URL.Path
+			io.WriteString(w, `{"object":{"sha":"`+head+`"}}`)
+			return
+		}
+		if req.URL.Path == "/releases/latest" {
+			io.WriteString(w, `{"tag_name":"v1.9.9"}`)
+			return
+		}
+		http.NotFound(w, req)
+	}))
+	defer srv.Close()
+	r := testRelease(t, "2.0.1")
+	r.branch = "maintenance/v2.0"
+	if err := r.checkPushed(context.Background(), &api{base: srv.URL}, head); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "/git/ref/heads/maintenance/v2.0" {
+		t.Fatalf("checked %q", seen)
+	}
+}
+
+func TestDispatchPackageUsesMaintenanceBranch(t *testing.T) {
+	var ref string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/actions/workflows/package.yml/dispatches" {
+			http.NotFound(w, req)
+			return
+		}
+		var body struct {
+			Ref string `json:"ref"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		ref = body.Ref
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	r := testRelease(t, "2.0.1")
+	r.branch = "maintenance/v2.0"
+	if err := r.dispatchPackage(context.Background(), &api{base: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if ref != r.branch {
+		t.Fatalf("dispatched ref %q", ref)
+	}
+}
+
+func TestGiteeBranchRef(t *testing.T) {
+	r := testRelease(t, "2.0.1")
+	r.branch = "maintenance/v2.0"
+	if got := r.giteeBranchRef(); got != "refs/heads/maintenance/v2.0" {
+		t.Fatalf("Gitee branch ref = %q", got)
 	}
 }
