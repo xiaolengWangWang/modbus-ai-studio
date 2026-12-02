@@ -89,6 +89,7 @@ func snapshotPNG(t *testing.T, w fyne.Window, name string) {
 // 设置 MODBUS_AI_SNAPSHOT=<目录> 时保存截图，供布局检查（设计文档 13.10）。
 func TestUIWithBuiltinSimulator(t *testing.T) {
 	a := test.NewTempApp(t)
+	a.Preferences().SetInt(prefConnTimeout, 1000)
 	ws := openWS(t, a, true) // 打开换热站示例时自动连接内置模拟器，不用点“连接”
 	w1, w2, w3 := ws.windows[0], ws.windows[1], ws.windows[2]
 	waitFor(t, 6*time.Second, "窗口 1 收到数据、窗口 3 超时", func() bool {
@@ -121,6 +122,7 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 	}
 
 	// 晚到响应在保护间隔内到达，诊断应识别出“设备有应答但慢”，并给出一键调大超时
+	locked(func() { ws.setCurrent(w3) })
 	waitFor(t, 8*time.Second, "窗口 3 的诊断给出调大超时", func() bool {
 		return w3.errLbl.Visible() && strings.HasPrefix(w3.actionBtn.Text, "超时改为") && w3.actionBtn.Visible()
 	})

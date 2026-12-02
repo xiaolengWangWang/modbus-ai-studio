@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,16 +32,20 @@ const (
 // 由工作区每 100 ms 合并刷新一次，报文再多界面也不会卡。选中一行会自动暂停，方便对照解析。
 type trafficPanel struct {
 	ws *Workspace
+	parent fyne.Window
 
 	mu           sync.Mutex
 	pending      []modbus.Packet
 	pendingTotal int // 包括界面刷新前因缓冲上限而移出的报文。
 
-	all    []modbus.Packet // 以下只在 UI 线程读写
-	held   []modbus.Packet // 暂停期间到达的记录，继续时并入
-	view   []int           // all 中通过筛选的下标
-	total  int
-	paused bool
+	searchCache []string
+	criteria    packetCriteria
+	selected    *modbus.Packet
+	all         []modbus.Packet // 以下只在 UI 线程读写
+	held        []modbus.Packet // 暂停期间到达的记录，继续时并入
+	view        []int           // all 中通过筛选的下标
+	total       int
+	paused      bool
 
 	filter     *widget.Select
 	search     *widget.Entry
@@ -57,7 +62,7 @@ type trafficPanel struct {
 }
 
 func newTrafficPanel(ws *Workspace) *trafficPanel {
-	t := &trafficPanel{ws: ws}
+	t := &trafficPanel{ws: ws, parent: ws.win}
 	t.list = widget.NewList(
 		func() int { return len(t.view) },
 		func() fyne.CanvasObject {
@@ -83,7 +88,9 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 		if !t.paused && t.pauseBtn.Visible() {
 			t.setPaused(true)
 		}
-		t.onSelect(t.all[t.view[i]])
+		p := t.all[t.view[i]]
+		t.selected = &p
+		t.onSelect(p)
 	}
 	t.onSelect = func(p modbus.Packet) { ws.inspect.showPacket(p) }
 	t.onUnselect = func() {
@@ -91,7 +98,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 			ws.inspect.clear()
 		}
 	}
-	t.list.OnUnselected = func(widget.ListItemID) { t.onUnselect() }
+	t.list.OnUnselected = func(widget.ListItemID) { t.selected = nil; t.onUnselect() }
 	t.count = widget.NewLabel("显示 0 / 0 · 累计 0")
 	t.count.Wrapping = fyne.TextWrapWord
 	t.pauseBtn = widget.NewButtonWithIcon("暂停", theme.MediaPauseIcon(), func() { t.setPaused(!t.paused) })
@@ -118,6 +125,8 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 	t.resetBtn = btn("清除筛选", theme.ViewRefreshIcon(), func() {
 		t.filter.SetSelected(filterAll)
 		t.search.SetText("")
+		t.criteria = packetCriteria{}
+		t.rebuild()
 	})
 	t.resetBtn.Disable()
 	// Actions, filters and counts share one wrapping row, so the header takes as
@@ -126,6 +135,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 	// pushing the pause/copy/save actions out of view.
 	controls := container.New(flowLayout{}, t.title, t.pauseBtn,
 		btn("清空", theme.DeleteIcon(), t.clear), btn("复制", theme.ContentCopyIcon(), t.copy), btn("保存", theme.DocumentSaveIcon(), t.save),
+		btn("高级筛选", theme.SearchIcon(), t.editCriteria), btn("跳转请求", theme.NavigateBackIcon(), t.jumpRequest),
 		t.showTS, fixed(96, t.filter), fixed(140, t.search), t.resetBtn, t.count)
 	t.empty = widget.NewLabel("暂无报文记录，收发记录会显示在这里。")
 	t.empty.Alignment = fyne.TextAlignCenter
@@ -191,12 +201,6 @@ func (t *trafficPanel) push(p modbus.Packet) {
 	t.mu.Unlock()
 }
 
-func (t *trafficPanel) hasPending() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.pending) > 0
-}
-
 func retainNewest(dst, incoming []modbus.Packet) []modbus.Packet {
 	if len(incoming) >= maxTraffic {
 		dst = dst[:0]
@@ -226,7 +230,7 @@ func (t *trafficPanel) flush() {
 		t.updateCount()
 		return
 	}
-	t.all = retainNewest(t.all, batch)
+	t.appendPackets(batch)
 	t.rebuild()
 	t.list.ScrollToBottom()
 }
@@ -256,7 +260,7 @@ func (t *trafficPanel) updateEmpty() {
 	text := "暂无报文记录，收发记录会显示在这里。"
 	if t.paused {
 		text = "报文显示已暂停，点击“继续”显示缓冲中的记录。"
-	} else if t.filter.Selected != filterAll || strings.TrimSpace(t.search.Text) != "" {
+	} else if t.filter.Selected != filterAll || strings.TrimSpace(t.search.Text) != "" || t.criteria.active() {
 		text = "没有匹配的报文，调整筛选条件或点击“清除筛选”。"
 	}
 	t.empty.SetText(text)
@@ -270,30 +274,40 @@ func (t *trafficPanel) rebuild() {
 	}
 	errOnly := t.filter.Selected == filterErrors
 	query := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.search.Text), " ", ""))
-	bad := map[uint64]bool{}
+	type requestKey struct {
+		connection string
+		id         uint64
+	}
+	bad := map[requestKey]bool{}
 	if errOnly {
 		for _, p := range t.all {
 			if isError(p) {
-				bad[p.RequestID] = true
+				bad[requestKey{p.ConnectionID, p.RequestID}] = true
 			}
 		}
+	}
+	if len(t.searchCache) != len(t.all) {
+		t.searchCache = packetSearchTexts(t.all)
 	}
 	t.view = t.view[:0]
 	for i, p := range t.all {
 		if t.filter.Selected == filterTX && p.Dir != modbus.DirTX || t.filter.Selected == filterRX && p.Dir != modbus.DirRX {
 			continue
 		}
-		if errOnly && !bad[p.RequestID] {
+		if errOnly && !bad[requestKey{p.ConnectionID, p.RequestID}] {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToUpper(strings.ReplaceAll(frameText(p.Mode, p.Raw), " ", "")), query) {
+		if !t.criteria.matches(p) {
+			continue
+		}
+		if query != "" && !strings.Contains(t.searchCache[i], query) {
 			continue
 		}
 		t.view = append(t.view, i)
 	}
 	t.updateCount()
 	if t.resetBtn != nil {
-		if t.filter.Selected != filterAll || strings.TrimSpace(t.search.Text) != "" {
+		if t.filter.Selected != filterAll || strings.TrimSpace(t.search.Text) != "" || t.criteria.active() {
 			t.resetBtn.Enable()
 		} else {
 			t.resetBtn.Disable()
@@ -314,7 +328,7 @@ func (t *trafficPanel) setPaused(p bool) {
 	t.pauseBtn.Importance = widget.LowImportance
 	t.pauseBtn.SetText("暂停")
 	t.pauseBtn.SetIcon(theme.MediaPauseIcon())
-	t.all = retainNewest(t.all, t.held)
+	t.appendPackets(t.held)
 	t.held = nil
 	t.list.UnselectAll()
 	t.rebuild()
@@ -325,6 +339,7 @@ func (t *trafficPanel) setPaused(p bool) {
 func (t *trafficPanel) setPackets(ps []modbus.Packet) {
 	t.list.UnselectAll()
 	t.all, t.held, t.total = append([]modbus.Packet(nil), ps[max(0, len(ps)-maxTraffic):]...), nil, len(ps)
+	t.searchCache = packetSearchTexts(t.all)
 	t.rebuild()
 	t.list.ScrollToBottom()
 }
@@ -335,6 +350,7 @@ func (t *trafficPanel) clear() {
 	t.pendingTotal = 0
 	t.mu.Unlock()
 	t.all, t.held, t.view, t.total = nil, nil, nil, 0
+	t.searchCache = nil
 	t.list.UnselectAll()
 	t.updateCount()
 	t.list.Refresh()
@@ -379,4 +395,140 @@ var statusText = map[modbus.Status]string{
 	modbus.StatusCancelled:       "已取消",
 	modbus.StatusConnectionError: "连接错误",
 	modbus.StatusParseError:      "格式错误，已丢弃",
+}
+
+// packetCriteria is shared by live, history and anomaly panels. Empty fields are unrestricted.
+type packetCriteria struct {
+	slave, function          *uint64
+	startAddress, endAddress *uint64
+	from, to                 time.Time
+}
+
+func (c packetCriteria) active() bool {
+	return c.slave != nil || c.function != nil || c.startAddress != nil || c.endAddress != nil || !c.from.IsZero() || !c.to.IsZero()
+}
+func (c packetCriteria) matches(p modbus.Packet) bool {
+	if c.slave != nil && uint64(p.Slave) != *c.slave || c.function != nil && uint64(p.Function) != *c.function {
+		return false
+	}
+	end := uint64(p.Address)
+	if p.Count > 0 {
+		end += uint64(p.Count) - 1
+	}
+	if c.startAddress != nil && end < *c.startAddress || c.endAddress != nil && uint64(p.Address) > *c.endAddress {
+		return false
+	}
+	return (c.from.IsZero() || !p.Time.Before(c.from)) && (c.to.IsZero() || !p.Time.After(c.to))
+}
+func packetSearchTexts(ps []modbus.Packet) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = strings.ToUpper(strings.ReplaceAll(frameText(p.Mode, p.Raw), " ", ""))
+	}
+	return out
+}
+func (t *trafficPanel) appendPackets(ps []modbus.Packet) {
+	if len(t.searchCache) != len(t.all) {
+		t.searchCache = packetSearchTexts(t.all)
+	}
+	cache := append(t.searchCache, packetSearchTexts(ps)...)
+	if len(cache) > maxTraffic {
+		cache = append([]string(nil), cache[len(cache)-maxTraffic:]...)
+	}
+	t.all = retainNewest(t.all, ps)
+	t.searchCache = cache
+}
+func (t *trafficPanel) jumpRequest() {
+	if t.selected == nil {
+		dialog.ShowInformation("跳转请求", "请先选择一条报文。", t.parent)
+		return
+	}
+	p := *t.selected
+	for i := range t.all {
+		q := t.all[i]
+		if q.Dir == modbus.DirTX && q.ConnectionID == p.ConnectionID && q.RequestID == p.RequestID {
+			t.filter.SetSelected(filterAll)
+			t.search.SetText("")
+			t.criteria = packetCriteria{}
+			t.rebuild()
+			for row, index := range t.view {
+				if index == i {
+					t.list.Select(row)
+					t.list.ScrollTo(row)
+					return
+				}
+			}
+			return
+		}
+	}
+	dialog.ShowInformation("跳转请求", "当前列表中没有配对的请求，可能已超出保留范围。", t.parent)
+}
+func (t *trafficPanel) editCriteria() {
+	fields := make([]*widget.Entry, 6)
+	labels := []string{"站号 (0–255)", "功能码 (0–255)", "地址起点 (0–65535)", "地址终点 (0–65535)", "开始时间 (YYYY-MM-DD HH:MM:SS)", "结束时间 (YYYY-MM-DD HH:MM:SS)"}
+	values := []*uint64{t.criteria.slave, t.criteria.function, t.criteria.startAddress, t.criteria.endAddress}
+	items := make([]*widget.FormItem, 6)
+	for i := range fields {
+		fields[i] = widget.NewEntry()
+		if i < 4 && values[i] != nil {
+			fields[i].SetText(strconv.FormatUint(*values[i], 10))
+		}
+		items[i] = widget.NewFormItem(labels[i], fields[i])
+	}
+	const layout = "2006-01-02 15:04:05"
+	if !t.criteria.from.IsZero() {
+		fields[4].SetText(t.criteria.from.Format(layout))
+	}
+	if !t.criteria.to.IsZero() {
+		fields[5].SetText(t.criteria.to.Format(layout))
+	}
+	var d dialog.Dialog
+	d = dialog.NewForm("高级筛选", "应用", "取消", items, func(ok bool) {
+		if !ok {
+			return
+		}
+		var c packetCriteria
+		ptrs := []**uint64{&c.slave, &c.function, &c.startAddress, &c.endAddress}
+		for i := 0; i < 4; i++ {
+			x := strings.TrimSpace(fields[i].Text)
+			if x == "" {
+				continue
+			}
+			bits := 16
+			if i < 2 {
+				bits = 8
+			}
+			n, err := strconv.ParseUint(x, 0, bits)
+			if err != nil {
+				dialog.ShowError(fmt.Errorf("%s：请输入有效数字", labels[i]), t.parent)
+				return
+			}
+			*ptrs[i] = &n
+		}
+		if c.startAddress != nil && c.endAddress != nil && *c.startAddress > *c.endAddress {
+			dialog.ShowError(fmt.Errorf("地址起点不能大于终点"), t.parent)
+			return
+		}
+		times := []*time.Time{&c.from, &c.to}
+		for i := 0; i < 2; i++ {
+			x := strings.TrimSpace(fields[i+4].Text)
+			if x == "" {
+				continue
+			}
+			v, err := time.ParseInLocation(layout, x, time.Local)
+			if err != nil {
+				dialog.ShowError(fmt.Errorf("%s：时间格式不正确", labels[i+4]), t.parent)
+				return
+			}
+			*times[i] = v
+		}
+		if !c.from.IsZero() && !c.to.IsZero() && c.from.After(c.to) {
+			dialog.ShowError(fmt.Errorf("开始时间不能晚于结束时间"), t.parent)
+			return
+		}
+		t.criteria = c
+		t.list.UnselectAll()
+		t.rebuild()
+	}, t.parent)
+	d.Show()
 }

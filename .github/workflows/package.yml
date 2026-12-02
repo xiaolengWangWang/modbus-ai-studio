@@ -37,7 +37,7 @@ jobs:
       - name: Package Windows x64 (standard and Compat)
         if: runner.os == 'Linux'
         run: sh build/windows.sh
-      - name: Package Linux Web x64 and ARM64
+      - name: Package Linux Web x64, ARM64 and LoongArch64
         if: runner.os == 'Linux'
         run: sh build/linux-web.sh
       - name: Package modbus-cli for Windows, macOS and Linux
@@ -90,3 +90,32 @@ jobs:
       - name: Run the packages built for this platform
         shell: bash
         run: sh build/smoke.sh
+
+  smoke-loong64:
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-Linux
+          path: dist
+      - name: Install LoongArch user-mode emulator
+        run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - name: Run packaged Web server under QEMU
+        shell: bash
+        run: |
+          set -eu
+          name="ModbusAIStudio-Web-$VERSION-Linux-loong64"
+          tar -xzf "dist/$name.tar.gz" -C "$RUNNER_TEMP"
+          exe="$RUNNER_TEMP/$name/modbus-web"
+          qemu-loongarch64 "$exe" -version | grep -F "$VERSION"
+          qemu-loongarch64 "$exe" -listen 127.0.0.1:18502 -data "$RUNNER_TEMP/web-loong64" >"$RUNNER_TEMP/web-loong64.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:18502/ | grep -q '<html'; then exit 0; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          cat "$RUNNER_TEMP/web-loong64.log"
+          exit 1

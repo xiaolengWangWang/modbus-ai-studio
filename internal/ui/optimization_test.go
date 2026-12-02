@@ -289,3 +289,39 @@ func TestTrafficFlushAtCapacityMemoryBudget(t *testing.T) {
 		t.Fatalf("refreshing a full packet list allocated %d bytes/op, want at most 100000", got)
 	}
 }
+
+func TestReadRedrawFollowsWindowVisibility(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		first := ws.addWindow(defaultDef())
+		second := ws.addWindow(defaultDef())
+		ws.setCurrent(first)
+		ws.mdi.setMaxed(true)
+		first.tx, second.tx = 7, 12
+		first.dirty, second.dirty = true, true
+		ws.refreshVisibleReads()
+		if !first.inner.Visible() || second.inner.Visible() || first.dirty || !second.dirty {
+			t.Error("maximized workspace must refresh only the visible read")
+		}
+		ws.setCurrent(second)
+		if !second.inner.Visible() || second.dirty || !strings.Contains(second.statusLbl.Text, "Tx = 12:") {
+			t.Error("switching to a stale window must refresh it immediately")
+		}
+		ws.trayHidden = true
+		first.dirty, second.dirty = true, true
+		ws.refreshVisibleReads()
+		ws.setCurrent(first)
+		if !first.dirty || !second.dirty {
+			t.Error("tray workspace must defer read redraws")
+		}
+		ws.show()
+		if first.dirty || !second.dirty {
+			t.Error("restoring must refresh the visible read")
+		}
+		ws.mdi.setMaxed(false)
+		ws.refreshVisibleReads()
+		if second.dirty {
+			t.Error("restored child windows must display their latest data")
+		}
+	})
+}

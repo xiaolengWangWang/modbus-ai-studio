@@ -104,6 +104,7 @@ type Workspace struct {
 	pollGate      sync.RWMutex
 	probeCancel   context.CancelFunc
 	importTask    *pointImportTask
+	importPreview bool
 	workspaceBusy bool                     // 正在后台打开或保存工作区文件，同一时刻只做一件
 	probeLog      atomic.Pointer[probeLog] // 正在进行的检测，收发回调把原始帧记进去
 	recID         atomic.Int64             // 正在记录的会话 ID，收发回调里读；0 表示不记录
@@ -139,6 +140,7 @@ type Workspace struct {
 	ai            *aiTool
 	done          chan struct{}
 	closed        bool
+	trayHidden    bool
 }
 
 // Open 新建一个主窗口并显示。主窗口初始为空：没有读取窗口，也不自动连接。
@@ -192,40 +194,68 @@ func newWorkspace(app fyne.App, win fyne.Window, version string, no int) *Worksp
 func (ws *Workspace) tick() {
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
-	for n := 0; ; n++ {
+	var pending atomic.Bool
+	var nextStatus, nextPorts time.Time
+	for {
 		select {
 		case <-ws.done:
 			return
 		case <-t.C:
 		}
-		if n%20 == 0 {
-			uiDo(func() {
-				if ws.closed || ws.session != nil || !ws.serialMode() {
-					return
-				}
-				go func() { // 枚举串口可能要几十毫秒，不放在界面线程
-					if list, err := transport.ListSerialPorts(); err == nil {
-						uiDo(func() {
-							if !ws.closed && ws.session == nil {
-								ws.setPorts(list)
-							}
-						})
-					}
-				}()
-			})
+		if !pending.CompareAndSwap(false, true) {
+			continue
 		}
-		status := n%5 == 0
-		if ws.traffic.hasPending() || status {
-			uiDo(func() {
-				if ws.closed {
-					return
-				}
-				ws.traffic.flush()
-				if status {
+		uiDo(func() {
+			defer pending.Store(false)
+			if ws.closed {
+				return
+			}
+			now := time.Now()
+			if !now.Before(nextStatus) {
+				nextStatus = now.Add(500 * time.Millisecond)
+				ws.pollUpdates(now)
+				if !ws.trayHidden {
 					ws.refreshStatus()
-					ws.pollUpdates(time.Now())
 				}
-			})
+			}
+			if ws.trayHidden {
+				return
+			}
+			ws.refreshVisibleReads()
+			if ws.detailsSplit.Visible() && ws.tabs.Selected() != ws.logTab {
+				ws.traffic.flush()
+			}
+			if !now.Before(nextPorts) {
+				nextPorts = now.Add(2 * time.Second)
+				if ws.session == nil && ws.serialMode() {
+					go func() {
+						if list, err := transport.ListSerialPorts(); err == nil {
+							uiDo(func() {
+								if !ws.closed && ws.session == nil {
+									ws.setPorts(list)
+								}
+							})
+						}
+					}()
+				}
+			}
+		})
+	}
+}
+
+func (ws *Workspace) refreshVisibleReads() {
+	if ws.trayHidden {
+		return
+	}
+	if ws.mdi.maxed {
+		if w := ws.current(); w != nil {
+			w.refreshIfDirty()
+		}
+		return
+	}
+	for _, w := range ws.windows {
+		if w.inner.Visible() {
+			w.refreshIfDirty()
 		}
 	}
 }
@@ -483,6 +513,7 @@ func (ws *Workspace) setMenu() {
 			key(item("功能码 / 数据类型 / 字节序调试…", func() { ws.openTypeTool(ws.current()) }), fyne.KeyB, false),
 			item("搜索站号…", modal(ws.scanSlavesDialog)), item("读取诊断计数器…", modal(ws.diagCountersDialog)),
 			item("检测寄存器…", modal(ws.registerProbeDialog)),
+			item("检测结果对比…", modal(ws.openProbeCompare)),
 			fyne.NewMenuItemSeparator(),
 			key(item("历史报文…", modal(ws.openHistory)), fyne.KeyH, true),
 			item("打开报文数据库", modal(func() { ws.openDatabase(ws.win, false) })),

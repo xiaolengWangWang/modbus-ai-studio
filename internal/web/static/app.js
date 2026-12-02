@@ -34,7 +34,7 @@ async function api(method, path, body) {
   const opt = { method, headers: {} };
   if (method !== 'GET') { // 写操作一律发 JSON，服务端据此拒绝跨站提交
     opt.headers['Content-Type'] = 'application/json';
-    opt.body = JSON.stringify(body ?? {});
+    opt.body = JSON.stringify(body == null ? {} : body);
   }
   let r;
   try {
@@ -149,7 +149,7 @@ let connFoldState = '';
 
 function applyConnFold(c) {
   if (c.state !== connFoldState) { connFoldState = c.state; connFold = null; }
-  $('app').classList.toggle('conn-folded', connFold ?? c.state === 'connected');
+  $('app').classList.toggle('conn-folded', connFold == null ? c.state === 'connected' : connFold);
 }
 
 function renderConn(c) {
@@ -378,7 +378,7 @@ function openTableDialog(t) {
   const cfg = t ? t.config : prefs.get('tableDefaults', { slave: 1, function: 3, address: '40001', count: 10, type: 'UINT16', order: 'AB', scale: 1, intervalMs: 1000 });
   $('table-title').textContent = t ? `编辑读取表 ${t.id}` : '新建读取表';
   f.elements.name.value = t ? (cfg.name || '') : '';
-  f.elements.slave.value = cfg.slave ?? 1;
+  f.elements.slave.value = cfg.slave == null ? 1 : cfg.slave;
   f.elements.function.value = String(cfg.function || 3);
   f.elements.address.value = cfg.address || DEFAULT_ADDR[cfg.function || 3];
   f.elements.count.value = cfg.count || 10;

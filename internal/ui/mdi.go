@@ -135,6 +135,7 @@ func (m *mdi) attach(w *readWindow) {
 	m.sizeForCascade(w)
 	w.inner.SetMaximized(m.maxed)
 	m.box.Objects = append(m.box.Objects, w.inner)
+	m.syncVisibility()
 	m.scope.Refresh() // 新窗口套上边框配色
 }
 
@@ -145,6 +146,7 @@ func (m *mdi) detach(w *readWindow) {
 			break
 		}
 	}
+	m.syncVisibility()
 	m.box.Refresh()
 }
 
@@ -160,6 +162,7 @@ func (m *mdi) raise(w *readWindow) {
 	for i, o := range m.box.Objects {
 		o.(*container.InnerWindow).SetActive(i == len(m.box.Objects)-1)
 	}
+	m.syncVisibility()
 	m.box.Refresh()
 }
 
@@ -171,11 +174,24 @@ func (m *mdi) top() *container.InnerWindow {
 	return nil
 }
 
+// Hide covered children so Fyne also skips painting their widget trees.
+func (m *mdi) syncVisibility() {
+	for i, obj := range m.box.Objects {
+		visible := !m.maxed || i == len(m.box.Objects)-1
+		if visible && !obj.Visible() {
+			obj.Show()
+		} else if !visible && obj.Visible() {
+			obj.Hide()
+		}
+	}
+}
+
 func (m *mdi) setMaxed(on bool) {
 	m.maxed = on
 	for _, o := range m.box.Objects {
 		o.(*container.InnerWindow).SetMaximized(on)
 	}
+	m.syncVisibility()
 	m.box.Refresh()
 	m.ws.refreshWindowMenu()
 }
@@ -244,13 +260,16 @@ func (l mdiLayout) Layout(objs []fyne.CanvasObject, size fyne.Size) {
 	m.bg.FillColor = areaColor()
 	m.bg.Refresh()
 	for _, o := range objs {
-		w := m.ws.windowOf(o)
-		if w == nil {
+		if !o.Visible() {
 			continue
 		}
 		if m.maxed {
 			o.Move(fyne.Position{})
 			o.Resize(size)
+			continue
+		}
+		w := m.ws.windowOf(o)
+		if w == nil {
 			continue
 		}
 		s := fyne.NewSize(min(w.size.Width, size.Width), min(w.size.Height, size.Height))

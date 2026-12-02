@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
 	"regexp"
@@ -270,12 +271,13 @@ func (p *Point) Normalize() error {
 
 // Import 是一次导入的结果。
 type Import struct {
-	Format   string // 文件格式，显示给用户
-	Points   []Point
-	Skipped  []string // 跳过的行和原因：平台导出的属性表里可能有布尔、日期、虚拟点位
-	Overlaps int      // 其中与前面的点地址重叠的行数
-	Notes    []string // 其他提示，例如计算公式无法换算
-	NoOrder  bool     // 文件里没有字节序，32 / 64 位点按标准大端（ABCD，也是 Telegraf 的默认值）
+	Format     string // 文件格式，显示给用户
+	Points     []Point
+	SourceRows []int    `json:"-"` // 与 Points 一一对应的源表行号
+	Skipped    []string // 跳过的行和原因：平台导出的属性表里可能有布尔、日期、虚拟点位
+	Overlaps   int      // 其中与前面的点地址重叠的行数
+	Notes      []string // 其他提示，例如计算公式无法换算
+	NoOrder    bool     // 文件里没有字节序，32 / 64 位点按标准大端（ABCD，也是 Telegraf 的默认值）
 }
 
 // ParseFile 解析点表文件，见 Parse；不能取消，也不报告进度。
@@ -311,20 +313,21 @@ func Parse(ctx context.Context, name string, data []byte, progress func(float64)
 			if len(head) == 0 || !isAttrTable(head[0]) && !hasColumns(head[0], "地址", "名称", "类型") {
 				continue
 			}
-			rows, err := parseSheet(ctx, b, wb.shared, false, stage{report, 0.1, 0.8}.at)
+			var sourceRows []int
+			rows, err := parseSheet(ctx, b, wb.shared, false, stage{report, 0.1, 0.8}.at, &sourceRows)
 			if err != nil {
 				return Import{}, fmt.Errorf("工作表“%s”：%w", sh.name, err)
 			}
-			return parseRows(ctx, rows, stage{report, 0.8, 1})
+			return parseRows(ctx, rows, sourceRows, stage{report, 0.8, 1})
 		}
 		return Import{}, errors.New("没有找到点表：表头应有“地址、名称、类型”（本程序的点表），或“属性标识、属性名称”（平台导出的设备属性表）")
 	}
-	rows, err := readCSV(data)
+	rows, sourceRows, err := readCSV(data)
 	if err != nil {
 		return Import{}, err
 	}
 	report(0.3)
-	return parseRows(ctx, rows, stage{report, 0.3, 1})
+	return parseRows(ctx, rows, sourceRows, stage{report, 0.3, 1})
 }
 
 // stage 把一步的进度（done / total）换算到整体进度里的 from–to 一段。
@@ -341,19 +344,25 @@ func (s stage) at(done, total int) {
 
 // ParseRows 解析已经读成行的点表，第一行是表头：本程序的点表格式，或物联网平台导出的设备属性表。
 func ParseRows(rows [][]string) (Import, error) {
-	return parseRows(context.Background(), rows, stage{func(float64) {}, 0, 1})
+	return parseRows(context.Background(), rows, nil, stage{func(float64) {}, 0, 1})
 }
 
-func parseRows(ctx context.Context, rows [][]string, st stage) (Import, error) {
+func parseRows(ctx context.Context, rows [][]string, sourceRows []int, st stage) (Import, error) {
 	if len(rows) < 2 {
 		return Import{}, errors.New("点表至少要有表头和一行数据")
 	}
 	imp := Import{Format: "点表"}
+	line := func(row int) int {
+		if row < len(sourceRows) {
+			return sourceRows[row]
+		}
+		return row + 1
+	}
 	var err error
 	if isAttrTable(rows[0]) {
-		imp, err = parseAttrRows(ctx, rows, st)
+		imp, err = parseAttrRows(ctx, rows, line, st)
 	} else {
-		imp.Points, err = parsePointRows(ctx, rows, st)
+		imp.Points, imp.SourceRows, err = parsePointRows(ctx, rows, line, st)
 	}
 	if err == nil {
 		st.at(1, 1)
@@ -365,19 +374,32 @@ func parseRows(ctx context.Context, rows [][]string, st stage) (Import, error) {
 const rowStep = 1024
 
 // readCSV 读出 CSV 的全部行，兼容 Excel 另存的 UTF-8（带 BOM）和 GBK 编码。
-func readCSV(data []byte) ([][]string, error) {
+func readCSV(data []byte) ([][]string, []int, error) {
 	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 	if !utf8.Valid(data) {
 		d, err := simplifiedchinese.GB18030.NewDecoder().Bytes(data)
 		if err != nil {
-			return nil, errors.New("文件既不是 UTF-8 也不是 GBK 编码")
+			return nil, nil, errors.New("文件既不是 UTF-8 也不是 GBK 编码")
 		}
 		data = d
 	}
 	r := csv.NewReader(bytes.NewReader(data))
 	r.FieldsPerRecord = -1
 	r.TrimLeadingSpace = true
-	return r.ReadAll()
+	var rows [][]string
+	var sourceRows []int
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			return rows, sourceRows, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		line, _ := r.FieldPos(0)
+		rows = append(rows, row)
+		sourceRows = append(sourceRows, line)
+	}
 }
 
 func columns(header []string) map[string]int {
@@ -454,23 +476,24 @@ func (t Table) Add(p Point) error {
 // 地址支持 40347、4x0347、30001、346（原始 Offset 按保持寄存器）；地址、名称、类型必填；STRING 要填长度（字符数）。
 // 64 位类型的字节序可以写 ABCDEFGH 等 8 个字母，也可以按设备手册写 32 位的 ABCD / CDAB / BADC / DCBA，按同样的规则换算。
 // 这是用户自己维护的文件，第一处错误就报出来让用户改对。
-func parsePointRows(ctx context.Context, rows [][]string, st stage) ([]Point, error) {
+func parsePointRows(ctx context.Context, rows [][]string, sourceLine func(int) int, st stage) ([]Point, []int, error) {
 	col := columns(rows[0])
 	for _, need := range []string{"地址", "名称", "类型"} {
 		if _, ok := col[need]; !ok {
-			return nil, fmt.Errorf("表头缺少“%s”列。表头应为：地址,名称,类型,字节序,倍率,单位,读写,最小,最大,枚举", need)
+			return nil, nil, fmt.Errorf("表头缺少“%s”列。表头应为：地址,名称,类型,字节序,倍率,单位,读写,最小,最大,枚举", need)
 		}
 	}
 	var out []Point
+	var sourceRows []int
 	seen := Table{}
 	for n, row := range rows[1:] {
 		if n%rowStep == 0 {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			st.at(n, len(rows))
 		}
-		line := n + 2
+		line := sourceLine(n + 1)
 		get := cellGetter(col, row)
 		if get("地址") == "" && get("名称") == "" {
 			continue // 空行
@@ -480,11 +503,12 @@ func parsePointRows(ctx context.Context, rows [][]string, st stage) ([]Point, er
 			err = seen.Add(p)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 行：%w", line, err)
+			return nil, nil, fmt.Errorf("第 %d 行：%w", line, err)
 		}
 		out = append(out, p)
+		sourceRows = append(sourceRows, line)
 	}
-	return out, nil
+	return out, sourceRows, nil
 }
 
 func isAttrTable(header []string) bool { return hasColumns(header, "属性标识", "属性名称") }
@@ -498,7 +522,7 @@ func isAttrTable(header []string) bool { return hasColumns(header, "属性标识
 // 没写类型时按数据类型列：1 整数（按 INT16）、2 浮点、3 双精度、6 布尔；4 字符、5 日期暂不支持。
 // 读写模式 2 表示可写；模式 1 是虚拟点位，没有 Modbus 地址；计算公式支持 x*0.1、/10 这种倍率。
 // 平台导出的表里常有本程序表示不了的点，这些行跳过并说明原因，其他照常导入。
-func parseAttrRows(ctx context.Context, rows [][]string, st stage) (Import, error) {
+func parseAttrRows(ctx context.Context, rows [][]string, sourceLine func(int) int, st stage) (Import, error) {
 	col := columns(rows[0])
 	imp := Import{Format: "设备属性表", NoOrder: true}
 	seen := Table{}
@@ -514,7 +538,8 @@ func parseAttrRows(ctx context.Context, rows [][]string, st stage) (Import, erro
 		if id == "" && name == "" {
 			continue
 		}
-		where := fmt.Sprintf("第 %d 行 %s", n+2, name)
+		line := sourceLine(n + 1)
+		where := fmt.Sprintf("第 %d 行 %s", line, name)
 		skip := func(why string) { imp.Skipped = append(imp.Skipped, where+"："+why) }
 		if intText(get("模式")) == "1" {
 			skip("虚拟点位，没有 Modbus 地址")
@@ -553,6 +578,7 @@ func parseAttrRows(ctx context.Context, rows [][]string, st stage) (Import, erro
 			continue
 		}
 		imp.Points = append(imp.Points, p)
+		imp.SourceRows = append(imp.SourceRows, line)
 	}
 	if len(imp.Points) == 0 {
 		return imp, fmt.Errorf("设备属性表里没有可以导入的点。%s", strings.Join(imp.Skipped, "；"))

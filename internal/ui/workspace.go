@@ -238,7 +238,7 @@ func (ws *Workspace) setPoints(pts pointTable) {
 
 // importPoints 导入点表：本程序的 CSV / xlsx 点表，或物联网平台导出的设备属性表（xlsx / CSV）。
 func (ws *Workspace) importPoints() {
-	if ws.importTask != nil {
+	if ws.importTask != nil || ws.importPreview {
 		return
 	}
 	d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
@@ -258,7 +258,7 @@ type pointImportTask struct{ cancel context.CancelFunc }
 
 // startPointImport 读文件和解析都在后台执行，取消后丢弃结果，保留原点表。
 func (ws *Workspace) startPointImport(rc fyne.URIReadCloser) {
-	if ws.closed || ws.importTask != nil {
+	if ws.closed || ws.importTask != nil || ws.importPreview {
 		go rc.Close()
 		return
 	}
@@ -335,7 +335,7 @@ func (ws *Workspace) startPointImport(rc fyne.URIReadCloser) {
 				dialog.ShowError(fmt.Errorf("导入点表失败：%w", err), ws.win)
 				return
 			}
-			ws.showImportResult(ws.applyImport(imp))
+			ws.showPointImportPreview(name, imp)
 		})
 	}()
 }

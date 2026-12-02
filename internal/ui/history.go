@@ -113,6 +113,7 @@ func (ws *Workspace) openHistory() {
 	ws.historyWin = w
 	w.Resize(fyne.NewSize(1180, 720))
 	tp := newTrafficPanel(ws)
+	tp.parent = w
 	tp.pauseBtn.Hide()
 	tp.title.Hide()
 	in := newInspector(ws)
@@ -128,6 +129,7 @@ func (ws *Workspace) openHistory() {
 	}
 	// 异常报文来自单独的 anomalies 表：不受报文页只显示最后 maxTraffic 条的限制，每条带上同一请求的发送帧
 	ap := newTrafficPanel(ws)
+	ap.parent = w
 	ap.pauseBtn.Hide()
 	ap.title.Hide()
 	ap.onSelect = in.showPacket
@@ -315,6 +317,14 @@ func (ws *Workspace) openHistory() {
 	}
 	refresh()
 	dbBtns := container.NewHBox(
+		widget.NewButton("故障回看", func() {
+			index := slices.Index(sel.Options, sel.Selected)
+			if index < 0 || index >= len(sessions) {
+				dialog.ShowInformation("故障回看", "请先选择一次连接。", w)
+				return
+			}
+			ws.openFaultReplay(selectedPath, sessions[index])
+		}),
 		widget.NewButtonWithIcon("复制路径", theme.ContentCopyIcon(), func() { ws.app.Clipboard().SetContent(selectedPath) }),
 		widget.NewButtonWithIcon("管理工具打开", theme.FileIcon(), func() { ws.openDatabaseFile(w, selectedPath) }),
 		widget.NewButtonWithIcon("所在文件夹", theme.FolderOpenIcon(), func() {

@@ -172,7 +172,7 @@ func parseSharedStrings(ctx context.Context, b []byte) ([]string, error) {
 
 // parseSheet 读工作表的单元格文字，按行返回；firstRowOnly 时只读第一个非空行（看表头用）。
 // progress 报告读到工作表 XML 的第几个字节，可为空。
-func parseSheet(ctx context.Context, b []byte, shared []string, firstRowOnly bool, progress func(done, total int)) ([][]string, error) {
+func parseSheet(ctx context.Context, b []byte, shared []string, firstRowOnly bool, progress func(done, total int), sourceRows ...*[]int) ([][]string, error) {
 	sc := xmlScan{b: b}
 	var (
 		rows                [][]string
@@ -183,6 +183,7 @@ func parseSheet(ctx context.Context, b []byte, shared []string, firstRowOnly boo
 		inV, inIs, inT      bool
 		phonetic            int
 		nextCol, cellsTotal int
+		rowNumber           int
 	)
 	finishCell := func() error {
 		col := nextCol
@@ -241,6 +242,9 @@ func parseSheet(ctx context.Context, b []byte, shared []string, firstRowOnly boo
 				if len(row) > 0 {
 					cellsTotal += len(row)
 					rows = append(rows, row)
+					if len(sourceRows) > 0 {
+						*sourceRows[0] = append(*sourceRows[0], rowNumber)
+					}
 				}
 			}
 		case "sheetData":
@@ -283,6 +287,16 @@ func parseSheet(ctx context.Context, b []byte, shared []string, firstRowOnly boo
 			case "row":
 				if inData {
 					inRow, row, nextCol = true, nil, 0
+					rowNumber++
+					if len(sourceRows) > 0 {
+						rowRef, err := attr(tok.attrs, "r")
+						if err != nil {
+							return nil, err
+						}
+						if declared, err := strconv.Atoi(rowRef); err == nil && declared > 0 {
+							rowNumber = declared
+						}
+					}
 				}
 			case "c":
 				if inRow {

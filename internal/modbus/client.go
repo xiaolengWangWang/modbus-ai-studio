@@ -130,12 +130,32 @@ func (c *Client) Timeout() time.Duration { return time.Duration(c.timeout.Load()
 // Mode 返回连接模式。
 func (c *Client) Mode() Mode { return c.opts.Mode }
 
+// ConnectionID identifies this client connection generation.
+func (c *Client) ConnectionID() string { return c.connectionID }
+
 // Close 关闭底层连接。
 func (c *Client) Close() error { return c.t.Close() }
 
 // Do 发送请求并等待匹配的响应。读请求在超时或 CRC 错误后按 ReadRetries 重试；
 // 写请求不重试，因为超时不代表设备没有执行（设计文档 5.7）。
 func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
+	return c.do(ctx, req, nil)
+}
+
+type requestIdentity struct {
+	connection string
+	request    uint64
+}
+
+// DoWithIdentity returns the identity of the last attempt, including retries.
+// A zero request ID means no request was started.
+func (c *Client) DoWithIdentity(ctx context.Context, req Request) (*Response, string, uint64, error) {
+	var id requestIdentity
+	resp, err := c.do(ctx, req, &id)
+	return resp, id.connection, id.request, err
+}
+
+func (c *Client) do(ctx context.Context, req Request, id *requestIdentity) (*Response, error) {
 	attempts := 1
 	if req.Function.IsRead() && !req.NoRetry {
 		attempts += c.opts.ReadRetries
@@ -143,7 +163,7 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	var err error
 	for i := 0; i < attempts; i++ {
 		var resp *Response
-		resp, err = c.roundTrip(ctx, req)
+		resp, err = c.roundTrip(ctx, req, id)
 		if err == nil || !(errors.Is(err, ErrTimeout) || errors.Is(err, ErrCRC) || errors.Is(err, ErrLRC)) || ctx.Err() != nil {
 			return resp, err
 		}
@@ -161,14 +181,14 @@ func (c *Client) emit(p Packet) {
 	}
 }
 
-func (c *Client) roundTrip(ctx context.Context, req Request) (*Response, error) {
+func (c *Client) roundTrip(ctx context.Context, req Request, id *requestIdentity) (*Response, error) {
 	pdu, err := req.PDU()
 	if err != nil {
 		return nil, err
 	}
 	base := Packet{Slave: req.Slave, Function: req.Function, Address: req.Address, Count: uint16(req.Count())}
 	var resp *Response
-	_, err = c.exchange(ctx, base, pdu, req.Timeout, func(p []byte) error {
+	_, err = c.exchange(ctx, base, pdu, req.Timeout, id, func(p []byte) error {
 		var err error
 		resp, err = ParseResponsePDU(req, p)
 		return err
@@ -193,7 +213,7 @@ func (c *Client) DoRaw(ctx context.Context, slave byte, pdu []byte) ([]byte, err
 	if len(pdu) >= 5 {
 		base.Address = uint16(pdu[1])<<8 | uint16(pdu[2])
 	}
-	return c.exchange(ctx, base, pdu, 0, func(p []byte) error {
+	return c.exchange(ctx, base, pdu, 0, nil, func(p []byte) error {
 		switch {
 		case p[0] == pdu[0]|0x80 && len(p) != 2:
 			return fmt.Errorf("%w：异常响应应为 2 字节，收到 %d 字节", ErrMismatch, len(p))
@@ -208,7 +228,7 @@ func (c *Client) DoRaw(ctx context.Context, slave byte, pdu []byte) ([]byte, err
 
 // exchange 发送一帧并等待匹配的响应，返回响应 PDU。parse 决定响应内容是否属于本次请求：
 // 返回 *ExceptionError 表示异常响应（结束），其他错误表示对不上（记录后继续等待）。
-func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout time.Duration, parse func([]byte) error) ([]byte, error) {
+func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout time.Duration, id *requestIdentity, parse func([]byte) error) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -217,6 +237,9 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 	c.txID++
 	c.reqID++
 	base.RequestID, base.Mode = c.reqID, c.opts.Mode
+	if id != nil {
+		id.connection, id.request = c.connectionID, c.reqID
+	}
 	if c.opts.Mode.mbap() {
 		base.TxID = c.txID
 	}

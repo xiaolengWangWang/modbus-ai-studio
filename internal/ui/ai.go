@@ -192,13 +192,14 @@ func (t *aiTool) build() fyne.CanvasObject {
 	t.tabs = container.NewAppTabs(resultTab, t.previewTab, t.settingsTab)
 	settingsBtn := widget.NewButton("模型设置", func() { t.tabs.Select(t.settingsTab) })
 	previewBtn := widget.NewButton("查看发送内容", func() { t.tabs.Select(t.previewTab) })
+	checkBtn := widget.NewButton("本地单点只读检查", t.confirmLocalCheck)
 	t.copyBtn = widget.NewButtonWithIcon("复制报告", theme.ContentCopyIcon(), func() { t.ws.app.Clipboard().SetContent(t.reportText) })
 	t.copyBtn.Disable()
 	t.copyBtn.Importance = widget.LowImportance
 	t.exportBtn = widget.NewButtonWithIcon("导出报告", theme.DocumentSaveIcon(), t.exportReport)
 	t.exportBtn.Disable()
 	t.exportBtn.Importance = widget.LowImportance
-	header := container.New(toolbarLayout{}, t.destination, t.source, container.New(flowLayout{}, t.refreshEvidence, t.refresh, previewBtn, settingsBtn, t.copyBtn, t.exportBtn))
+	header := container.New(toolbarLayout{}, t.destination, t.source, container.New(flowLayout{}, t.refreshEvidence, t.refresh, checkBtn, previewBtn, settingsBtn, t.copyBtn, t.exportBtn))
 	t.quickQuestion = widget.NewSelect([]string{"诊断当前问题", "建议检查步骤", "说明缺少的证据"}, func(s string) {
 		questions := map[string]string{"诊断当前问题": "请根据当前证据区分事实与可能原因，说明诊断局限。", "建议检查步骤": "请给出最多三项人工检查，每项说明预期结果及其含义。", "说明缺少的证据": "目前还缺少哪些证据才能确认原因？请说明如何人工获取和核对。"}
 		if q := questions[s]; q != "" {

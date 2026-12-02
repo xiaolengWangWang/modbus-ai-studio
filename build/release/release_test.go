@@ -61,6 +61,7 @@ func TestParityNames(t *testing.T) {
 		"ModbusAIStudio-2.0.0-macOS-AppleSilicon.dmg-differences.md",
 		"ModbusAIStudio-Web-2.0.0-Linux-x64.tar.gz-differences.md",
 		"ModbusAIStudio-Web-2.0.0-Linux-arm64.tar.gz-differences.md",
+		"ModbusAIStudio-Web-2.0.0-Linux-loong64.tar.gz-differences.md",
 	}
 	if got := parityDocs(version); !slices.Equal(got, want) {
 		t.Fatalf("parityDocs = %v, want %v", got, want)
@@ -571,12 +572,17 @@ func TestCheckLinuxWeb(t *testing.T) {
 		return []tarEntry{{top + "modbus-web", 0o755, elfHeader(t, m)}, {top + "README.txt", 0o644, readme}}
 	}
 	dir := t.TempDir()
-	for name, m := range map[string]elf.Machine{names[0]: elf.EM_X86_64, names[1]: elf.EM_AARCH64} {
+	for name, m := range map[string]elf.Machine{names[0]: elf.EM_X86_64, names[1]: elf.EM_AARCH64, names[2]: elf.EM_LOONGARCH} {
 		pkg := filepath.Join(dir, name)
 		writeTarGz(t, pkg, good(name, m))
 		if err := checkLinuxWeb(pkg, "1.2.3"); err != nil {
 			t.Fatalf("%s：%v", name, err)
 		}
+	}
+	loong := filepath.Join(dir, names[2])
+	writeTarGz(t, loong, good(names[2], elf.EM_AARCH64))
+	if err := checkLinuxWeb(loong, "1.2.3"); err == nil {
+		t.Fatal("LoongArch 包不得包含 ARM64 程序")
 	}
 	pkg := filepath.Join(dir, names[1])
 	for what, mutate := range map[string]func([]tarEntry) []tarEntry{

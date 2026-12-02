@@ -1,5 +1,5 @@
 #!/bin/sh
-# 编译 Linux Web 版（modbus-web）：x64 和 ARM64（树莓派 4 / 5、多数 ARM 网关）各打一个 tar.gz，解压即用。
+# 编译 Linux Web 版（modbus-web）：x64、ARM64 和 LoongArch64 各打一个 tar.gz，解压即用。
 # 不需要 cgo：报文记录用纯 Go 的 SQLite，在 Windows / macOS / Linux 上都能编，编出来是静态链接的单个文件，不挑 glibc 版本。
 # 用法：build/linux-web.sh（版本号取自 cmd/modbus-ai/main.go，也可用 VERSION=x.y.z 指定）
 set -eu
@@ -14,7 +14,7 @@ mkdir -p "$DIST"
 
 sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi; }
 
-for ARCH in amd64 arm64; do
+for ARCH in amd64 arm64 loong64; do
 	LABEL=$ARCH
 	[ "$ARCH" = amd64 ] && LABEL=x64
 	NAME="ModbusAIStudio-Web-$VERSION-Linux-$LABEL"
@@ -24,7 +24,7 @@ for ARCH in amd64 arm64; do
 	mkdir -p "$STAGE"
 
 	echo "编译 Linux ${LABEL}…"
-	CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH GOAMD64=v1 GOARM64=v8.0 go build -trimpath \
 		-ldflags "-s -w -X main.version=$VERSION" -o "$STAGE/modbus-web" ./cmd/modbus-web
 
 	# 说明直接在这里生成：仓库里的文本模板会被加密软件改成密文。不用 heredoc：在装了加密软件的电脑上，
@@ -33,6 +33,12 @@ for ARCH in amd64 arm64; do
 
 在网关或服务器上运行，用浏览器调试 Modbus 设备：连接（TCP / RTU over TCP / ASCII over TCP / 串口 RTU / ASCII）、
 读取表、写入并回读验证、协议识别、通信报文监视，收发报文按天记进 SQLite，可在页面上下载。
+
+选包与系统要求
+  用 uname -m 查看架构：x86_64 选 Linux-x64，aarch64 选 Linux-arm64，loongarch64 选 Linux-loong64。
+  银河麒麟请选择与机器架构一致的包；Linux x64 采用 x86-64 v1，ARM64 采用 ARMv8.0-A 基线。
+  使用 uname -r 查看内核版本：Go 要求 Linux 3.2 及以上，loong64 要求 5.19 及以上。
+  较旧龙芯发行版可能使用不兼容的系统调用 ABI，即使静态链接也无法运行；请在目标系统实际验证。
 
 启动
   chmod +x modbus-web
@@ -47,7 +53,8 @@ for ARCH in amd64 arm64; do
   -no-record                          不记录收发报文
 
 串口
-  用 root 运行，或把运行的用户加入 dialout 组：sudo usermod -aG dialout <用户名>，重新登录后生效。
+  先用 ls -l /dev/ttyUSB0 查看设备所属组；Debian 常见 dialout，银河麒麟等系统可能是 dialout 或 uucp。
+  将运行用户加入实际所属组：sudo usermod -aG <设备所属组> <用户名>，重新登录后生效。
 
 开机自动运行（systemd）
   sudo mkdir -p /opt/modbus-web && sudo cp modbus-web /opt/modbus-web/

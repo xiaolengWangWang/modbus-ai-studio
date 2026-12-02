@@ -89,6 +89,9 @@ func (ws *Workspace) setCurrent(w *readWindow) {
 			}
 		}
 	}
+	if switched && !ws.trayHidden {
+		cur.refreshIfDirty()
+	}
 	ws.refreshWindowMenu()
 }
 

@@ -47,6 +47,11 @@ func TestPointImportThousandRowFiles(t *testing.T) {
 			locked(func() { ws.startPointImport(r) })
 			waitFor(t, 10*time.Second, "1,000-row point import", func() bool { return ws.importTask == nil })
 			locked(func() {
+				buttons := findButtons(ws.win.Canvas().Overlays().Top(), "应用点表")
+				if len(buttons) != 1 {
+					t.Fatal("预检应提供应用点表按钮")
+				}
+				test.Tap(buttons[0])
 				if len(ws.points) != 1000 {
 					t.Fatalf("expected all 1,000 points to be retained, got %d", len(ws.points))
 				}
@@ -63,4 +68,24 @@ func TestPointImportThousandRowFiles(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPointImportPreviewCancelKeepsPoints(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		ws.setPoints(newPointTable([]point{{Area: modbus.AreaHoldingRegisters, Offset: 20, Type: modbus.TypeUint16, Name: "原点"}}))
+		r := &importLoadReader{ReadCloser: io.NopCloser(strings.NewReader("地址,名称,类型\n40031,新点,UINT16\n")), uri: storage.NewFileURI("points.csv")}
+		ws.startPointImport(r)
+	})
+	waitFor(t, 10*time.Second, "预检显示", func() bool { return ws.importTask == nil })
+	locked(func() {
+		buttons := findButtons(ws.win.Canvas().Overlays().Top(), "取消")
+		if len(buttons) != 1 {
+			t.Fatal("预检应提供取消按钮")
+		}
+		test.Tap(buttons[0])
+		if p, ok := ws.points.Get(modbus.AreaHoldingRegisters, 20); !ok || p.Name != "原点" || len(ws.points) != 1 {
+			t.Fatal("取消预检应保留原点表")
+		}
+	})
 }

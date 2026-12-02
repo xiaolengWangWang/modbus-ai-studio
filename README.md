@@ -21,17 +21,18 @@
 
 ## 下载
 
-[GitHub Releases](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) 提供 Windows 2.1.0；其他平台仍使用 2.0.0（国内访问慢时用 [Gitee 镜像](https://gitee.com/sun_xuanqi/modbus_ai_studio/releases)）：
+各平台安装包在 [GitHub Releases](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) 和 [Gitee 下载](https://gitee.com/xiaolengwangwang/modbus_ai_studio/releases) 提供。
 
 | 文件 | 适用 |
 | --- | --- |
-| `ModbusAIStudio-2.1.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
-| `ModbusAIStudio-2.1.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
-| `ModbusAIStudio-2.0.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-2.0.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-Web-2.0.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版。解压后运行 `./modbus-web`，用浏览器打开终端打印的地址 |
-| `ModbusAIStudio-Web-2.0.0-Linux-arm64.tar.gz` | Linux ARM64（树莓派 4 / 5、多数 ARM 网关）上的 Web 版 |
-| `modbus-cli-2.0.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
+| `ModbusAIStudio-2.2.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
+| `ModbusAIStudio-2.2.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
+| `ModbusAIStudio-2.2.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-2.2.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-Web-2.2.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
+| `ModbusAIStudio-Web-2.2.0-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
+| `ModbusAIStudio-Web-2.2.0-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
+| `modbus-cli-2.2.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
 
 Linux 桌面版没有安装包，可以 [从源码编译](docs/development.md#从源码编译)；网关、服务器上用 Web 版，见 [Linux Web 版](docs/guide.md#linux-web-版)。Windows 远程桌面、虚拟机里打不开时用兼容版；macOS 提示无法打开，见 [常见问题](docs/faq.md#安装与运行)。
 
@@ -45,6 +46,10 @@ Windows 同一版本提供标准版和兼容版。每个 macOS、Linux Web 发�
 4. **按点表显示**：有设备地址表时，用“读取 → 导入点表”导入 xlsx 或 CSV，读取窗口自动按点表显示名称、单位和工程值。
 
 顶部操作栏可直接全部暂停 / 继续读取、切换只读模式；连接按钮旁显示连接进度与结果。通信报文可按错误、发送或接收筛选，配合字节搜索定位报文，一键清除筛选；计数区分别显示当前筛选条数、内存保留条数与累计条数。
+
+- 导入点表时，先按源文件行号预览地址、类型、占用范围和校验提示，确认后再更新读取窗口。
+- 实时与历史报文可按站号、功能码、地址和时间筛选。选择异常响应可在当前记录中查看配对请求；历史报文里的“故障回看”可按指定时间范围合并显示连接与读写事件。
+- “调试 → 检测结果对比”打开两次寄存器检测报告的 JSONL 文件，查看请求结果、异常和响应时间的变化。AI 诊断助手可预填当前连接的单点读取，确认后显示实际结果。
 
 ## 文档
 

@@ -49,10 +49,10 @@ func installers(version string) []string {
 	return []string{p + "-Windows-x64.zip", p + "-macOS-Intel.dmg", p + "-macOS-AppleSilicon.dmg", p + update.CompatSuffix}
 }
 
-// webPackages 是 Linux Web 版的两个包。检查更新不认它们（按结尾找不到），只随发布一起上传。
+// webPackages 是 Linux Web 版的三个包。检查更新不认它们（按结尾找不到），只随发布一起上传。
 func webPackages(version string) []string {
 	p := "ModbusAIStudio-Web-" + version + "-Linux-"
-	return []string{p + "x64.tar.gz", p + "arm64.tar.gz"}
+	return []string{p + "x64.tar.gz", p + "arm64.tar.gz", p + "loong64.tar.gz"}
 }
 
 // cliPackages 是命令行工具 modbus-cli 的五个包（build/cli.sh）。文件名小写，结尾和桌面版安装包不同：
@@ -74,6 +74,7 @@ func parityDocs(version string) []string {
 		installers(version)[2] + "-differences.md",
 		webPackages(version)[0] + "-differences.md",
 		webPackages(version)[1] + "-differences.md",
+		webPackages(version)[2] + "-differences.md",
 	}
 }
 
@@ -381,7 +382,7 @@ func checkDMG(pkg string) error {
 }
 
 // checkLinuxWeb 核对 Linux Web 版的 tar.gz：顶层目录下只有可执行的 modbus-web 和明文 README.txt，
-// modbus-web 是对应架构（x64 / ARM64）的 Linux 程序，说明里有这一版的版本号。
+// modbus-web 是对应架构（x64 / ARM64 / LoongArch64）的 Linux 程序，说明里有这一版的版本号。
 func checkLinuxWeb(pkg, version string) error {
 	f, err := os.Open(pkg)
 	if err != nil {
@@ -394,8 +395,13 @@ func checkLinuxWeb(pkg, version string) error {
 	}
 	top := strings.TrimSuffix(filepath.Base(pkg), ".tar.gz") + "/"
 	machine := elf.EM_X86_64
-	if strings.HasSuffix(top, "-arm64/") {
+	switch {
+	case strings.HasSuffix(top, "-arm64/"):
 		machine = elf.EM_AARCH64
+	case strings.HasSuffix(top, "-loong64/"):
+		machine = elf.EM_LOONGARCH
+	case !strings.HasSuffix(top, "-x64/"):
+		return errors.New("未知的 Linux Web 包架构")
 	}
 	seen := map[string]bool{}
 	tr := tar.NewReader(zr)

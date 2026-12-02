@@ -182,6 +182,11 @@ func TestPointImportDoesNotBlockUIAndCancellationKeepsExistingPoints(t *testing.
 	locked(func() { ws.startPointImport(next) })
 	waitFor(t, 5*time.Second, "重新导入完成", func() bool { return ws.importTask == nil })
 	locked(func() {
+		buttons := findButtons(ws.win.Canvas().Overlays().Top(), "应用点表")
+		if len(buttons) != 1 {
+			t.Fatal("预检应提供应用点表按钮")
+		}
+		test.Tap(buttons[0])
 		p, ok := ws.points.Get(modbus.AreaHoldingRegisters, 30)
 		if !ok || p.Name != "后续点" || len(ws.points) != 1 {
 			t.Fatalf("取消的旧任务不得覆盖新导入：%v", ws.points)
