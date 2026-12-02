@@ -21,6 +21,14 @@ import (
 
 const maxTraffic = 5000
 
+// Preserve themed icons while giving icon-only buttons meaningful screen-reader labels.
+type namedTrafficIcon struct {
+	fyne.Resource
+	name string
+}
+
+func (i namedTrafficIcon) Name() string { return i.name }
+
 const (
 	filterAll    = "全部"
 	filterErrors = "仅错误"
@@ -31,7 +39,7 @@ const (
 // trafficPanel 是 Modbus Poll 式通信报文窗口：Tx:000001-01 03 …。收发回调只把记录放进 pending，
 // 由工作区每 100 ms 合并刷新一次，报文再多界面也不会卡。选中一行会自动暂停，方便对照解析。
 type trafficPanel struct {
-	ws *Workspace
+	ws     *Workspace
 	parent fyne.Window
 
 	mu           sync.Mutex
@@ -135,7 +143,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 	// pushing the pause/copy/save actions out of view.
 	controls := container.New(flowLayout{}, t.title, t.pauseBtn,
 		btn("清空", theme.DeleteIcon(), t.clear), btn("复制", theme.ContentCopyIcon(), t.copy), btn("保存", theme.DocumentSaveIcon(), t.save),
-		btn("高级筛选", theme.SearchIcon(), t.editCriteria), btn("跳转请求", theme.NavigateBackIcon(), t.jumpRequest),
+		btn("", namedTrafficIcon{theme.SearchIcon(), "高级筛选"}, t.editCriteria), btn("", namedTrafficIcon{theme.NavigateBackIcon(), "跳转请求"}, t.jumpRequest),
 		t.showTS, fixed(96, t.filter), fixed(140, t.search), t.resetBtn, t.count)
 	t.empty = widget.NewLabel("暂无报文记录，收发记录会显示在这里。")
 	t.empty.Alignment = fyne.TextAlignCenter
@@ -431,12 +439,18 @@ func (t *trafficPanel) appendPackets(ps []modbus.Packet) {
 	if len(t.searchCache) != len(t.all) {
 		t.searchCache = packetSearchTexts(t.all)
 	}
-	cache := append(t.searchCache, packetSearchTexts(ps)...)
-	if len(cache) > maxTraffic {
-		cache = append([]string(nil), cache[len(cache)-maxTraffic:]...)
+	if len(ps) >= maxTraffic {
+		ps = ps[len(ps)-maxTraffic:]
+		t.searchCache = t.searchCache[:0]
+	} else if drop := len(t.searchCache) + len(ps) - maxTraffic; drop > 0 {
+		copy(t.searchCache, t.searchCache[drop:])
+		clear(t.searchCache[len(t.searchCache)-drop:])
+		t.searchCache = t.searchCache[:len(t.searchCache)-drop]
+	}
+	for _, p := range ps {
+		t.searchCache = append(t.searchCache, strings.ToUpper(strings.ReplaceAll(frameText(p.Mode, p.Raw), " ", "")))
 	}
 	t.all = retainNewest(t.all, ps)
-	t.searchCache = cache
 }
 func (t *trafficPanel) jumpRequest() {
 	if t.selected == nil {

@@ -33,7 +33,15 @@ jobs:
           grep -F "var version = \"$VERSION\"" cmd/modbus-ai/main.go
       - name: Install the Windows cross compiler
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64-win32 zip p7zip-full
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          packages=(gcc-mingw-w64-x86-64-win32 zip p7zip-full)
+          if ! sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"; then
+            sudo apt-get "${apt_options[@]}" update
+            sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"
+          fi
       - name: Package Windows x64 (standard and Compat)
         if: runner.os == 'Linux'
         run: sh build/windows.sh
