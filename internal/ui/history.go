@@ -323,7 +323,7 @@ func (ws *Workspace) openHistory() {
 				dialog.ShowInformation("故障回看", "请先选择一次连接。", w)
 				return
 			}
-			ws.openFaultReplay(selectedPath, sessions[index])
+			ws.openFaultReplay(w, selectedPath, sessions[index])
 		}),
 		widget.NewButtonWithIcon("复制路径", theme.ContentCopyIcon(), func() { ws.app.Clipboard().SetContent(selectedPath) }),
 		widget.NewButtonWithIcon("管理工具打开", theme.FileIcon(), func() { ws.openDatabaseFile(w, selectedPath) }),
