@@ -12,7 +12,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -371,7 +370,7 @@ var openFileFn = platform.OpenFile
 
 // pickDatabaseFn 让用户选一个 SQLite 数据库文件，取消时不调用 done；测试时替换。
 var pickDatabaseFn = func(parent fyne.Window, done func(path string)) {
-	d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
+	showFileOpen(parent, "打开历史数据库（SQLite）", []string{".db", ".sqlite3", ".sqlite"}, func(rc fyne.URIReadCloser, err error) {
 		if err != nil {
 			dialog.ShowError(err, parent)
 			return
@@ -382,10 +381,7 @@ var pickDatabaseFn = func(parent fyne.Window, done func(path string)) {
 		path := filepath.FromSlash(rc.URI().Path())
 		rc.Close()
 		done(path)
-	}, parent)
-	d.SetFilter(storage.NewExtensionFileFilter([]string{".db", ".sqlite3", ".sqlite"}))
-	d.Resize(fyne.NewSize(900, 600))
-	d.Show()
+	})
 }
 
 // openDatabaseTool 使用已关联的 SQLite 管理工具打开标准数据库文件。

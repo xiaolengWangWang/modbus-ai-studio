@@ -8,7 +8,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/widget"
 	"modbus-ai-studio/internal/probe"
 )
@@ -50,7 +49,11 @@ func (ws *Workspace) openProbeCompare() {
 		result.SetText(b.String())
 	}
 	pick := func(first bool) {
-		d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
+		title := "选择之后的检测结果（JSONL）"
+		if first {
+			title = "选择之前的检测结果（JSONL）"
+		}
+		showFileOpen(ws.win, title, []string{".jsonl"}, func(rc fyne.URIReadCloser, err error) {
 			if err != nil {
 				dialog.ShowError(err, ws.win)
 				return
@@ -73,9 +76,7 @@ func (ws *Workspace) openProbeCompare() {
 				names[1] = name
 			}
 			update()
-		}, ws.win)
-		d.SetFilter(storage.NewExtensionFileFilter([]string{".jsonl"}))
-		d.Show()
+		})
 	}
 	body := container.NewBorder(container.NewVBox(label, container.NewHBox(widget.NewButton("选择之前的 JSONL…", func() { pick(true) }), widget.NewButton("选择之后的 JSONL…", func() { pick(false) }), widget.NewButton("复制对比", func() { ws.app.Clipboard().SetContent(result.Text) }))), nil, nil, nil, result)
 	d := dialog.NewCustom("检测结果对比", "关闭", body, ws.win)

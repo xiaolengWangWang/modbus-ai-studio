@@ -52,6 +52,12 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 项目主页：https://github.com/xiaolengWangWang/modbus-ai-studio
 
 
+### 2.3.2 桌面文件选择器
+
+- 桌面 Fyne 文件打开窗口默认使用紧凑列表，尽可能显示完整的长文件名，并在底部显示已选文件名。
+- 文件窗口根据屏幕尺寸调整大小并居中，针对 CSV/XLSX、JSON、SQLite 和 JSONL 操作显示对应的上下文提示。
+- 保留文件类型过滤和系统原生文件选择器，修复历史记录中提前调用 Resize 导致的崩溃。
+
 ### 2.3.1 Linux Web 读取窗口与通信报文
 
 - Linux Web 连接区分别填写 IP（或主机名）和端口，读取窗口和诊断工具按用途布局。

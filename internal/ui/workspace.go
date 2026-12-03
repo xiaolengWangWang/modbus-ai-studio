@@ -18,7 +18,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/modbus"
@@ -167,14 +166,12 @@ func (ws *Workspace) openWorkspace() {
 	if ws.workspaceBusy {
 		return
 	}
-	d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
+	showFileOpen(ws.win, "打开工作区（JSON）", []string{".json"}, func(rc fyne.URIReadCloser, err error) {
 		if err != nil || rc == nil {
 			return
 		}
 		ws.loadWorkspace(rc.URI().Path(), func() (io.ReadCloser, error) { return rc, nil }, nil)
-	}, ws.win)
-	d.SetFilter(storage.NewExtensionFileFilter([]string{".json"}))
-	d.Show()
+	})
 }
 
 // saveWorkspace 已有文件时直接覆盖保存，否则弹出另存为。内容在界面线程取好，写盘在后台进行，
@@ -241,14 +238,12 @@ func (ws *Workspace) importPoints() {
 	if ws.importTask != nil || ws.importPreview {
 		return
 	}
-	d := dialog.NewFileOpen(func(rc fyne.URIReadCloser, err error) {
+	showFileOpen(ws.win, "导入点表（CSV / XLSX）", []string{".csv", ".xlsx"}, func(rc fyne.URIReadCloser, err error) {
 		if err != nil || rc == nil {
 			return
 		}
 		ws.startPointImport(rc)
-	}, ws.win)
-	d.SetFilter(storage.NewExtensionFileFilter([]string{".csv", ".xlsx"}))
-	d.Show()
+	})
 }
 
 const maxPointFileBytes = 64 << 20
