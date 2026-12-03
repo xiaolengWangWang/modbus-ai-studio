@@ -172,7 +172,11 @@ function renderConn(c) {
 function fillConn(cfg) {
   if (cfg) {
     $('c-mode').value = cfg.mode || 'tcp';
-    $('c-target').value = cfg.target || '';
+    const target = (cfg.target || prefs.get('conn', null)?.target || '').trim();
+    const endpoint = /^(?:\[([^\]]+)\]|([^:]+)):([^:]+)$/.exec(target);
+    const remembered = prefs.get('networkInputs', null);
+    $('c-target').value = endpoint ? endpoint[1] || endpoint[2] : target || remembered?.host || '';
+    $('c-network-port').value = endpoint ? endpoint[3] : remembered?.port ?? '502';
     $('c-sim').checked = !!cfg.simulator;
     if (cfg.baud) $('c-baud').value = String(cfg.baud);
     if (cfg.dataBits) $('c-databits').value = String(cfg.dataBits);
@@ -185,17 +189,33 @@ function fillConn(cfg) {
 }
 
 function connConfig() {
+  const simulator = !isSerial() && $('c-sim').checked;
   return {
     mode: $('c-mode').value,
-    target: $('c-target').value.trim(),
+    target: isSerial() || simulator ? '' : networkTarget(),
     port: $('c-port').value,
     baud: +$('c-baud').value,
     dataBits: +$('c-databits').value,
     parity: $('c-parity').value,
     stopBits: +$('c-stop').value,
     timeoutMs: +$('c-timeout').value,
-    simulator: $('c-sim').checked,
+    simulator,
   };
+}
+
+function networkTarget() {
+  const host = $('c-target').value.trim().replace(/^\[([^\]]+)\]$/, '$1');
+  const port = $('c-network-port').value.trim();
+  if (!host || /[\s/\\\[\]@?#]/.test(host)) throw new Error('请填写设备 IP 或主机名');
+  if (host.includes(':')) {
+    try { new URL('http://[' + host.split('%')[0] + ']/'); }
+    catch { throw new Error('IP 框填写 IP 地址或主机名，端口请单独填写'); }
+  }
+  const numeric = /^\d+$/.test(port);
+  if (numeric ? +port < 1 || +port > 65535 : !/^[a-z][a-z0-9-]*$/i.test(port)) {
+    throw new Error('请填写端口号（1–65535）或 TCP 服务名');
+  }
+  return (host.includes(':') ? '[' + host + ']' : host) + ':' + (numeric ? Number(port) : port);
 }
 
 function isSerial() { return ['rtu', 'ascii'].includes($('c-mode').value); }
@@ -205,6 +225,7 @@ function updateModeFields() {
   document.querySelectorAll('.connbar .tcp-only').forEach((el) => { el.hidden = serial; });
   document.querySelectorAll('.connbar .serial-only').forEach((el) => { el.hidden = !serial; });
   $('c-target').disabled = $('c-sim').checked;
+  $('c-network-port').disabled = $('c-sim').checked;
 }
 
 function setMsg(text, bad) {
@@ -214,11 +235,13 @@ function setMsg(text, bad) {
 }
 
 async function doConnect() {
-  const cfg = connConfig();
-  setMsg('正在连接…');
   try {
+    const cfg = connConfig();
+    const networkInputs = { host: $('c-target').value, port: $('c-network-port').value };
+    setMsg('正在连接…');
     await api('POST', '/api/connect', cfg);
     prefs.set('conn', cfg);
+    prefs.set('networkInputs', networkInputs);
     setMsg('');
   } catch (e) {
     setMsg(e.message, true);
@@ -262,9 +285,20 @@ function confirmStep(btn, label, action) {
 // ---- 读取表 ----
 
 const cards = new Map(); // 读取表 ID → 已经画好的卡片，状态推送时只改变化的文字
+const tablesPerPage = 12;
+let tablePage = 0;
+let newTableID = null;
+
+function resetTableBrowser() {
+  newTableID = null;
+  tablePage = 0;
+  $('tables-search').value = '';
+  if (state) renderTables(state.tables);
+  document.querySelector('main').scrollTop = 0;
+}
 
 const STAT = {
-  ok: (t) => `正常 · ${t.rtt.toFixed(1)} ms · ${t.updated} · 第 ${t.polls} 次${t.fails ? `，失败 ${t.fails} 次` : ''}`,
+  ok: (t) => `正常 · 读取耗时 ${t.rtt.toFixed(1)} ms · ${t.updated} · 第 ${t.polls} 次${t.fails ? `，失败 ${t.fails} 次` : ''}`,
   error: (t) => `读取失败 · ${t.updated} · 失败 ${t.fails} / ${t.polls} 次`,
   offline: () => (state && state.conn.state === 'reconnecting' ? '等待重连' : '未连接'),
   paused: () => '已暂停',
@@ -275,12 +309,40 @@ const STAT = {
 
 function renderTables(tables) {
   $('tables-empty').hidden = tables.length > 0;
+  $('tables-layout').hidden = tables.length < 2;
   $('pause-all').hidden = !tables.length;
   $('set-slave').hidden = !tables.length;
   $('pause-all').textContent = tables.some((t) => !t.paused) ? '全部暂停' : '全部继续';
+  if (newTableID !== null) {
+    const index = tables.findIndex((t) => t.id === newTableID);
+    if (index >= 0) {
+      $('tables-search').value = '';
+      tablePage = Math.floor(index / tablesPerPage);
+      newTableID = null;
+    }
+  }
+  const query = $('tables-search').value.trim().toLowerCase();
+  const station = /^(?:站号|slave)\s*(\d+)$/.exec(query);
+  const words = query.split(/\s+/);
+  const filtered = query ? tables.filter((t) => {
+    if (station) return t.config.slave === Number(station[1]);
+    const key = `读取窗口 ${t.id} ${t.config.name} ${t.config.address} ${t.title}`.toLowerCase();
+    return words.every((word) => key.includes(word));
+  }) : tables;
+  const pageCount = Math.max(1, Math.ceil(filtered.length / tablesPerPage));
+  tablePage = Math.min(tablePage, pageCount - 1);
+  const first = tablePage * tablesPerPage;
+  $('tables-browser').hidden = tables.length < 2 && !query;
+  $('tables-no-results').hidden = !tables.length || filtered.length > 0;
+  $('tables-pages').hidden = pageCount === 1;
+  $('tables-prev').disabled = tablePage === 0;
+  $('tables-next').disabled = tablePage + 1 >= pageCount;
+  const count = query ? `匹配 ${filtered.length} / ${tables.length} 个窗口` : `共 ${tables.length} 个窗口`;
+  if ($('tables-count').textContent !== count) $('tables-count').textContent = count;
+  $('tables-page').textContent = `${tablePage + 1} / ${pageCount}`;
   const box = $('tables');
   const seen = new Set();
-  tables.forEach((t, i) => {
+  filtered.slice(first, first + tablesPerPage).forEach((t, i) => {
     seen.add(t.id);
     const key = [t.title, t.config.name, t.writable, ...t.rows.map((r) => r.ref + '|' + (r.name || ''))].join('\n');
     let c = cards.get(t.id);
@@ -303,8 +365,9 @@ function buildCard(t) {
   const c = { t };
   const named = t.rows.some((r) => r.name);
   const units = t.rows.some((r) => r.unit);
-  c.name = h('span', { class: 'name' });
-  c.stat = h('span', { class: 'stat' });
+  c.name = h('h2', { class: 'name', id: `read-title-${t.id}` });
+  c.stat = h('span', { class: 'stat', title: '读取耗时包含连接排队和重试；单次应答耗时见通信报文。' });
+  c.summary = h('span', { class: 'sub', title: '同一连接上的请求依次处理。配置间隔从本次读取结束后开始计算。' });
   c.pause = h('button', { onclick: () => api('POST', `/api/tables/${c.t.id}/pause`, { paused: !c.t.paused }).catch(showError) });
   const edit = h('button', { onclick: () => openTableDialog(c.t) }, '编辑');
   const del = h('button', { class: 'ghost' }, '删除');
@@ -327,8 +390,8 @@ function buildCard(t) {
   });
   const head = h('tr', {}, h('th', {}, '地址'), named ? h('th', {}, '名称') : null, h('th', { class: 'regs' }, t.config.function <= 2 ? '状态' : '寄存器'),
     h('th', { class: 'val' }, '值'), units ? h('th', {}, '单位') : null, h('th', {}, ''));
-  c.el = h('article', { class: 'card' },
-    h('header', {}, c.name, c.stat, h('div', { class: 'actions' }, c.pause, edit, del), h('span', { class: 'sub' }, t.title)),
+  c.el = h('article', { class: 'card', 'aria-labelledby': c.name.id },
+    h('header', {}, c.name, c.stat, h('div', { class: 'actions' }, c.pause, edit, del), c.summary),
     c.err,
     t.rows.length ? h('div', { class: 'scroll' }, h('table', { class: 'grid' }, h('thead', {}, head), h('tbody', {}, c.rows.map((x) => x.tr)))) : null);
   return c;
@@ -336,7 +399,8 @@ function buildCard(t) {
 
 function updateCard(c, t) {
   c.t = t;
-  c.name.textContent = t.config.name || `读取表 ${t.id}`;
+  c.name.textContent = t.config.name || `读取窗口 ${t.id}`;
+  c.summary.textContent = `${t.title} · 配置间隔 ${t.config.intervalMs} ms`;
   c.stat.textContent = (STAT[t.status] || (() => t.status))(t);
   c.stat.className = 'stat ' + t.status;
   c.pause.textContent = t.paused ? '继续' : '暂停';
@@ -376,7 +440,7 @@ function openTableDialog(t) {
   editing = t || null;
   const f = $('table-form');
   const cfg = t ? t.config : prefs.get('tableDefaults', { slave: 1, function: 3, address: '40001', count: 10, type: 'UINT16', order: 'AB', scale: 1, intervalMs: 1000 });
-  $('table-title').textContent = t ? `编辑读取表 ${t.id}` : '新建读取表';
+  $('table-title').textContent = t ? `编辑读取窗口 ${t.id}` : '新建读取窗口';
   f.elements.name.value = t ? (cfg.name || '') : '';
   f.elements.slave.value = cfg.slave == null ? 1 : cfg.slave;
   f.elements.function.value = String(cfg.function || 3);
@@ -415,7 +479,11 @@ async function saveTable() {
   if (editing && editing.config.points) cfg.points = editing.config.points;
   try {
     if (editing) await api('PUT', `/api/tables/${editing.id}`, cfg);
-    else await api('POST', '/api/tables', cfg);
+    else {
+      const created = await api('POST', '/api/tables', cfg);
+      newTableID = created.id;
+      if (state) renderTables(state.tables);
+    }
     if (!cfg.points) prefs.set('tableDefaults', cfg);
     $('table-dialog').close();
   } catch (e) {
@@ -500,8 +568,10 @@ function showWriteResult(r) {
 let detected = null;
 
 async function doDetect() {
-  const target = $('c-target').value.trim();
-  if (!target || $('c-sim').checked) { setMsg('识别协议需要填写设备地址（IP:端口）', true); return; }
+  if ($('c-sim').checked) { setMsg('识别协议需要实际设备的 IP 和端口', true); return; }
+  let target;
+  try { target = networkTarget(); }
+  catch (e) { setMsg(e.message, true); return; }
   detected = null;
   $('detect-use').hidden = true;
   const box = $('detect-result');
@@ -549,9 +619,11 @@ function packetRow(p) {
   return h('div', { class: 'pk' + (isBad(p) ? ' bad' : '') },
     h('span', { class: 't' }, p.time + '  '),
     h('span', { class: tx ? 'tx' : 'rx' }, `${tx ? 'Tx' : 'Rx'}:${String(p.req).padStart(6, '0')}`),
+    !tx && p.rtt > 0
+      ? h('span', { class: 'packet-rtt', title: p.status === 'TIMEOUT' ? '等待耗时' : '响应耗时' }, `${p.rtt.toFixed(p.rtt < 1 ? 3 : 1)} ms`)
+      : h('span', { class: 'packet-rtt', 'aria-hidden': 'true' }),
     '  ' + (p.data || '（无数据）'),
-    isBad(p) ? `  ← ${label}${p.error ? '（' + p.error + '）' : ''}` : '',
-    !tx && p.rtt ? `  ${p.rtt.toFixed(1)} ms` : '');
+    isBad(p) ? `  ← ${label}${p.error ? '（' + p.error + '）' : ''}` : '');
 }
 
 // packetStats 在报文工具栏里数晚到响应和别的主站的响应：后者多说明串口服务器 / DTU 在几个主站之间转发。
@@ -605,6 +677,7 @@ async function importPoints(file) {
       r.readAsDataURL(file);
     });
     const r = await api('POST', '/api/points', { name: file.name, data: url.slice(url.indexOf(',') + 1) });
+    resetTableBrowser();
     setMsg('');
     const lines = [`从${r.format}导入了 ${r.points} 个点，建了 ${r.tables} 个读取表，读 Slave ${r.slave}。`];
     if (r.left) lines.push(`还有 ${r.left} 段超出读取表上限，没有建表；把点表拆开分几次导入。`);
@@ -996,6 +1069,25 @@ function setupDock() {
 // ---- 启动 ----
 
 function bind() {
+  const showTablePage = (page) => {
+    tablePage = page;
+    if (state) renderTables(state.tables);
+    document.querySelector('main').scrollTop = 0;
+  };
+  $('tables-search').oninput = () => showTablePage(0);
+  $('tables-prev').onclick = () => showTablePage(tablePage - 1);
+  $('tables-next').onclick = () => showTablePage(tablePage + 1);
+  const layout = $('tables-layout');
+  const setSingleColumn = (single) => {
+    $('tables').classList.toggle('single-column', single);
+    layout.setAttribute('aria-pressed', String(single));
+  };
+  setSingleColumn(prefs.get('singleColumn', false));
+  layout.onclick = () => {
+    const single = layout.getAttribute('aria-pressed') !== 'true';
+    setSingleColumn(single);
+    prefs.set('singleColumn', single);
+  };
   $('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     $('login-error').textContent = '';
@@ -1019,7 +1111,11 @@ function bind() {
   $('demo').onclick = () => {
     const run = async () => {
       setMsg('正在启动内置模拟器…');
-      try { await api('POST', '/api/demo'); setMsg(''); } catch (e) { setMsg(e.message, true); }
+      try {
+        await api('POST', '/api/demo');
+        resetTableBrowser();
+        setMsg('');
+      } catch (e) { setMsg(e.message, true); }
     };
     if (state && state.tables.length) confirmStep($('demo'), '确认替换读取表', run);
     else run();

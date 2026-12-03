@@ -23,13 +23,13 @@
 
 <div id="app" hidden>
   <header class="topbar">
-    <div class="brand">Modbus AI Studio<span class="ver" id="version"></span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span>Modbus AI Studio</span><span class="ver" id="version"></span></div>
     <div class="conn-wrap"><div class="conn-chip" id="conn-chip" role="button" tabindex="0"><span class="dot"></span><span id="conn-text">未连接</span></div></div>
     <button id="pause-all" hidden>全部暂停</button>
     <button id="logout" class="ghost">退出登录</button>
   </header>
 
-  <section class="connbar">
+  <section class="connbar" aria-label="连接配置">
     <label>协议
       <select id="c-mode">
         <option value="tcp">Modbus TCP</option>
@@ -39,7 +39,8 @@
         <option value="ascii">Modbus ASCII（串口）</option>
       </select>
     </label>
-    <label class="tcp-only">设备地址 <input id="c-target" placeholder="192.168.1.10:502" size="17" autocomplete="off"></label>
+    <label class="tcp-only">设备 IP / 主机名 <input id="c-target" placeholder="192.168.1.10" size="17" autocomplete="off" spellcheck="false"></label>
+    <label class="tcp-only">端口 <input id="c-network-port" class="num" type="text" inputmode="numeric" value="502" autocomplete="off"></label>
     <label class="tcp-only check"><input type="checkbox" id="c-sim"> 内置模拟器</label>
     <label class="serial-only">串口 <select id="c-port"></select></label>
     <button class="serial-only ghost" id="c-refresh" title="重新列出本机串口">刷新串口</button>
@@ -57,23 +58,34 @@
     <button id="disconnect">断开</button>
     <button id="detect" class="tcp-only" title="依次尝试 Modbus TCP、RTU over TCP、ASCII over TCP">识别协议</button>
     <button id="demo" class="ghost" title="连接内置换热站模拟器，读取表换成示例点表">换热站示例</button>
-    <span id="conn-msg" class="msg"></span>
+    <span id="conn-msg" class="msg" role="status"></span>
   </section>
 
   <main>
     <div class="tables-head">
-      <h2>读取</h2>
-      <button id="add-table" class="primary">新建读取表</button>
+      <h1>读取窗口</h1>
+      <button id="add-table" class="primary">新建读取窗口</button>
       <button id="import-points" title="CSV 或 xlsx：本程序的点表，或物联网平台导出的设备属性表">导入点表</button>
       <input type="file" id="import-file" accept=".csv,.xlsx" hidden>
       <button id="set-slave" class="ghost" hidden>改站号</button>
-      <button id="probe" class="ghost" title="找出一段地址或点表里哪些读得通、哪些是非法地址、哪些不响应">检测寄存器</button>
+      <span class="action-divider" aria-hidden="true"></span><span class="action-label">诊断工具</span>
+      <button id="probe" class="ghost diagnostic" title="找出一段地址或点表里哪些读得通、哪些是非法地址、哪些不响应">检测寄存器</button>
       <button id="probe-status" class="probe-status" hidden></button>
-      <button id="scan" class="ghost" title="找出总线上在应答的站号（Slave ID）">搜索站号</button>
-      <span class="muted small">点可写的行（保持寄存器、线圈）可以写入</span>
+      <button id="scan" class="ghost diagnostic" title="找出总线上在应答的站号（Slave ID）">搜索站号</button>
+      <button id="tables-layout" aria-controls="tables" aria-pressed="false" title="在宽屏上切换读取窗口的排列方式" hidden>单列显示</button>
+    </div>
+    <div id="tables-browser" class="tables-browser" hidden>
+      <input id="tables-search" type="search" aria-label="筛选读取窗口" placeholder="搜索名称、站号或地址" autocomplete="off">
+      <span id="tables-count" class="muted small" role="status"></span>
+      <div id="tables-pages" class="table-pages" role="group" aria-label="读取窗口分页">
+        <button id="tables-prev" type="button">上一页</button>
+        <span id="tables-page" class="small"></span>
+        <button id="tables-next" type="button">下一页</button>
+      </div>
     </div>
     <div id="tables" class="tables"></div>
-    <p id="tables-empty" class="empty" hidden>还没有读取表。连接设备后点“新建读取表”；手边没有设备时点“换热站示例”。</p>
+    <p id="tables-empty" class="empty" hidden>新建读取窗口以配置一段连续地址，或打开「换热站示例」查看多个窗口。</p>
+    <p id="tables-no-results" class="empty" hidden>没有匹配的读取窗口。</p>
   </main>
 
   <section class="dock" id="dock">
@@ -113,9 +125,9 @@
   </section>
 </div>
 
-<dialog id="table-dialog">
+<dialog id="table-dialog" aria-labelledby="table-title">
   <form method="dialog" id="table-form">
-    <h3 id="table-title">新建读取表</h3>
+    <h3 id="table-title">新建读取窗口</h3>
     <div class="fields">
       <label>名称（可不填） <input name="name" autocomplete="off"></label>
       <label>Slave ID <input name="slave" type="number" min="0" max="255" value="1" required></label>
@@ -132,8 +144,9 @@
       <label class="reg-only">数据类型 <select name="type" data-orders="order"></select></label>
       <label class="reg-only">字节序 <select name="order"></select></label>
       <label class="reg-only">倍率（工程值 = 原始值 × 倍率） <input name="scale" type="number" step="any" value="1"></label>
-      <label>读取间隔 ms <input name="intervalMs" type="number" min="100" max="3600000" step="100" value="1000" required></label>
+      <label>读取间隔 ms <input name="intervalMs" type="number" min="100" max="3600000" step="100" value="1000" required aria-describedby="table-interval-help"></label>
     </div>
+    <p class="muted small" id="table-interval-help">同一连接上的请求依次处理，配置间隔从本次读取结束后开始计算。</p>
     <p class="muted small" id="table-points" hidden>这是点表读取表：每行一个点，类型和倍率按点表；这里只能改通信参数。</p>
     <p class="error" id="table-error"></p>
     <div class="buttons">

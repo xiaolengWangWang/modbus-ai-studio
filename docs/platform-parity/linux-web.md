@@ -3,7 +3,7 @@
 目标版本：{{VERSION}}
 Windows 基准版本：{{VERSION}}
 对应安装包：{{PACKAGE}}
-检查日期：2026-10-15
+检查日期：2026-12-03
 
 Windows 基准包括标准版和兼容版。Linux Web 是在网关或服务器运行、由浏览器访问的产品形态。
 
@@ -18,9 +18,10 @@ Windows 基准包括标准版和兼容版。Linux Web 是在网关或服务器�
 
 ## 本版独有或平台特有
 
+- 支持最多 100 个独立读取窗口，可按名称、站号和地址检索，每页展示 12 个。窗口切换不影响后台读取。同一设备连接上的请求依次处理。依据：`internal/web/api.go`、`internal/web/static/app.js`、`internal/modbus/client.go`。
 - 多个浏览器可查看同一个服务状态，变化通过 Server-Sent Events 推送。依据：`internal/web/server.go`。
 - 首次启动生成访问口令，可配置 HTTPS；收发报文按天保存并可从页面下载。依据：`internal/web/server.go`、`build/linux-web.sh`。
-- 提供 Linux x64 和 ARM64 的单程序包，方便网关与服务器部署。依据：`build/linux-web.sh`。
+- 提供 Linux x64、ARM64 和 LoongArch64 的单程序包，方便网关与服务器部署。依据：`build/linux-web.sh`。
 
 ## 后续优化依据
 

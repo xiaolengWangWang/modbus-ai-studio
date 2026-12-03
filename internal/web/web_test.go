@@ -287,6 +287,51 @@ func TestTableValidation(t *testing.T) {
 	}
 }
 
+func TestHundredReadWindowsShareSlowConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sim := simulator.NewServer(modbus.ModeTCP, 1, simulator.HeatStation())
+	sim.SetFaults(simulator.Faults{Delay: 20 * time.Millisecond})
+	go sim.Serve(ln)
+	t.Cleanup(func() { sim.Close() })
+
+	e := newEnv(t)
+	e.login()
+	cfg := TableConfig{Slave: 1, Function: 3, Address: "40001", Count: 2, IntervalMs: 1000}
+	var last tableView
+	for i := 0; i < 100; i++ {
+		window := cfg
+		if i == 0 {
+			window.Slave = 2 // The simulator only serves Slave 1.
+		}
+		if status := e.call("POST", "/api/tables", window, &last); status != 200 {
+			t.Fatalf("读取窗口 %d 创建失败：HTTP %d", i+1, status)
+		}
+	}
+	if status := e.call("POST", "/api/tables", cfg, nil); status != 400 {
+		t.Fatalf("第 101 个读取窗口应超过上限：HTTP %d", status)
+	}
+	if status := e.call("POST", "/api/tables/"+strconv.Itoa(last.ID)+"/pause", map[string]bool{"paused": true}, nil); status != 200 {
+		t.Fatalf("暂停第 100 个读取窗口：HTTP %d", status)
+	}
+	if status := e.call("POST", "/api/connect", ConnConfig{Mode: "tcp", Target: ln.Addr().String(), TimeoutMs: 250}, nil); status != 200 {
+		t.Fatalf("连接模拟器：HTTP %d", status)
+	}
+	e.wait("98 个正常窗口、1 个超时窗口、1 个暂停窗口", func(st stateView) bool {
+		if len(st.Tables) != 100 || st.Tables[0].Status != "error" || st.Tables[99].Status != "paused" || st.Tables[99].Polls != 0 {
+			return false
+		}
+		for _, window := range st.Tables[1:99] {
+			if window.Status != "ok" || window.Polls == 0 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // 设备断开后自动重连，读取表恢复，断开和重连都记进日志。
 func TestReconnectAfterDrop(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

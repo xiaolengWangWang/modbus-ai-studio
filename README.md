@@ -17,7 +17,7 @@
 - **窗口与图标**：应用、标题栏、任务栏和托盘统一图标；窗口按屏幕可用区域和 DPI 缩放适配，记住上次大小。连接与操作栏在窄窗口下自动换行，通信报文的操作和筛选分行显示。
 - 内置换热站模拟器，没有设备也能上手。
 - **软件更新**：“帮助 → 检查更新”下载新版本，校验 SHA-256 后替换程序并重启。
-- **Linux Web 版**：在网关或服务器上运行 `modbus-web`，用浏览器连接设备、按点表读取、一键改站号、写入回读、识别协议、检测寄存器、看报文和日志，多个浏览器看到同一份状态；收发报文按天存进 SQLite，可在页面下载，在桌面版“历史报文 → 打开文件…”里查看。单个程序，x64 和 ARM64 都有。
+- **Linux Web 版**：在网关或服务器上运行 `modbus-web`，用浏览器连接设备、按点表读取、一键改站号、写入回读、识别协议、检测寄存器、看报文和日志，多个浏览器看到同一份状态；收发报文按天存进 SQLite，可在页面下载，在桌面版“历史报文 → 打开文件…”里查看。TCP 可分别填写 IP（或主机名）和端口。支持 100 个独立读取窗口，可按名称、站号和地址检索，每页显示 12 个。提供 x64、ARM64 和 LoongArch64 包。
 
 ## 下载
 
@@ -25,14 +25,14 @@
 
 | 文件 | 适用 |
 | --- | --- |
-| `ModbusAIStudio-2.3.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
-| `ModbusAIStudio-2.3.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
-| `ModbusAIStudio-2.3.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-2.3.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-Web-2.3.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
-| `ModbusAIStudio-Web-2.3.0-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
-| `ModbusAIStudio-Web-2.3.0-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
-| `modbus-cli-2.3.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
+| `ModbusAIStudio-2.3.1-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
+| `ModbusAIStudio-2.3.1-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
+| `ModbusAIStudio-2.3.1-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-2.3.1-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-Web-2.3.1-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
+| `ModbusAIStudio-Web-2.3.1-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
+| `ModbusAIStudio-Web-2.3.1-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
+| `modbus-cli-2.3.1-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
 
 Linux 桌面版没有安装包，可以 [从源码编译](docs/development.md#从源码编译)；网关、服务器上用 Web 版，见 [Linux Web 版](docs/guide.md#linux-web-版)。Windows 远程桌面、虚拟机里打不开时用兼容版；macOS 提示无法打开，见 [常见问题](docs/faq.md#安装与运行)。
 

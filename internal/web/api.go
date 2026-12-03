@@ -23,7 +23,7 @@ import (
 	"modbus-ai-studio/internal/transport"
 )
 
-const maxTables = 32
+const maxTables = 100
 
 func baseName(path string) string { return filepath.Base(path) }
 
