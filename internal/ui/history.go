@@ -325,7 +325,6 @@ func (ws *Workspace) openHistory() {
 			ws.openFaultReplay(w, selectedPath, sessions[index])
 		}),
 		widget.NewButtonWithIcon("复制路径", theme.ContentCopyIcon(), func() { ws.app.Clipboard().SetContent(selectedPath) }),
-		widget.NewButtonWithIcon("管理工具打开", theme.FileIcon(), func() { ws.openDatabaseFile(w, selectedPath) }),
 		widget.NewButtonWithIcon("所在文件夹", theme.FolderOpenIcon(), func() {
 			if err := showInFolderFn(selectedPath); err != nil {
 				dialog.ShowError(fmt.Errorf("打不开数据库所在文件夹：%w", err), w)

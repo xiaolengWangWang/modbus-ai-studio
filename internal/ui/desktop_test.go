@@ -2,7 +2,11 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"image/png"
+	"modbus-ai-studio/internal/appstore"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,4 +150,73 @@ func TestShutdownAfterDriverStopsClosesEveryConnection(t *testing.T) {
 			}
 		}
 	})
+}
+func TestCloseAndQuitPreserveWindowsWhenSnapshotFails(t *testing.T) {
+	for _, quitAll := range []bool{false, true} {
+		t.Run(fmt.Sprint(quitAll), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "close.db")
+			s, err := appstore.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := test.NewTempApp(t)
+			d := NewDesktop(a, "test")
+			var one, two *Workspace
+			locked(func() { one = d.Open(); two = d.Open() })
+			SetAppStore(s)
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { SetAppStore(nil); locked(d.Shutdown) })
+			locked(func() {
+				if quitAll {
+					d.Quit()
+				} else {
+					one.closeAfterSave()
+				}
+				if one.closed || two.closed {
+					t.Fatal("closed after failed save")
+				}
+				if !strings.Contains(overlayText(one), "工作区保存失败") {
+					t.Fatal("missing failure dialog")
+				}
+				popup := one.win.Canvas().Overlays().Top()
+				buttons := findButtons(popup, "取消关闭")
+				if len(buttons) != 1 {
+					t.Fatal("missing cancel")
+				}
+				buttons[0].OnTapped()
+				if one.closed || two.closed {
+					t.Fatal("cancel closed window")
+				}
+			})
+			locked(func() {
+				if quitAll {
+					d.Quit()
+				} else {
+					one.closeAfterSave()
+				}
+			})
+			s, err = appstore.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appStore = s
+			defer s.Close()
+			locked(func() {
+				popup := one.win.Canvas().Overlays().Top()
+				buttons := findButtons(popup, "重试")
+				if len(buttons) != 1 {
+					t.Fatal("missing retry")
+				}
+				buttons[0].OnTapped()
+				if !one.closed {
+					t.Fatal("retry did not close")
+				}
+				if quitAll && !two.closed {
+					t.Fatal("quit did not close all")
+				}
+			})
+		})
+	}
 }

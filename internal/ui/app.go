@@ -46,6 +46,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -73,10 +74,12 @@ func uiDo(fn func()) {
 type Workspace struct {
 	Version string
 
-	app     fyne.App
-	win     fyne.Window
-	no      int
-	desktop *Desktop
+	app           fyne.App
+	win           fyne.Window
+	no            int
+	desktop       *Desktop
+	lastSnapshot  string
+	snapshotError string
 
 	proto         *widget.Select
 	targetIP      *widget.Entry
@@ -186,6 +189,11 @@ func newWorkspace(app fyne.App, win fyne.Window, version string, no int) *Worksp
 	ws.setMenu()
 	ws.refreshTitle()
 	ws.relayout()
+	if appStore != nil && no == 1 {
+		if err := ws.restoreLatestSnapshot(); err != nil {
+			dialog.ShowError(fmt.Errorf("恢复工作区失败，自动保存已暂停；请在调试菜单重试：%w", err), win)
+		}
+	}
 	win.SetOnClosed(ws.shutdown)
 	go ws.tick()
 	ws.refreshStatus()
@@ -197,7 +205,7 @@ func (ws *Workspace) tick() {
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
 	var pending atomic.Bool
-	var nextStatus, nextPorts time.Time
+	var nextStatus, nextPorts, nextSnapshot time.Time
 	for {
 		select {
 		case <-ws.done:
@@ -213,6 +221,10 @@ func (ws *Workspace) tick() {
 				return
 			}
 			now := time.Now()
+			if appStore != nil && !now.Before(nextSnapshot) {
+				nextSnapshot = now.Add(2 * time.Second)
+				ws.saveSnapshot()
+			}
 			if !now.Before(nextStatus) {
 				nextStatus = now.Add(500 * time.Millisecond)
 				ws.pollUpdates(now)
@@ -280,6 +292,7 @@ func (ws *Workspace) stop() {
 	if ws.closed {
 		return
 	}
+	ws.saveSnapshot()
 	ws.closed = true
 	if dismiss := ws.updates.dismiss; dismiss != nil {
 		dismiss()
@@ -463,7 +476,7 @@ func (ws *Workspace) setMenu() {
 			key(item("工作区另存为…", modal(ws.saveWorkspaceAs)), fyne.KeyS, true),
 			fyne.NewMenuItemSeparator(),
 			item("隐藏到后台", ws.hide),
-			key(item("关闭窗口", ws.win.Close), fyne.KeyW, false),
+			key(item("关闭窗口", ws.closeAfterSave), fyne.KeyW, false),
 			fyne.NewMenuItemSeparator(),
 			ws.quitMenuItem()),
 		fyne.NewMenu("连接",
@@ -494,10 +507,11 @@ func (ws *Workspace) setMenu() {
 			item("搜索站号…", modal(ws.scanSlavesDialog)), item("读取诊断计数器…", modal(ws.diagCountersDialog)),
 			item("检测寄存器…", modal(ws.registerProbeDialog)),
 			item("检测结果对比…", modal(ws.openProbeCompare)),
+			item("保存的结果…", modal(ws.openStoredResults)),
+			item("重试恢复工作区…", modal(ws.retrySnapshotRecovery)),
 			fyne.NewMenuItemSeparator(),
 			key(item("历史报文…", modal(ws.openHistory)), fyne.KeyH, true),
 			item("打开报文数据库", modal(func() { ws.openDatabase(ws.win, false) })),
-			item("用管理工具打开数据库", modal(func() { ws.openDatabaseTool(ws.win) })),
 			item("报文数据库所在文件夹", modal(func() { ws.openDatabase(ws.win, true) })),
 			key(item("清空通信报文", ws.traffic.clear), fyne.KeyL, false)),
 		ws.winMenu,
@@ -578,6 +592,12 @@ func (ws *Workspace) refreshStatus() {
 	}
 	ws.mdi.refreshTabs() // 读取失败的窗口在标签上标红
 	state, importance := ws.connectionState()
+	if e := preferenceErrorText(); e != "" {
+		state += " · 设置保存或读取失败：" + e
+	}
+	if ws.snapshotError != "" {
+		state += " · 工作区保存失败：" + ws.snapshotError
+	}
 	if ws.connState != nil {
 		ws.connState.Importance = importance
 		ws.connState.SetText(state)

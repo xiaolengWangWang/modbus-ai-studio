@@ -2,7 +2,13 @@
 
 程序直接读写标准 SQLite3 文件，SQLite 引擎随 Go 程序使用，不构建或附带 `sqlite3.exe` 等命令行工具。桌面版文件名为 `packets.sqlite3`、`packets-000001.sqlite3`；按天记录（Web 版）时为 `packets-YYYYMMDD-001.sqlite3`。1.5.0 及以前桌面版用 `packets.db`、`packets-000001.db`，升级后照样列出、接着写，和新的编号文件排在一起；扩展名不同，文件格式相同。
 
-建表定义统一保存在 `internal/recorder/recorder.go` 的 `schema` 中。下面说明字段含义和查询方式，不维护另一份建表脚本。
+桌面版另有 `app.sqlite3`，保存应用设置、运行日志、工作区快照、寄存器检测和 AI 诊断结果，与报文轮转库分开；50 MB 限制只适用于报文库。旧 `app.log` 首次导入后保留原件。Windows 标准版位于 `%AppData%\ModbusAIStudio`，兼容版优先使用程序目录的 `data\ModbusAIStudio`，不可写时回退至用户配置目录。Windows 保存的 AI 密钥使用当前用户 DPAPI 加密；复制到其他用户或计算机后可能需要重新输入。
+
+软件内可查看历史报文及保存的结果，无需安装 SQLite 工具。主动导出的工作区 JSON、检测报告 Markdown / JSONL / CSV 和 AI 报告 Markdown 仍可使用。应用库含本地数据，不应将整库作为故障日志发送；需要排查时可通过“调试 → 保存的结果…”选择运行日志（最近 10000 条）并复制或导出文本。工作区变化时记录快照，退出时补存；重启自动恢复最新一个窗口，其余可从历史快照手动恢复。安装包不包含用户数据。
+
+备份时先退出所有应用实例及数据库管理工具，再复制整个数据目录。运行期间 SQLite 的 WAL 文件可能含有尚未合并的数据，不能只复制主库；在线备份应使用 SQLite 一致性快照。Web 版继续按天记录报文并将访问口令存入 `web-password` 文件，CLI 不使用桌面应用库。
+
+以下报文库的建表定义统一保存在 `internal/recorder/recorder.go` 的 `schema` 中。下面说明字段含义和查询方式，不维护另一份建表脚本。
 
 ## 表与关联
 

@@ -6,7 +6,9 @@ import (
 	"slices"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/assets/icon"
 )
@@ -110,6 +112,12 @@ func (d *Desktop) Quit() {
 	if d.quitting {
 		return
 	}
+	for _, ws := range slices.Clone(d.workspaces) {
+		if err := ws.snapshotBeforeClose(); err != nil {
+			ws.showSnapshotCloseError(err, d.Quit)
+			return
+		}
+	}
 	d.quitting = true
 	// User-triggered quit runs while the driver is alive. OnClosed stops each
 	// workspace and closes its tools before the application event loop ends.
@@ -122,6 +130,35 @@ func (d *Desktop) Quit() {
 func (ws *Workspace) requestClose() {
 	if ws.desktop != nil && ws.desktop.tray != nil && ws.app.Preferences().BoolWithFallback(prefCloseToTray, true) {
 		ws.hide()
+		return
+	}
+	ws.closeAfterSave()
+}
+
+func (ws *Workspace) snapshotBeforeClose() error {
+	if snapshotsBlocked.Load() {
+		return fmt.Errorf("工作区恢复尚未完成，自动保存已暂停，请先重试恢复工作区")
+	}
+	ws.saveSnapshot()
+	if ws.snapshotError != "" {
+		return fmt.Errorf("%s", ws.snapshotError)
+	}
+	return nil
+}
+func (ws *Workspace) showSnapshotCloseError(err error, retry func()) {
+	if ws.trayHidden {
+		ws.show()
+	}
+	d := dialog.NewCustomConfirm("工作区保存失败", "重试", "取消关闭", widget.NewLabel("无法保存工作区："+err.Error()+"\n窗口仍保持打开，请处理后重试。"), func(ok bool) {
+		if ok {
+			retry()
+		}
+	}, ws.win)
+	d.Show()
+}
+func (ws *Workspace) closeAfterSave() {
+	if err := ws.snapshotBeforeClose(); err != nil {
+		ws.showSnapshotCloseError(err, ws.closeAfterSave)
 		return
 	}
 	ws.win.Close()
@@ -153,6 +190,10 @@ func (ws *Workspace) quitApp() {
 	if ws.desktop != nil {
 		ws.desktop.Quit()
 	} else {
+		if err := ws.snapshotBeforeClose(); err != nil {
+			ws.showSnapshotCloseError(err, ws.quitApp)
+			return
+		}
 		ws.shutdown()
 		ws.app.Quit()
 	}

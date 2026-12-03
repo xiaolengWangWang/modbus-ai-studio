@@ -74,10 +74,9 @@ func TestHistorySelectsArchivedDatabaseAndCopiesItsPath(t *testing.T) {
 		if got := ws.app.Clipboard().Content(); got != archive {
 			t.Errorf("应复制所选文件路径：%s", got)
 		}
-		findButtons(ws.historyWin.Content(), "管理工具打开")[0].OnTapped()
 		findButtons(ws.historyWin.Content(), "所在文件夹")[0].OnTapped()
-		if opened != archive || shown != archive {
-			t.Errorf("应打开所选文件：管理工具 %s，文件夹 %s", opened, shown)
+		if opened != "" || shown != archive {
+			t.Errorf("应只打开所选文件夹：外部程序 %s，文件夹 %s", opened, shown)
 		}
 	})
 	snapshotPNG(t, ws.historyWin, "history-rotation.png")

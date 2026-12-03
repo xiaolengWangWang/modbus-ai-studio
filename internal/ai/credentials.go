@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"modbus-ai-studio/internal/appstore"
 )
 
 func KeyPath() (string, error) {
@@ -68,4 +70,61 @@ func DeleteKey(path string) error {
 		return errors.New("删除凭据失败")
 	}
 	return nil
+}
+
+// LoadStoredKey migrates the encrypted legacy file once, preserving the original.
+func LoadStoredKey(s *appstore.Store, legacy string) (string, error) {
+	b, err := s.Get("ai/deepseek/key")
+	if errors.Is(err, appstore.ErrNotFound) {
+		b, err = os.ReadFile(legacy)
+		if errors.Is(err, os.ErrNotExist) {
+			b = []byte{}
+			err = nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if len(b) > 16384 {
+			return "", errors.New("加密凭据过大")
+		}
+		if len(b) > 0 {
+			plain, e := unprotect(b)
+			if e != nil {
+				return "", e
+			}
+			clear(plain)
+		}
+		inserted, e := s.PutIfAbsent("ai/deepseek/key", b)
+		if e != nil {
+			return "", e
+		}
+		if !inserted {
+			b, err = s.Get("ai/deepseek/key")
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(b) == 0 {
+		return "", nil
+	}
+	plain, err := unprotect(b)
+	if err != nil {
+		return "", err
+	}
+	defer clear(plain)
+	return string(plain), nil
+}
+func SaveStoredKey(s *appstore.Store, key string) error {
+	if len(key) > 4096 {
+		return errors.New("API Key 长度无效")
+	}
+	if key == "" {
+		return s.Put("ai/deepseek/key", []byte{})
+	}
+	b, err := protect([]byte(key))
+	if err != nil {
+		return err
+	}
+	return s.Put("ai/deepseek/key", b)
 }

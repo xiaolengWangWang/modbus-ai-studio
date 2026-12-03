@@ -50,21 +50,27 @@ func Setup() {
 	if os.MkdirAll(dir, 0o755) != nil {
 		return
 	}
-	logPath = filepath.Join(dir, "app.log")
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return
-	}
-	log.SetOutput(glWatch{f})
+	logPath = filepath.Join(dir, "app.sqlite3")
+	log.SetOutput(glWatch{os.Stderr})
 	log.SetPrefix(fmt.Sprintf("[pid %d] ", os.Getpid()))
-	for _, n := range notes {
-		log.Print(n)
-	}
+	startupNotes = notes
 }
 
+// SetLogOutput keeps the OpenGL failure warning while directing logs to SQLite.
+func SetLogOutput(w io.Writer) {
+	log.SetOutput(glWatch{w})
+	for _, n := range startupNotes {
+		log.Print(n)
+	}
+	startupNotes = nil
+}
+
+func ShowStorageError(message string) { messageBox(message, windows.MB_OK|windows.MB_ICONERROR) }
+
 var (
-	logPath = `%AppData%\ModbusAIStudio\app.log` // Setup 打开日志后换成实际路径
-	mesa    bool                                 // 界面用 Mesa 软件渲染
+	logPath      = `%AppData%\ModbusAIStudio\app.log` // Setup 打开日志后换成实际路径
+	mesa         bool                                 // 界面用 Mesa 软件渲染
+	startupNotes []string
 )
 
 // portable 把本进程的配置目录改到 dir（APPDATA）、缓存目录改到 dir\cache（LOCALAPPDATA）：

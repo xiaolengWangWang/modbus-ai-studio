@@ -19,7 +19,7 @@ TCP 可直接按连接栏参数开始检测，不必先连接。检测使用独�
 “调试 → AI 诊断助手”或解析面板“AI解释”打开 DeepSeek：在“模型设置”填写 API Key、保存并测试连接，再预览发送内容后开始分析。
 读取故障行“AI分析”直接绑定该读取窗口；日志和历史日志也能分析。助手顶部显示对象与所选地址，报告分节显示，可复制或导出带冻结证据的 Markdown 文件。
 Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器值和原始报文，勾选后才包含；AI 提供人工检查建议，不执行设备操作。
-启动慢或界面异常时，请发送 %AppData%\ModbusAIStudio\app.log（记录了各启动阶段耗时；兼容版在程序目录的 data\ModbusAIStudio\app.log）。
+启动慢或界面异常时，在“调试 → 保存的结果…”选择运行日志，复制或导出最近 10000 条文本；应用数据保存在 %AppData%\ModbusAIStudio\app.sqlite3（兼容版优先使用程序目录的 data\ModbusAIStudio\app.sqlite3）。应用库包含本地信息，请勿直接发送整个数据库。
 - 普通版 ModbusAIStudio-{{VERSION}}-Windows-x64.zip：Windows 10 / 11 64 位，需要显卡支持 OpenGL 2.1。
 - 兼容版 ModbusAIStudio-{{VERSION}}-Windows-x64-Compat.zip（约 33 MB）：远程桌面、虚拟机、老工控机、显卡驱动有问题，
   或 Windows 7 / 8 / 8.1 64 位时用它。自带 Mesa 软件渲染（opengl32.dll、libgallium_wgl.dll），不依赖显卡，
@@ -51,6 +51,14 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 项目主页：https://github.com/xiaolengWangWang/modbus-ai-studio
 
+
+### 2.3.3 本地数据存储
+
+- 包含历史记录“打开文件…”选择框崩溃修复（2.3.2 起已调整）。
+
+- 应用设置、运行日志、工作区快照、寄存器检测和 AI 诊断结果保存在 app.sqlite3；报文保存在独立的 50 MB 轮转库。旧 app.log 导入后保留原件。
+- “调试 → 保存的结果…”可查看运行日志、检测、AI 诊断和工作区快照，并复制或导出文本；重启自动恢复最新一个工作区窗口，其余可从历史快照手动恢复。Windows 保存的 AI 密钥使用当前用户 DPAPI 加密。退出所有实例后备份整个数据目录，换用户或电脑后可能需要重新输入密钥。
+- 工作区 JSON、检测报告和 AI 报告的主动导出继续可用；安装包不含 sqlite3.exe 或用户数据。
 
 ### 2.3.2 桌面文件选择器
 

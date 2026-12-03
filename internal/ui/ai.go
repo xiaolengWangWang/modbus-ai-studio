@@ -218,7 +218,11 @@ func (t *aiTool) loadKey() {
 	key := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY"))
 	if key == "" && t.keyPath != "" {
 		var err error
-		key, err = ai.LoadKey(t.keyPath)
+		if appStore != nil {
+			key, err = ai.LoadStoredKey(appStore, t.keyPath)
+		} else {
+			key, err = ai.LoadKey(t.keyPath)
+		}
 		if err != nil {
 			t.keyLoadErr = err.Error()
 		}
@@ -233,11 +237,20 @@ func (t *aiTool) saveSettings() {
 		return
 	}
 	key := strings.TrimSpace(t.key.Text)
-	if t.keyPath == "" && t.remember.Checked {
+	if appStore == nil && t.keyPath == "" && t.remember.Checked {
 		dialog.ShowError(errors.New("无法确定用户凭据目录"), t.win)
 		return
 	}
-	if t.remember.Checked {
+	if appStore != nil {
+		storedKey := key
+		if !t.remember.Checked {
+			storedKey = ""
+		}
+		if err := ai.SaveStoredKey(appStore, storedKey); err != nil {
+			dialog.ShowError(err, t.win)
+			return
+		}
+	} else if t.remember.Checked {
 		if err := ai.SaveKey(t.keyPath, key); err != nil {
 			dialog.ShowError(err, t.win)
 			return
@@ -463,6 +476,12 @@ func (t *aiTool) start(testOnly bool) {
 			t.copyBtn.Enable()
 			t.exportBtn.Enable()
 			t.send.SetText("重新分析")
+			if appStore != nil {
+				if err := appStore.Append("ai_report", []byte(t.exportText)); err != nil {
+					t.state.SetText("分析完成，但保存失败：" + err.Error())
+					return
+				}
+			}
 			t.state.SetText("分析完成 · " + usage)
 		})
 	}()

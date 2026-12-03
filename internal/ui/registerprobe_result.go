@@ -36,6 +36,11 @@ func (ws *Workspace) showPointCheckResult(d readDef, checks []pointCheck, segs [
 // probeResultDialog 显示检测结果；best 是常规读取可以改用的范围（相对 d.Start），n 为 0 表示不提供改为读取。
 // pr 不为空时提供“导出报告”；actions 是附加按钮，例如快速排查后继续完整检测。
 func (ws *Workspace) probeResultDialog(w *readWindow, d readDef, out probeOutput, result *aiProbeResult, bestStart, bestN int, pr *probeRun, actions ...probeAction) {
+	if appStore != nil {
+		if err := appStore.Append("probe_report", []byte(out.Summary+"\n\n"+out.Text)); err != nil {
+			out.Summary += "（自动保存失败：" + err.Error() + "）"
+		}
+	}
 	s := ws.session
 	best := struct{ start, n int }{bestStart, bestN}
 	label := widget.NewLabel(out.Text)
