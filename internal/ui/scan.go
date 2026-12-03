@@ -106,7 +106,7 @@ func (ws *Workspace) scanSlavesDialog() {
 	addrItem.HintText = "设备上肯定有的点；之后再读 40001、30001、线圈 1"
 	items := []*widget.FormItem{widget.NewFormItem("起始 Slave", from), widget.NewFormItem("结束 Slave", to),
 		widget.NewFormItem("每次读取等待（ms）", tmo), addrItem}
-	dialog.ShowForm("搜索站号", "开始", "取消", items, func(ok bool) {
+	dialog.ShowForm("搜索站号 · 485 总线 / 当前连接："+modeName[s.mode]+" "+s.desc, "开始", "取消", items, func(ok bool) {
 		if !ok {
 			return
 		}
@@ -141,8 +141,8 @@ func (ws *Workspace) runSlaveScan(s *session, from, to int, tmo time.Duration, p
 	for _, p := range probes {
 		names = append(names, p.String())
 	}
-	intro := widget.NewLabel(fmt.Sprintf("Slave %d–%d，每个站号依次读 %s，有一次应答就算找到；每次最多等 %d ms，都不应答时最多要 %s",
-		from, to, strings.Join(names, "、"), tmo.Milliseconds(), eta.Rough(slavescan.Worst(from, to, tmo, len(probes)))))
+	intro := widget.NewLabel(fmt.Sprintf("通过当前连接 %s %s 搜索 Slave %d–%d；若经网关，请确认该连接指向待测 485 总线。每个站号依次读 %s；正常、设备异常或非标准回显计为发现，网关异常 0A/0B 不计。每次最多等 %d ms，都不应答时最多要 %s。",
+		modeName[s.mode], s.desc, from, to, strings.Join(names, "、"), tmo.Milliseconds(), eta.Rough(slavescan.Worst(from, to, tmo, len(probes)))))
 	intro.Wrapping = fyne.TextWrapWord
 	dlg := dialog.NewCustom("搜索站号", "停止", container.NewVBox(intro, prog, found), ws.win)
 	dlg.Resize(fyne.NewSize(480, 0))
@@ -159,10 +159,10 @@ func (ws *Workspace) runSlaveScan(s *session, from, to int, tmo time.Duration, p
 		ws.pollGate.Lock()
 		defer ws.pollGate.Unlock()
 		started := time.Now()
-		hits, err := slavescan.Scan(ctx, s.client, from, to, tmo, probes, func(id int, hits []slavescan.Hit) {
+		result, err := slavescan.ScanDetailed(ctx, s.client, from, to, tmo, probes, func(id int, result slavescan.Result) {
 			uiDo(func() {
 				prog.SetValue(float64(id))
-				found.SetText("找到：" + hitIDs(hits) + "\n" + progressText(float64(id-from+1)/float64(to-from+1), started))
+				found.SetText(fmt.Sprintf("已完成 %d / %d；发现 %d 个站号；未响应 %d；无法判断 %d\n%s", result.Completed, to-from+1, len(result.Hits), len(result.NoResponse), len(result.Inconclusive), progressText(float64(id-from+1)/float64(to-from+1), started)))
 			})
 		})
 		stopped := ctx.Err() != nil
@@ -174,7 +174,7 @@ func (ws *Workspace) runSlaveScan(s *session, from, to int, tmo time.Duration, p
 			}
 			dlg.Hide()
 			if !ws.closed {
-				ws.showSlaveScanResult(hits, err, stopped)
+				ws.showSlaveScanDetailedResult(result, err, stopped, from, to)
 			}
 		})
 	}()
@@ -193,7 +193,56 @@ func hitIDs(hits []slavescan.Hit) string {
 
 // showSlaveScanResult 列出找到的站号；有读取窗口时可以一键让全部读取窗口改用找到的站号。
 func (ws *Workspace) showSlaveScanResult(hits []slavescan.Hit, err error, stopped bool) {
+	ws.showSlaveScanResultWithSummary(hits, err, stopped, "")
+}
+
+func (ws *Workspace) showSlaveScanDetailedResult(result slavescan.Result, err error, stopped bool, from, to int) {
+	ws.showSlaveScanResultWithSummary(result.Hits, err, stopped || result.Canceled, slaveScanSummary(result, from, to))
+}
+
+func slaveScanSummary(result slavescan.Result, from, to int) string {
+	normal, exception, echo := 0, 0, 0
+	for _, h := range result.Hits {
+		switch {
+		case h.Err == nil:
+			normal++
+		case isScanException(h.Err):
+			exception++
+		default:
+			echo++
+		}
+	}
+	summary := fmt.Sprintf("范围 %d–%d：已完成 %d / %d 个站号；发现 %d 个站号（正常响应 %d，设备异常响应 %d，非标准回显 %d）；未响应 %d；无法判断 %d。\n未响应不代表站号不存在；网关异常 0A/0B 和其他无法确认的错误计为无法判断。相同站号的多个设备无法分别计数。", from, to, result.Completed, to-from+1, len(result.Hits), normal, exception, echo, len(result.NoResponse), len(result.Inconclusive))
+	if len(result.NoResponse) > 0 {
+		summary += "\n未响应站号：" + scanIDs(result.NoResponse)
+	}
+	if len(result.Inconclusive) > 0 {
+		summary += "\n无法判断站号：" + scanIDs(result.Inconclusive)
+	}
+	if result.Completed < to-from+1 {
+		summary += "\n尚有站号未完成扫描，不计入未响应。"
+	}
+	return summary
+}
+
+func isScanException(err error) bool {
+	_, ok := modbus.AsException(err)
+	return ok
+}
+
+func scanIDs(ids []int) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, strconv.Itoa(id))
+	}
+	return strings.Join(parts, "、")
+}
+
+func (ws *Workspace) showSlaveScanResultWithSummary(hits []slavescan.Hit, err error, stopped bool, summary string) {
 	var lines []string
+	if summary != "" {
+		lines = append(lines, summary, "")
+	}
 	for _, h := range hits {
 		lines = append(lines, fmt.Sprintf("Slave %d：%s · %s", h.ID, h.Note(), formatRTT(h.RTT)))
 	}
@@ -203,10 +252,12 @@ func (ws *Workspace) showSlaveScanResult(hits []slavescan.Hit, err error, stoppe
 	case stopped:
 		lines = append(lines, "已停止，上面是已经搜到的站号。")
 	case len(hits) == 0:
-		lines = append(lines, "没有设备应答。检查接线、串口参数和协议，或把每次读取的等待时间加大。")
+		lines = append(lines, "没有确认发现站号。检查接线、串口参数和协议，或把每次读取的等待时间加大。")
 	}
 	body := widget.NewLabel(strings.Join(lines, "\n"))
 	body.Wrapping = fyne.TextWrapWord
+	scroll := container.NewVScroll(body)
+	scroll.SetMinSize(fyne.NewSize(480, 240))
 	var others []string // 和读取窗口现在用的不同的站号
 	if len(ws.windows) > 0 {
 		for _, h := range hits {
@@ -216,16 +267,16 @@ func (ws *Workspace) showSlaveScanResult(hits []slavescan.Hit, err error, stoppe
 		}
 	}
 	if len(others) == 0 {
-		dlg := dialog.NewCustom("搜索结果", "关闭", body, ws.win)
-		dlg.Resize(fyne.NewSize(480, 0))
+		dlg := dialog.NewCustom("搜索结果", "关闭", scroll, ws.win)
+		dlg.Resize(fyne.NewSize(600, 480))
 		dlg.Show()
 		return
 	}
 	pick := widget.NewSelect(others, nil)
 	pick.SetSelectedIndex(0)
-	content := container.NewVBox(body, container.NewBorder(nil, nil, widget.NewLabel("读取窗口改用"), nil, pick))
+	content := container.NewBorder(nil, container.NewBorder(nil, nil, widget.NewLabel("读取窗口改用"), nil, pick), nil, nil, scroll)
 	if len(others) == 1 {
-		content = container.NewVBox(body) // 只有一个可选时按钮上直接写站号
+		content = container.NewBorder(nil, nil, nil, nil, scroll) // 只有一个可选时按钮上直接写站号
 	}
 	confirm := "读取窗口改用 " + others[0]
 	if len(others) > 1 {
@@ -238,7 +289,7 @@ func (ws *Workspace) showSlaveScanResult(hits []slavescan.Hit, err error, stoppe
 			ws.setSlave(0, byte(id))
 		}
 	}, ws.win)
-	dlg.Resize(fyne.NewSize(480, 0))
+	dlg.Resize(fyne.NewSize(600, 480))
 	dlg.Show()
 }
 

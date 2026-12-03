@@ -16,7 +16,7 @@ func TestWorkspaceRoundTrip(t *testing.T) {
 	var err error
 	locked(func() {
 		src.useSim.SetChecked(false)
-		src.target.SetText("192.168.1.20:502")
+		src.setNetworkTarget("192.168.1.20:502")
 		src.setTimeout(1500 * time.Millisecond)
 		src.windows[1].def.Name = "设定值"
 		data, err = src.encodeWorkspace()
@@ -30,8 +30,8 @@ func TestWorkspaceRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	locked(func() {
-		if dst.session != nil || dst.useSim.Checked || dst.target.Text != "192.168.1.20:502" || dst.timeout != 1500*time.Millisecond || dst.proto.Selected != protoRTUTCP {
-			t.Errorf("连接参数没恢复：sim=%v target=%q timeout=%v proto=%s session=%v", dst.useSim.Checked, dst.target.Text, dst.timeout, dst.proto.Selected, dst.session)
+		if dst.session != nil || dst.useSim.Checked || dst.networkTarget() != "192.168.1.20:502" || dst.timeout != 1500*time.Millisecond || dst.proto.Selected != protoRTUTCP {
+			t.Errorf("连接参数没恢复：sim=%v target=%q timeout=%v proto=%s session=%v", dst.useSim.Checked, dst.networkTarget(), dst.timeout, dst.proto.Selected, dst.session)
 		}
 		if len(dst.windows) != 3 || !reflect.DeepEqual(dst.windows[1].def, src.windows[1].def) || len(dst.points) != len(demoPoints()) {
 			t.Errorf("读取窗口或点表没恢复：%d 个窗口，%d 个点", len(dst.windows), len(dst.points))

@@ -302,7 +302,19 @@ func (ws *Workspace) logReadFail(w *readWindow, d readDef, err error, tx, res mo
 	}
 	dg := ws.diagnose(w, err)
 	detail := windowText(w.no, d) + " · " + dg.Text
-	e := newLogEntry(recorder.EventReadFail, w.no, detail, diagnosisLines(dg), tx, res, ws.points)
+	lines := diagnosisLines(dg)
+	if res.Status == modbus.StatusTimeout {
+		if res.ResponseTimeout > 0 {
+			detail += " · 响应限时 " + formatRTT(res.ResponseTimeout)
+		}
+		if res.RTT > 0 {
+			detail += " · 耗时 " + formatRTT(res.RTT)
+		}
+		if res.ConnectionID != "" && res.RequestID != 0 {
+			lines = append(lines, fmt.Sprintf("本次请求：连接 %s，编号 %d。", res.ConnectionID, res.RequestID))
+		}
+	}
+	e := newLogEntry(recorder.EventReadFail, w.no, detail, lines, tx, res, ws.points)
 	ws.addLog(e.withRecent(ws.ring.recent(res.ConnectionID, recentPackets)), s.recID)
 }
 
@@ -323,6 +335,10 @@ func connectFailCause(cfg connConfig, err error) []string {
 			"检查：串口是否被别的程序或另一个主窗口占用；USB 转 485 是否插好、驱动是否正常（刚插上时等几秒，串口列表会刷新）。"}
 	}
 	lines := []string{"分析：" + transport.DialErrText(err) + "。"}
+	var dialErr *dialFailure
+	if errors.As(err, &dialErr) {
+		lines = append(lines, fmt.Sprintf("阶段：TCP 拨号；连接超时上限 %s，本次耗时 %s。尚未发送 Modbus 请求。", roundDur(tcpDialTimeout), roundDur(dialErr.elapsed)))
+	}
 	switch {
 	case strings.Contains(lines[0], "拒绝"):
 		lines = append(lines, "检查：IP 能到达，但这个端口没有 Modbus 服务。确认端口（默认 502）和设备的 Modbus TCP 功能已开启。")

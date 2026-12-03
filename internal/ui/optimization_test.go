@@ -50,12 +50,12 @@ func TestConnectionFailureRestoresInputs(t *testing.T) {
 	locked(func() {
 		w = ws.addWindow(defaultDef())
 		ws.useSim.SetChecked(false)
-		ws.target.SetText(address)
+		ws.setNetworkTarget(address)
 		ws.connect()
 		if w.stateLbl.Text != "连接中" {
 			t.Error("read window did not enter dialing state")
 		}
-		if !ws.target.Disabled() {
+		if !ws.targetIP.Disabled() || !ws.targetPort.Disabled() {
 			t.Error("endpoint must be locked while dialing")
 		}
 	})
@@ -64,7 +64,7 @@ func TestConnectionFailureRestoresInputs(t *testing.T) {
 		if w.stateLbl.Text != "未连接" {
 			t.Error("failed dialing did not restore read window status")
 		}
-		if ws.session != nil || ws.target.Disabled() || ws.proto.Disabled() || ws.connBtn.Disabled() || ws.detectBn.Disabled() {
+		if ws.session != nil || ws.targetIP.Disabled() || ws.targetPort.Disabled() || ws.proto.Disabled() || ws.connBtn.Disabled() || ws.detectBn.Disabled() {
 			t.Error("failed connection must restore all applicable inputs")
 		}
 		if !strings.Contains(ws.status.Text, "连接失败") {

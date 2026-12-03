@@ -80,7 +80,7 @@ func TestDetectProtocolFromDiagnosis(t *testing.T) {
 	locked(func() { w = ws.addWindow(defaultDef()) })
 	locked(func() {
 		ws.useSim.SetChecked(false)
-		ws.target.SetText(ln.Addr().String())
+		ws.setNetworkTarget(ln.Addr().String())
 		ws.proto.SetSelected(protoTCP)
 	})
 	tap(ws.connBtn)
@@ -103,7 +103,7 @@ func TestLRCDiagnosis(t *testing.T) {
 	var w *readWindow
 	locked(func() {
 		ws.useSim.SetChecked(false)
-		ws.target.SetText(ln.Addr().String())
+		ws.setNetworkTarget(ln.Addr().String())
 		ws.proto.SetSelected(protoASCIITCP)
 		w = ws.addWindow(defaultDef())
 	})

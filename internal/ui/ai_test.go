@@ -20,7 +20,7 @@ func TestAISnapshotPrivacyAndFrozenCopy(t *testing.T) {
 	locked(func() {
 		w := ws.current()
 		w.def.Name = "private-point-name"
-		ws.target.SetText("private-host:502")
+		ws.setNetworkTarget("private-host:502")
 		w.mu.Lock()
 		w.regs = []uint16{54321, 0, 65535}
 		w.mu.Unlock()

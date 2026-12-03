@@ -69,7 +69,7 @@ func TestIndependentPointProbeDoesNotAdoptLateResponseAfterRestore(t *testing.T)
 	locked(func() {
 		ws.useSim.SetChecked(false)
 		ws.proto.SetSelected(protoTCP)
-		ws.target.SetText(ln.Addr().String())
+		ws.setNetworkTarget(ln.Addr().String())
 		ws.timeoutE.SetText("100")
 		ws.setPoints(newPointTable([]point{{
 			Area: modbus.AreaHoldingRegisters, Offset: 0,

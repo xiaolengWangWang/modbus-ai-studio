@@ -101,6 +101,7 @@ func TestDialogsDoNotStack(t *testing.T) {
 		{"工作区另存为…", "", false},
 		{"保存工作区", "", false},
 		{"识别协议", "识别协议", false},
+		{"响应超时…", "响应超时", false},
 		{"扫描串口参数…", "扫描串口参数", false},
 		{"搜索站号…", "搜索站号", false},
 		{"读取诊断计数器…", "读取诊断计数器", false},

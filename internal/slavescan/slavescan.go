@@ -77,7 +77,7 @@ type Hit struct {
 // Note 说明这个站号是怎么应答的。
 func (h Hit) Note() string {
 	if e, ok := modbus.AsException(h.Err); ok {
-		return fmt.Sprintf("读 %s 回异常 %s：设备在线，只是这个地址不可读", h.Probe, e.Code.Description())
+		return fmt.Sprintf("读 %s 回异常 %s：收到该站号的应答", h.Probe, e.Code.Description())
 	}
 	if h.Err != nil {
 		return fmt.Sprintf("读 %s 收到 89 回显（非标准响应）：设备在线", h.Probe)
@@ -98,33 +98,78 @@ func answered(err error) bool {
 	return echo
 }
 
-// Scan 逐个搜索 from–to 的站号，每个站号依次试 probes，每次读取最多等 timeout。每搜完一个站号调用一次 progress。
-// 连接断开时停下，返回已找到的站号和错误；ctx 取消时返回已找到的站号。
-func Scan(ctx context.Context, c Client, from, to int, timeout time.Duration, probes []Probe, progress func(id int, hits []Hit)) ([]Hit, error) {
+// Result records observations, not a count of physical devices. Multiple devices
+// with the same station ID cannot be distinguished by this scan.
+type Result struct {
+	Hits         []Hit
+	NoResponse   []int // Every probe timed out; this does not prove the station is absent.
+	Inconclusive []int // Gateway or other errors prevented a definite observation.
+	Completed    int   // Fully scanned station IDs only.
+	Canceled     bool
+}
+
+// ScanDetailed scans each station once, sharing the same probes and cancellation
+// behavior as Scan. Progress snapshots own their slices and can be retained.
+func ScanDetailed(ctx context.Context, c Client, from, to int, timeout time.Duration, probes []Probe, progress func(id int, result Result)) (Result, error) {
 	if len(probes) == 0 {
 		probes = Probes()
 	}
-	var hits []Hit
-	for id := from; id <= to && ctx.Err() == nil; id++ {
+	var result Result
+	for id := from; id <= to; id++ {
+		if ctx.Err() != nil {
+			result.Canceled = true
+			return result, nil
+		}
+		inconclusive, hit := false, false
 		for _, p := range probes {
 			start := time.Now()
 			_, err := c.Do(ctx, modbus.Request{Slave: byte(id), Function: p.Function, Address: p.Address, Quantity: 1, Timeout: timeout, NoRetry: true})
 			if ctx.Err() != nil {
-				return hits, nil
+				result.Canceled = true
+				return result, nil
 			}
 			if answered(err) {
-				hits = append(hits, Hit{ID: id, Probe: p, Err: err, RTT: time.Since(start)})
+				result.Hits = append(result.Hits, Hit{ID: id, Probe: p, Err: err, RTT: time.Since(start)})
+				hit = true
 				break
 			}
 			if errors.Is(err, modbus.ErrConnection) {
-				return hits, err
+				return result, err
+			}
+			if !errors.Is(err, modbus.ErrTimeout) {
+				inconclusive = true
 			}
 		}
+		if !hit {
+			if inconclusive {
+				result.Inconclusive = append(result.Inconclusive, id)
+			} else {
+				result.NoResponse = append(result.NoResponse, id)
+			}
+		}
+		result.Completed++
 		if progress != nil {
-			progress(id, hits)
+			snapshot := result
+			snapshot.Hits = append([]Hit(nil), result.Hits...)
+			snapshot.NoResponse = append([]int(nil), result.NoResponse...)
+			snapshot.Inconclusive = append([]int(nil), result.Inconclusive...)
+			progress(id, snapshot)
 		}
 	}
-	return hits, nil
+	if ctx.Err() != nil {
+		result.Canceled = true
+	}
+	return result, nil
+}
+
+// Scan preserves the original API for existing desktop, Web and CLI callers.
+func Scan(ctx context.Context, c Client, from, to int, timeout time.Duration, probes []Probe, progress func(id int, hits []Hit)) ([]Hit, error) {
+	var callback func(int, Result)
+	if progress != nil {
+		callback = func(id int, result Result) { progress(id, result.Hits) }
+	}
+	result, err := ScanDetailed(ctx, c, from, to, timeout, probes, callback)
+	return result.Hits, err
 }
 
 // Validate 检查搜索范围和每次读取的等待时间，错误说明给用户看。

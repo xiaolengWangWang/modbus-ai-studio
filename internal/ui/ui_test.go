@@ -131,6 +131,17 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 	if !strings.Contains(hint, "设备有应答") {
 		t.Errorf("诊断说明：%q", hint)
 	}
+	locked(func() {
+		w3.mu.Lock()
+		tx, rx := w3.failedRequest, w3.failedResponse
+		w3.mu.Unlock()
+		if !w3.framesBtn.Visible() || tx.RequestID == 0 || tx.RequestID != rx.RequestID || tx.ConnectionID != rx.ConnectionID || rx.ResponseTimeout != time.Second {
+			t.Errorf("故障必须保留同连接、同请求的超时报文及当时的响应限时：%v %v", tx, rx)
+		}
+		if !strings.Contains(w3.statusLbl.Text, "连续失败") {
+			t.Errorf("连续失败状态缺失：%q", w3.statusLbl.Text)
+		}
+	})
 	// 主界面截图（README 用）：照常用的摆法，窗口 1 在左，窗口 2、3 在右边层叠，窗口 3 在最上面露出错误分析
 	locked(func() {
 		ws.mdi.setMaxed(false) // 示例默认最大化显示窗口 1，截图改成并排摆放
@@ -152,7 +163,19 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 		// 窗口 3 扫描周期 5 s，缩短后立即重新轮询，不必等下一轮
 		ws.redefine(w3, func(d *readDef) { d.Scan = 300 * time.Millisecond })
 	})
-	waitFor(t, 5*time.Second, "窗口 3 恢复正常", func() bool { return hasData(w3) && !w3.errLbl.Visible() })
+	waitFor(t, 5*time.Second, "窗口 3 恢复正常", func() bool {
+		return hasData(w3) && !w3.errLbl.Visible() && !w3.framesBtn.Visible() && strings.Contains(w3.statusLbl.Text, "已恢复")
+	})
+	locked(func() {
+		w3.setPaused(true)
+		if !strings.Contains(w3.statusLbl.Text, "暂停于") {
+			t.Errorf("暂停时间缺失：%q", w3.statusLbl.Text)
+		}
+		w3.setPaused(false)
+		if w3.stateLbl.Text != "等待新数据" {
+			t.Errorf("暂停恢复后不能把缓存当实时值：%q", w3.stateLbl.Text)
+		}
+	})
 
 	// 单击选中值：解析面板给出多解释视图
 	locked(func() { w2.table.Select(widget.TableCellID{Row: 1, Col: 2}) })

@@ -415,7 +415,7 @@ func TestFaultLog(t *testing.T) {
 	locked(func() {
 		ws.useSim.SetChecked(false)
 		ws.proto.SetSelected(protoTCP)
-		ws.target.SetText(addr)
+		ws.setNetworkTarget(addr)
 	})
 	tap(ws.connBtn)
 	waitFor(t, 5*time.Second, "连接失败的日志", func() bool {

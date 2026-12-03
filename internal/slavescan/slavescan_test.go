@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,39 @@ func TestValidate(t *testing.T) {
 	}
 	if w := Worst(1, 10, 100*time.Millisecond, 4); w != 4*time.Second {
 		t.Errorf("最坏 %v", w)
+	}
+}
+
+func TestScanDetailedClassifiesObservations(t *testing.T) {
+	b := &bus{answer: map[int]map[Probe]error{
+		2: {reg40001: &modbus.ExceptionError{Function: modbus.FuncReadHoldingRegisters, Code: modbus.ExceptionIllegalDataAddress}},
+		3: {reg40001: &modbus.ExceptionError{Function: modbus.FuncReadHoldingRegisters, Code: modbus.ExceptionGatewayTargetFailed}},
+		4: {reg40001: modbus.ErrCRC},
+		5: {reg40001: modbus.ErrCRC, reg30001: nil},
+	}}
+	var first Result
+	r, err := ScanDetailed(context.Background(), b, 1, 5, time.Second, Probes(), func(id int, s Result) {
+		if id == 1 {
+			first = s
+		}
+	})
+	if err != nil || r.Completed != 5 || r.Canceled || ids(r.Hits) != "2@40001（FC03） 5@30001（FC04）" || !slices.Equal(r.NoResponse, []int{1}) || !slices.Equal(r.Inconclusive, []int{3, 4}) {
+		t.Fatalf("result: %+v err %v", r, err)
+	}
+	if first.Completed != 1 || len(first.Hits) != 0 || !slices.Equal(first.NoResponse, []int{1}) {
+		t.Fatalf("progress snapshot changed: %+v", first)
+	}
+}
+func TestScanDetailedCancellationAndConnectionFailure(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &bus{stopAt: 2, cancel: cancel}
+	r, err := ScanDetailed(ctx, b, 1, 3, time.Second, Probes(), nil)
+	if err != nil || !r.Canceled || r.Completed != 1 || !slices.Equal(r.NoResponse, []int{1}) {
+		t.Fatalf("cancel: %+v %v", r, err)
+	}
+	b = &bus{broken: 2}
+	r, err = ScanDetailed(context.Background(), b, 1, 3, time.Second, Probes(), nil)
+	if !errors.Is(err, modbus.ErrConnection) || r.Completed != 1 || r.Canceled {
+		t.Fatalf("connection: %+v %v", r, err)
 	}
 }

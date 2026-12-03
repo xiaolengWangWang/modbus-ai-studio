@@ -3,9 +3,26 @@ package ui
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"modbus-ai-studio/internal/modbus"
 )
+
+func TestResponseDurationKeepsSubMillisecondPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		duration time.Duration
+		want     string
+	}{
+		{500 * time.Nanosecond, "<1 µs"},
+		{35 * time.Microsecond, "35 µs"},
+		{1250 * time.Microsecond, "1.2 ms"},
+		{120 * time.Millisecond, "120 ms"},
+	} {
+		if got := formatRTT(tc.duration); got != tc.want {
+			t.Errorf("formatRTT(%v) = %q, want %q", tc.duration, got, tc.want)
+		}
+	}
+}
 
 func TestValueFormats(t *testing.T) {
 	cases := []struct {

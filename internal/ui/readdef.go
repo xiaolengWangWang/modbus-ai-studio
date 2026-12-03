@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -59,6 +60,14 @@ func (ws *Workspace) showDefinition(w *readWindow) {
 	qty.SetText(strconv.Itoa(d.Qty))
 	scan := widget.NewEntry()
 	scan.SetText(strconv.FormatInt(d.Scan.Milliseconds(), 10))
+	freq := widget.NewSelect([]string{"100 ms", "250 ms", "500 ms", "1000 ms", "2000 ms", "5000 ms"}, func(s string) {
+		if ms, ok := strings.CutSuffix(s, " ms"); ok {
+			scan.SetText(ms)
+		}
+	})
+	freq.PlaceHolder = "常用周期"
+	periodNote := widget.NewLabel("设备响应过慢时，超期后等待一个周期再轮询。实际间隔显示在读取窗口中。")
+	periodNote.Wrapping = fyne.TextWrapWord
 	kind := widget.NewSelect(kindNames(), nil)
 	kind.SetSelected(string(d.Kind))
 	// 字节序的选项随显示格式变：32 位格式列 ABCD 等四种，64 位格式列 ABCDEFGH 等四种，换格式时换成同一种写法
@@ -206,7 +215,8 @@ func (ws *Workspace) showDefinition(w *readWindow) {
 		widget.NewFormItem("", cand),
 		widget.NewFormItem("", addrInfo),
 		widget.NewFormItem("数量", qty),
-		widget.NewFormItem("扫描周期（ms）", scan),
+		widget.NewFormItem("轮询周期（ms）", scan),
+		widget.NewFormItem("", container.NewBorder(nil, nil, nil, freq, periodNote)),
 		widget.NewFormItem("显示格式", kind),
 		widget.NewFormItem("字节序", order),
 		widget.NewFormItem("每列行数", rows),

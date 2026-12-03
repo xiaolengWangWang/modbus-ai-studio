@@ -21,14 +21,6 @@ import (
 
 const maxTraffic = 5000
 
-// Preserve themed icons while giving icon-only buttons meaningful screen-reader labels.
-type namedTrafficIcon struct {
-	fyne.Resource
-	name string
-}
-
-func (i namedTrafficIcon) Name() string { return i.name }
-
 const (
 	filterAll    = "全部"
 	filterErrors = "仅错误"
@@ -143,7 +135,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 	// pushing the pause/copy/save actions out of view.
 	controls := container.New(flowLayout{}, t.title, t.pauseBtn,
 		btn("清空", theme.DeleteIcon(), t.clear), btn("复制", theme.ContentCopyIcon(), t.copy), btn("保存", theme.DocumentSaveIcon(), t.save),
-		btn("", namedTrafficIcon{theme.SearchIcon(), "高级筛选"}, t.editCriteria), btn("", namedTrafficIcon{theme.NavigateBackIcon(), "跳转请求"}, t.jumpRequest),
+		btn("", theme.SearchIcon(), t.editCriteria), btn("", theme.NavigateBackIcon(), t.jumpRequest),
 		t.showTS, fixed(96, t.filter), fixed(140, t.search), t.resetBtn, t.count)
 	t.empty = widget.NewLabel("暂无报文记录，收发记录会显示在这里。")
 	t.empty.Alignment = fyne.TextAlignCenter
@@ -164,11 +156,35 @@ func trafficLine(p modbus.Packet, ts bool) (string, widget.Importance) {
 	if p.Raw == nil {
 		data = "（无数据）"
 	}
-	text := fmt.Sprintf("%s:%06d-%s", tag, p.RequestID, data)
-	if p.Status == modbus.StatusSuccess && p.RTT > 0 {
-		text += "   " + formatRTT(p.RTT)
+	text := fmt.Sprintf("%s:%06d", tag, p.RequestID)
+	if p.Dir == modbus.DirRX && p.Status == modbus.StatusLate && p.RequestID == 0 {
+		text = "Rx:未关联"
 	}
+	if p.Dir == modbus.DirRX && p.RTT > 0 {
+		label := "响应"
+		switch p.Status {
+		case modbus.StatusTimeout:
+			label = "等待"
+		case modbus.StatusCRCError:
+			label = "收帧（归属未确认）"
+		case modbus.StatusLate:
+			label = "原请求"
+		}
+		text += " [" + label + " " + formatRTT(p.RTT) + "]"
+	} else if p.Dir == modbus.DirRX && len(p.Raw) > 0 {
+		text += " [耗时未知]"
+	}
+	text += "-" + data
 	if s, ok := statusText[p.Status]; ok {
+		if p.Status == modbus.StatusTimeout {
+			s = "响应超时"
+			if p.ResponseTimeout > 0 {
+				s += "（限时 " + formatRTT(p.ResponseTimeout)
+			}
+			if p.ResponseTimeout > 0 {
+				s += "）"
+			}
+		}
 		if p.Status == modbus.StatusCRCError && p.Mode.IsASCII() {
 			s = "LRC 错误，已丢弃"
 		}

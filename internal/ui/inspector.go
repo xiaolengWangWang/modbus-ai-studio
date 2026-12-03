@@ -27,6 +27,7 @@ type inspector struct {
 	placeholder           string // 没有内容时的提示
 	title                 *widget.Label
 	orderBtn              *widget.Button
+	exchangeBtn           *widget.Button
 	body                  *fyne.Container
 	wrap                  *container.ThemeOverride
 	rows                  []rowView
@@ -47,12 +48,18 @@ func newInspector(ws *Workspace) *inspector {
 	in.body = container.NewVBox()
 	copyBtn := widget.NewButtonWithIcon("复制", theme.ContentCopyIcon(), func() { ws.app.Clipboard().SetContent(in.text) })
 	copyBtn.Importance = widget.LowImportance
+	in.exchangeBtn = widget.NewButton("查看本次报文", func() {
+		if e := in.event; e != nil && e.tx != nil && e.res != nil {
+			ws.showFaultExchange(*e.tx, *e.res)
+		}
+	})
+	in.exchangeBtn.Importance = widget.LowImportance
 	in.orderBtn = widget.NewButton("字节序…", func() { ws.showPointOrderDialog(in.src) })
 	in.orderBtn.Importance = widget.LowImportance
 	in.wrap = compact(in.body)
 	aiBtn := widget.NewButton("AI解释", in.openAI)
 	aiBtn.Importance = widget.LowImportance
-	in.root = container.NewBorder(container.NewBorder(nil, nil, nil, container.NewHBox(in.orderBtn, copyBtn, aiBtn), in.title), nil, nil, nil, container.NewVScroll(in.wrap))
+	in.root = container.NewBorder(container.NewBorder(nil, nil, nil, container.NewHBox(in.orderBtn, in.exchangeBtn, copyBtn, aiBtn), in.title), nil, nil, nil, container.NewVScroll(in.wrap))
 	in.clear()
 	return in
 }
@@ -61,6 +68,27 @@ func (in *inspector) clear() {
 	in.src = nil
 	in.packet = nil
 	in.show("解析", []decodeRow{{Meaning: in.placeholder}})
+	in.collapseIfEmpty()
+}
+
+// Only the main workspace inspector is collapsible. Other inspector instances
+// belong to history or dialogs and keep their own layouts.
+func (in *inspector) setMainVisible(visible bool) {
+	if in.ws.inspect != in || in.ws.detailsSplit == nil || in.root.Visible() == visible {
+		return
+	}
+	if visible {
+		in.root.Show()
+	} else {
+		in.root.Hide()
+	}
+	in.ws.detailsSplit.Refresh()
+}
+
+func (in *inspector) collapseIfEmpty() {
+	if in.src == nil && in.packet == nil && in.event == nil {
+		in.setMainVisible(false)
+	}
 }
 
 func newRowView(full bool) rowView {
@@ -106,6 +134,11 @@ func (in *inspector) show(title string, rows []decodeRow) {
 	if title != "报文解析" {
 		in.packet = nil
 	}
+	if title == "日志" && in.event != nil && in.event.tx != nil && in.event.res != nil && in.event.tx.ConnectionID != "" && in.event.tx.ConnectionID == in.event.res.ConnectionID && in.event.tx.RequestID != 0 && in.event.tx.RequestID == in.event.res.RequestID {
+		in.exchangeBtn.Show()
+	} else {
+		in.exchangeBtn.Hide()
+	}
 	in.title.SetText(title)
 	in.text = title + "\n" + rowsText(rows)
 	same := len(rows) == len(in.rows)
@@ -135,6 +168,7 @@ func (in *inspector) show(title string, rows []decodeRow) {
 }
 
 func (in *inspector) showPacket(p modbus.Packet) {
+	in.setMainVisible(true)
 	in.src = nil
 	in.packet = cloneAIPacket(&p)
 	rows := append([]decodeRow{{Name: "原始报文", Hex: "", Meaning: frameText(p.Mode, p.Raw)}}, describePacket(p, in.ws.points)...)
@@ -145,11 +179,13 @@ func (in *inspector) showRegister(w *readWindow) {
 	if w.sel < 0 {
 		return
 	}
+	in.setMainVisible(true)
 	in.src = w
 	in.show(fmt.Sprintf("寄存器解析 · 窗口 %d", w.no), registerInsight(w))
 }
 
 func (in *inspector) showLog(e logEntry) {
+	in.setMainVisible(true)
 	in.src = nil
 	in.packet = nil
 	in.event = cloneAILog(&e)

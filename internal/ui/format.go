@@ -9,8 +9,14 @@ import (
 	"modbus-ai-studio/internal/modbus"
 )
 
-// formatRTT 显示响应时间：10 ms 以下保留一位小数，本机模拟器这类亚毫秒响应不会显示成 0。
+// formatRTT 用微秒显示亚毫秒响应，避免很快的应答被舍入成 0 ms。
 func formatRTT(d time.Duration) string {
+	if d > 0 && d < time.Microsecond {
+		return "<1 µs"
+	}
+	if d >= time.Microsecond && d < time.Millisecond {
+		return strconv.FormatInt(d.Round(time.Microsecond).Microseconds(), 10) + " µs"
+	}
 	ms := float64(d) / float64(time.Millisecond)
 	if ms < 10 {
 		return strconv.FormatFloat(ms, 'f', 1, 64) + " ms"

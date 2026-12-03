@@ -87,9 +87,24 @@ func describePacket(p modbus.Packet, pts pointTable) []decodeRow {
 	if p.Dir == modbus.DirTX {
 		dir = "Tx 请求"
 	}
-	w.line("%s #%06d · %s · %s · %d 字节", dir, p.RequestID, p.Time.Format("15:04:05.000"), modeName[p.Mode], len(p.Raw))
-	if p.RTT > 0 {
-		w.line("响应时间 %s", formatRTT(p.RTT))
+	id := fmt.Sprintf("#%06d", p.RequestID)
+	if p.Dir == modbus.DirRX && p.Status == modbus.StatusLate && p.RequestID == 0 {
+		id = "未关联请求"
+	}
+	w.line("%s %s · %s · %s · %d 字节", dir, id, p.Time.Format("15:04:05.000"), modeName[p.Mode], len(p.Raw))
+	if p.Dir == modbus.DirRX && p.RTT > 0 {
+		label := "响应时间"
+		switch p.Status {
+		case modbus.StatusTimeout:
+			label = "等待耗时"
+		case modbus.StatusCRCError:
+			label = "收帧耗时（相对当前请求，归属未确认）"
+		case modbus.StatusLate:
+			label = "原请求耗时"
+		}
+		w.line("%s %s", label, formatRTT(p.RTT))
+	} else if p.Dir == modbus.DirRX && len(p.Raw) > 0 && p.Status != modbus.StatusTimeout {
+		w.line("响应耗时不可用（归属或时间未知）")
 	}
 	w.line("")
 	if len(p.Raw) == 0 {

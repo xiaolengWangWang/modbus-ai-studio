@@ -59,11 +59,11 @@ func TestConnectionSettingsRemembered(t *testing.T) {
 	locked(func() { first = open(a, "test", int(winSeq.Add(1))) })
 	t.Cleanup(func() { closeWS(first) })
 	locked(func() {
-		if first.useSim.Checked || first.target.Disabled() {
+		if first.useSim.Checked || first.targetIP.Disabled() || first.targetPort.Disabled() {
 			t.Error("内置模拟器应默认不勾选，目标地址可编辑")
 		}
 		first.proto.SetSelected(protoTCP)
-		first.target.SetText("192.168.1.20:502")
+		first.setNetworkTarget("192.168.1.20:502")
 		first.baud.SetText("19200")
 		first.setTimeout(1500 * time.Millisecond)
 		first.useSim.SetChecked(true)
@@ -73,9 +73,9 @@ func TestConnectionSettingsRemembered(t *testing.T) {
 	locked(func() { second = open(a, "test", int(winSeq.Add(1))) })
 	t.Cleanup(func() { closeWS(second) })
 	locked(func() {
-		if second.proto.Selected != protoTCP || second.target.Text != "192.168.1.20:502" || second.baud.Text != "19200" ||
+		if second.proto.Selected != protoTCP || second.networkTarget() != "192.168.1.20:502" || second.baud.Text != "19200" ||
 			second.timeout != 1500*time.Millisecond || second.timeoutE.Text != "1500" {
-			t.Errorf("连接参数没沿用：%s %q %q %v %q", second.proto.Selected, second.target.Text, second.baud.Text, second.timeout, second.timeoutE.Text)
+			t.Errorf("连接参数没沿用：%s %q %q %v %q", second.proto.Selected, second.networkTarget(), second.baud.Text, second.timeout, second.timeoutE.Text)
 		}
 		if second.useSim.Checked {
 			t.Error("内置模拟器不应沿用")

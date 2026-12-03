@@ -2,6 +2,7 @@ package ui
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -141,6 +142,17 @@ func (ws *Workspace) redefine(w *readWindow, change func(*readDef)) {
 
 func (ws *Workspace) applyDef(w *readWindow, d readDef) {
 	d.retainFormats(w.def)
+	previous := w.def
+	if previous.Scan != d.Scan {
+		previous.Scan = d.Scan
+		if reflect.DeepEqual(previous, d) {
+			w.halt()
+			w.def.Scan = d.Scan
+			w.start()
+			w.refresh()
+			return
+		}
+	}
 	w.halt()
 	w.setDef(d)
 	ws.relayout()
@@ -192,19 +204,25 @@ func (ws *Workspace) relayout() {
 		brand := canvas.NewImageFromResource(icon.Application())
 		brand.FillMode = canvas.ImageFillContain
 		brand.SetMinSize(fyne.NewSize(48, 48))
-		hint := widget.NewLabel("先设置上方连接参数，再新建读取窗口。\n没有设备时，可以打开换热站示例。")
+		hint := widget.NewLabel("连接设备后新建读取窗口，也可以先打开示例。")
 		hint.Alignment = fyne.TextAlignCenter
-		box := container.NewVBox(container.NewCenter(brand), title, hint, container.NewHBox(
+		actions := container.NewHBox(
 			widget.NewButtonWithIcon("新建读取窗口", theme.ContentAddIcon(), func() {
 				if !ws.dialogOpen() {
 					ws.addReadWindow()
 				}
-			}),
-			widget.NewButtonWithIcon("打开换热站示例", theme.MediaPlayIcon(), func() {
+			}))
+		if ws.session == nil {
+			actions.Add(widget.NewButtonWithIcon("打开换热站示例", theme.MediaPlayIcon(), func() {
 				if !ws.dialogOpen() {
 					ws.loadDemo()
 				}
-			})))
+			}))
+		} else {
+			title.SetText("配置读取窗口")
+			hint.SetText("新建读取窗口，设置站号、功能码和地址。")
+		}
+		box := container.NewVBox(container.NewCenter(brand), title, hint, container.NewCenter(actions))
 		if recent := ws.recent(); len(recent) > 0 {
 			box.Add(widget.NewLabelWithStyle("最近打开的工作区", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 			for _, p := range recent {

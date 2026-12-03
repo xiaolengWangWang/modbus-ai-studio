@@ -42,7 +42,7 @@ type workspaceFile struct {
 const recentKey = "recentWorkspaces"
 
 func (ws *Workspace) encodeWorkspace() ([]byte, error) {
-	f := workspaceFile{Mode: protoModes[ws.proto.Selected], Target: ws.target.Text, UseSim: ws.useSim.Checked,
+	f := workspaceFile{Mode: protoModes[ws.proto.Selected], Target: ws.networkTarget(), UseSim: ws.useSim.Checked,
 		Port: ws.port.Selected, Baud: ws.baud.Text, Format: ws.frameFmt.Selected, TimeoutMS: ws.timeout.Milliseconds(),
 		Points: ws.points.List(), ReadOnly: ws.readOnly}
 	for _, w := range ws.windows {
@@ -85,7 +85,7 @@ func (ws *Workspace) applyWorkspaceFile(f workspaceFile) {
 		ws.removeWindow(ws.windows[0])
 	}
 	ws.proto.SetSelected(proto)
-	ws.target.SetText(f.Target)
+	ws.setNetworkTarget(f.Target)
 	ws.useSim.SetChecked(f.UseSim)
 	if f.Port != "" {
 		ws.port.SetSelected(f.Port) // 串口没插时不在列表里，也照样显示，插上后能直接连

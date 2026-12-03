@@ -146,8 +146,27 @@ type connConfig struct {
 	timeout time.Duration
 }
 
+const tcpDialTimeout = 3 * time.Second
+
+type dialFailure struct {
+	err     error
+	elapsed time.Duration
+}
+
+func (e *dialFailure) Error() string { return e.err.Error() }
+func (e *dialFailure) Unwrap() error { return e.err }
+
+func dialTCP(ctx context.Context, target string) (net.Conn, error) {
+	start := time.Now()
+	c, err := transport.DialTCP(ctx, target, tcpDialTimeout)
+	if err != nil {
+		return nil, &dialFailure{err: err, elapsed: time.Since(start)}
+	}
+	return c, nil
+}
+
 func (ws *Workspace) connConfig() (connConfig, error) {
-	cfg := connConfig{mode: protoModes[ws.proto.Selected], target: strings.TrimSpace(ws.target.Text), useSim: ws.useSim.Checked}
+	cfg := connConfig{mode: protoModes[ws.proto.Selected], target: ws.networkTarget(), useSim: ws.useSim.Checked}
 	t, err := parseTimeout(ws.timeoutE.Text)
 	if err != nil {
 		return cfg, err
@@ -163,8 +182,8 @@ func (ws *Workspace) connConfig() (connConfig, error) {
 			return cfg, errors.New("请选择串口。插上 USB 转 485 后几秒内会自动出现在列表里")
 		}
 	} else if !cfg.useSim {
-		if _, _, err := net.SplitHostPort(cfg.target); err != nil {
-			return cfg, errors.New("目标地址应为 IP:端口，例如 192.168.1.100:502")
+		if cfg.target, err = ws.validatedNetworkTarget(); err != nil {
+			return cfg, err
 		}
 	}
 	return cfg, nil
@@ -247,6 +266,10 @@ func (ws *Workspace) connect() {
 			ws.connBtn.SetText("断开")
 			ws.connBtn.SetIcon(theme.LogoutIcon())
 			ws.setInputsEnabled(false)
+			ws.refreshConnectionBar()
+			if len(ws.windows) == 0 {
+				ws.relayout()
+			}
 			ws.traffic.clear()
 			ws.stats.reset()
 			ws.evidence.Reset()
@@ -277,6 +300,10 @@ func (ws *Workspace) disconnect() {
 	ws.connBtn.SetText("连接")
 	ws.connBtn.SetIcon(theme.LoginIcon())
 	ws.setInputsEnabled(true)
+	ws.refreshConnectionBar()
+	if len(ws.windows) == 0 {
+		ws.relayout()
+	}
 	for _, w := range ws.windows {
 		w.refresh()
 	}
@@ -324,7 +351,7 @@ func (ws *Workspace) open(cfg connConfig) (*session, error) {
 		t, err = transport.OpenSerial(cfg.serial)
 		s.desc = fmt.Sprintf("%s %d %d%s%d", cfg.serial.Port, cfg.serial.BaudRate, cfg.serial.DataBits, cfg.serial.Parity, cfg.serial.StopBits)
 	} else {
-		t, err = transport.DialTCP(context.Background(), target, 3*time.Second)
+		t, err = dialTCP(context.Background(), target)
 		s.desc, s.target = target, target
 		if s.sim != nil {
 			s.desc += "（内置模拟器）"
@@ -346,11 +373,7 @@ func (ws *Workspace) setInputsEnabled(on bool) {
 			w.Disable()
 		}
 	}
-	if on && !ws.useSim.Checked {
-		ws.target.Enable()
-	} else {
-		ws.target.Disable()
-	}
+	ws.setNetworkInputsEnabled(on && !ws.useSim.Checked)
 	if on {
 		ws.updateDetectBtn()
 	} else {
@@ -428,6 +451,7 @@ func (ws *Workspace) setTimeout(t time.Duration) {
 	if ws.session != nil {
 		ws.session.client.SetTimeout(t)
 	}
+	ws.refreshConnectionBar()
 	ws.refreshStatus()
 }
 
@@ -444,7 +468,7 @@ const (
 func (ws *Workspace) saveConnPrefs() {
 	p := ws.app.Preferences()
 	p.SetString(prefConnMode, string(protoModes[ws.proto.Selected]))
-	p.SetString(prefConnTarget, strings.TrimSpace(ws.target.Text))
+	p.SetString(prefConnTarget, ws.networkTarget())
 	p.SetString(prefConnPort, ws.port.Selected)
 	p.SetString(prefConnBaud, strings.TrimSpace(ws.baud.Text))
 	p.SetString(prefConnFormat, ws.frameFmt.Selected)
@@ -456,9 +480,7 @@ func (ws *Workspace) restoreConnPrefs() {
 	if name := protoName(modbus.Mode(p.String(prefConnMode))); name != "" {
 		ws.proto.SetSelected(name)
 	}
-	if s := p.String(prefConnTarget); s != "" {
-		ws.target.SetText(s)
-	}
+	ws.setNetworkTarget(p.StringWithFallback(prefConnTarget, ws.networkTarget()))
 	if s := p.String(prefConnPort); s != "" {
 		ws.port.SetSelected(s)
 	}
@@ -483,9 +505,9 @@ func (ws *Workspace) detectProtocol() {
 		dialog.ShowInformation("识别协议", "协议识别用于只知道 IP 和端口的网络设备。内置模拟器和串口不需要识别。", ws.win)
 		return
 	}
-	target := strings.TrimSpace(ws.target.Text)
-	if _, _, err := net.SplitHostPort(target); err != nil {
-		dialog.ShowError(errors.New("目标地址应为 IP:端口，例如 192.168.1.100:502"), ws.win)
+	target, err := ws.validatedNetworkTarget()
+	if err != nil {
+		dialog.ShowError(err, ws.win)
 		return
 	}
 	slaves := []byte{1, 255}

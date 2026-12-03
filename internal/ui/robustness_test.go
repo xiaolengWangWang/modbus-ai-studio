@@ -67,7 +67,7 @@ func tcpProbeWorkspace(t *testing.T) (*Workspace, *simulator.Server) {
 	locked(func() {
 		ws.useSim.SetChecked(false)
 		ws.proto.SetSelected(protoTCP)
-		ws.target.SetText(ln.Addr().String())
+		ws.setNetworkTarget(ln.Addr().String())
 		ws.connect()
 	})
 	return ws, srv

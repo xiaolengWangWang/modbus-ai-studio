@@ -50,7 +50,7 @@ func independentProbeWorkspaceServer(t *testing.T, faults simulator.Faults, ln n
 	locked(func() {
 		ws.useSim.SetChecked(false)
 		ws.proto.SetSelected(protoTCP)
-		ws.target.SetText(ln.Addr().String())
+		ws.setNetworkTarget(ln.Addr().String())
 		ws.timeoutE.SetText("100")
 	})
 	return ws, srv

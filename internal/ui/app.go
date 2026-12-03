@@ -79,7 +79,8 @@ type Workspace struct {
 	desktop *Desktop
 
 	proto         *widget.Select
-	target        *widget.Entry
+	targetIP      *widget.Entry
+	targetPort    *widget.Entry
 	useSim        *widget.Check
 	port          *widget.Select
 	baud          *widget.SelectEntry
@@ -87,6 +88,7 @@ type Workspace struct {
 	timeoutE      *widget.Entry
 	connBtn       *widget.Button
 	connState     *widget.Label
+	connBar       *connectionBar
 	detectBn      *widget.Button
 	tcpBox        *fyne.Container
 	serBox        *fyne.Container
@@ -306,15 +308,14 @@ func (ws *Workspace) stop() {
 }
 
 func (ws *Workspace) layout() fyne.CanvasObject {
-	ws.target = widget.NewEntry()
-	ws.target.SetPlaceHolder("IP:端口，例如 192.168.1.10:502")
-	ws.target.SetText("127.0.0.1:502")
+	ws.targetIP = widget.NewEntry()
+	ws.targetIP.SetPlaceHolder("192.168.1.10")
+	ws.targetIP.SetText("127.0.0.1")
+	ws.targetPort = widget.NewEntry()
+	ws.targetPort.SetPlaceHolder("502")
+	ws.targetPort.SetText("502")
 	ws.useSim = widget.NewCheck("内置模拟器", func(on bool) {
-		if on {
-			ws.target.Disable()
-		} else {
-			ws.target.Enable()
-		}
+		ws.setNetworkInputsEnabled(!on && !ws.connecting && ws.session == nil)
 		ws.updateDetectBtn()
 	})
 	simChoice := connectionParameter(ws.useSim)
@@ -328,7 +329,8 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.frameFmt.SetSelected("8N1")
 	ws.detectBn = widget.NewButtonWithIcon("识别", theme.SearchIcon(), ws.detectProtocol)
 
-	ws.tcpBox = container.NewHBox(widget.NewLabel("目标"), fixed(210, connectionParameter(ws.target)))
+	ws.tcpBox = container.NewHBox(widget.NewLabel("IP"), fixed(145, connectionParameter(ws.targetIP)),
+		widget.NewLabel("端口"), fixed(65, connectionParameter(ws.targetPort)))
 	ws.serBox = container.NewHBox(widget.NewLabel("串口"), fixed(140, connectionParameter(ws.port)), widget.NewLabel("波特率"), fixed(100, connectionParameter(ws.baud)), fixed(72, connectionParameter(ws.frameFmt)))
 	ws.serBox.Hide()
 	ws.proto = widget.NewSelect(protoNames, func(s string) {
@@ -341,24 +343,14 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 			if !slices.Contains(formats, ws.frameFmt.Selected) {
 				ws.frameFmt.SetSelected(formats[0])
 			}
-			ws.tcpBox.Hide()
 			ws.useSim.Hide()
-			simChoice.Hide()
-			ws.detectBn.Hide()
-			ws.serBox.Show()
 			list, _ := transport.ListSerialPorts()
 			ws.setPorts(list)
 		} else {
-			ws.serBox.Hide()
-			ws.tcpBox.Show()
 			ws.useSim.Show()
-			simChoice.Show()
-			ws.detectBn.Show()
 		}
 		ws.updateDetectBtn()
-		if ws.bar != nil {
-			ws.bar.Refresh()
-		}
+		ws.refreshConnectionBar()
 	})
 	ws.proto.SetSelected(protoRTUTCP)
 
@@ -368,7 +360,6 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.connBtn = widget.NewButtonWithIcon("连接", theme.LoginIcon(), ws.toggleConnect)
 	ws.connBtn.Importance = widget.HighImportance
 	ws.connState = widget.NewLabelWithStyle("未连接", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	ws.connState.Truncation = fyne.TextTruncateEllipsis
 	ws.restoreConnPrefs()
 	ws.updateDetectBtn()
 	ws.pauseAllBtn = widget.NewButtonWithIcon("全部暂停", theme.MediaPauseIcon(), func() {
@@ -381,9 +372,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	})
 	ws.refreshReadActions()
 
-	// Complete label/input groups wrap when the window is narrow.
-	parameters := container.New(flowLayout{}, container.NewHBox(widget.NewLabel("协议"), fixed(140, connectionParameter(ws.proto))), ws.tcpBox, ws.serBox,
-		simChoice, ws.detectBn, container.NewHBox(widget.NewLabel("超时(ms)"), fixed(72, connectionParameter(ws.timeoutE))), ws.connBtn, fixed(96, ws.connState))
+	parameters := ws.buildConnectionBar(simChoice)
 	actions := container.New(flowLayout{},
 		widget.NewButtonWithIcon("新建读取窗口", theme.ContentAddIcon(), func() {
 			if !ws.dialogOpen() {
@@ -401,18 +390,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 				ws.scanSlavesDialog()
 			}
 		}),
-		widget.NewButtonWithIcon("导入点表", theme.FolderOpenIcon(), func() {
-			if !ws.dialogOpen() {
-				ws.importPoints()
-			}
-		}),
-		widget.NewButtonWithIcon("自定义请求", theme.MailSendIcon(), ws.openRequestTool),
-		widget.NewButtonWithIcon("历史记录", theme.HistoryIcon(), func() {
-			if !ws.dialogOpen() {
-				ws.openHistory()
-			}
-		}),
-		ws.readOnlyCheck) // 新建主窗口在“文件 → 新建窗口”（Ctrl+N）：操作栏在 960 宽的窗口里要排成一行，读取区才够高
+		ws.readOnlyCheck, ws.moreToolsButton())
 	for _, o := range actions.Objects {
 		if b, ok := o.(*widget.Button); ok {
 			b.Importance = widget.LowImportance
@@ -438,6 +416,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	main := container.NewVSplit(ws.tiles, bottom)
 	main.Offset = 0.72
 	ws.mainSplit, ws.detailsSplit = main, bottom
+	ws.inspect.collapseIfEmpty()
 	return container.New(workspaceLayout{ws.bar}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main)
 }
 
@@ -489,6 +468,7 @@ func (ws *Workspace) setMenu() {
 			ws.quitMenuItem()),
 		fyne.NewMenu("连接",
 			key(item("连接 / 断开", ws.toggleConnect), fyne.KeyK, false),
+			item("响应超时…", modal(ws.showResponseTimeout)),
 			key(item("识别协议", modal(ws.detectProtocol)), fyne.KeyD, false),
 			item("扫描串口参数…", modal(ws.scanSerialDialog)),
 			fyne.NewMenuItemSeparator(), ws.roItem),
@@ -544,7 +524,8 @@ func (ws *Workspace) openNew() *Workspace {
 	}
 	n.proto.SetSelected(ws.proto.Selected)
 	n.useSim.SetChecked(ws.useSim.Checked)
-	n.target.SetText(ws.target.Text)
+	n.targetIP.SetText(ws.targetIP.Text)
+	n.targetPort.SetText(ws.targetPort.Text)
 	n.timeoutE.SetText(ws.timeoutE.Text)
 	n.baud.SetText(ws.baud.Text)
 	n.frameFmt.SetSelected(ws.frameFmt.Selected)
@@ -622,8 +603,8 @@ func (ws *Workspace) refreshStatus() {
 	if ws.session.lost != nil {
 		state = "连接断开"
 	}
-	text := fmt.Sprintf("%s · %s %s%s · 超时 %d ms · 轮询 %d · 有效响应 %d · 错误 %d", state,
-		modeName[ws.session.mode], ws.session.desc, ws.session.linkStatus(), ws.timeout.Milliseconds(), ws.stats.polls.Load(), ws.stats.ok.Load(), ws.stats.errs.Load())
+	text := fmt.Sprintf("%s%s · 轮询 %d · 有效响应 %d · 错误 %d", state,
+		ws.session.linkStatus(), ws.stats.polls.Load(), ws.stats.ok.Load(), ws.stats.errs.Load())
 	if n := ws.evidence.Late(); n > 0 {
 		text += fmt.Sprintf(" · 晚到 %d", n)
 	}
@@ -633,5 +614,5 @@ func (ws *Workspace) refreshStatus() {
 	if r := currentRecorder(); r != nil && r.Dropped.Load() > 0 {
 		text += fmt.Sprintf(" · 报文记录丢了 %d 条", r.Dropped.Load())
 	}
-	ws.status.SetText(text + " · RTT " + rtt + pts + updateStatus())
+	ws.status.SetText(text + " · 最近正常响应 " + rtt + pts + updateStatus())
 }

@@ -23,28 +23,34 @@ import (
 
 // readWindow 是 Modbus Poll 式读取窗口：读取定义、状态行、错误与自动分析、按列排布的数据表（设计文档 13.3）。
 type readWindow struct {
-	ws     *Workspace
-	no     int
-	def    readDef // 只在 UI 线程读写；轮询 goroutine 拿的是副本
-	cols   []colKind
-	rows   int
-	groups int
-	paused bool
-	stop   context.CancelFunc
-	diagDo func()
+	ws       *Workspace
+	no       int
+	def      readDef // 只在 UI 线程读写；轮询 goroutine 拿的是副本
+	cols     []colKind
+	rows     int
+	groups   int
+	paused   bool
+	pausedAt time.Time
+	stop     context.CancelFunc
+	diagDo   func()
 
-	mu      sync.Mutex // 保护下面由轮询 goroutine 写入的字段
-	dirty   bool       // 新采集值尚未显示，下一次界面刷新时读取最新值
-	gen     int        // 每次开始轮询加 1，旧 goroutine 的结果直接丢弃
-	fault   string     // 正在出的错误种类（faultKey），为空表示正常；同一种错误连续出现只记一条日志
-	faultAt time.Time
-	faultN  int
-	regs    []uint16 // 位读取时每个元素是 0 / 1
-	changed []bool   // 与上一次相比变化了的寄存器，界面高亮
-	lastOK  time.Time
-	tx      int
-	errN    int
-	err     error
+	mu                            sync.Mutex // 保护下面由轮询 goroutine 写入的字段
+	dirty                         bool       // 新采集值尚未显示，下一次界面刷新时读取最新值
+	gen                           int        // 每次开始轮询加 1，旧 goroutine 的结果直接丢弃
+	fault                         string     // 正在出的错误种类（faultKey），为空表示正常；同一种错误连续出现只记一条日志
+	faultAt                       time.Time
+	faultN                        int
+	regs                          []uint16 // 位读取时每个元素是 0 / 1
+	changed                       []bool   // 与上一次相比变化了的寄存器，界面高亮
+	lastOK                        time.Time
+	tx                            int
+	errN                          int
+	err                           error
+	lastStart                     time.Time
+	actualScan                    time.Duration
+	consecutiveFailures           int
+	recoveredAt                   time.Time
+	failedRequest, failedResponse modbus.Packet
 
 	inner      *container.InnerWindow // 多文档区域里的子窗口，标题栏显示窗口编号、地址和格式（mdi.go）
 	pos        fyne.Position          // 子窗口不最大化时的位置和大小
@@ -55,6 +61,7 @@ type readWindow struct {
 	hintLbl    *widget.Label
 	actionBtn  *widget.Button
 	aiBtn      *widget.Button
+	framesBtn  *widget.Button
 	diagBox    *fyne.Container // 错误行：错误说明和一键处理
 	writeBtn   *widget.Button
 	typeBtn    *widget.Button
@@ -142,8 +149,16 @@ func newReadWindow(ws *Workspace, no int, d readDef) *readWindow {
 	w.actionBtn.Importance = widget.HighImportance
 	w.aiBtn = widget.NewButton("AI分析", func() { ws.openAITarget(aiTarget{read: w}) })
 	w.aiBtn.Importance = widget.LowImportance
+	w.framesBtn = widget.NewButton("最近失败报文", func() {
+		w.mu.Lock()
+		tx, res := w.failedRequest, w.failedResponse
+		w.mu.Unlock()
+		ws.showFaultExchange(tx, res)
+	})
+	w.framesBtn.Importance = widget.LowImportance
+	w.framesBtn.Hide()
 	// Error text uses the full width; manual actions wrap on the following row.
-	w.diagBox = container.New(toolbarLayout{}, w.errLbl, container.New(flowLayout{}, w.actionBtn, w.aiBtn))
+	w.diagBox = container.New(toolbarLayout{}, w.errLbl, container.New(flowLayout{}, w.actionBtn, w.framesBtn, w.aiBtn))
 	w.diagBox.Hide()
 	w.hintLbl.Hide()
 	w.typeBtn = widget.NewButton("类型", func() { ws.setCurrent(w); w.showRegisterFormat() })
@@ -378,7 +393,8 @@ func (w *readWindow) updateCell(id widget.TableCellID, c *cell) {
 // FLOAT32 结果不合理时灰显，提示字节序可能不对。
 func (w *readWindow) valueText(i int) (string, widget.Importance) {
 	w.mu.Lock()
-	regs, stale, changed := w.regs, w.err != nil || w.ws.session == nil, w.changed
+	regs, changed := w.regs, w.changed
+	stale := w.err != nil || w.paused || w.ws.session == nil || w.ws.session.lost != nil || (w.stop != nil && w.lastStart.IsZero())
 	w.mu.Unlock()
 	if regs == nil || i >= len(regs) {
 		return "", widget.LowImportance
@@ -520,11 +536,18 @@ func (w *readWindow) reset() {
 	w.mu.Lock()
 	w.regs, w.changed, w.tx, w.errN, w.err = nil, nil, 0, 0, nil
 	w.fault, w.faultN = "", 0
+	w.lastOK, w.faultAt, w.recoveredAt = time.Time{}, time.Time{}, time.Time{}
+	w.lastStart, w.actualScan = time.Time{}, 0
+	w.consecutiveFailures = 0
+	w.failedRequest, w.failedResponse = modbus.Packet{}, modbus.Packet{}
 	w.mu.Unlock()
 	w.refresh()
 }
 
 func (w *readWindow) setPaused(p bool) {
+	if p && !w.paused {
+		w.pausedAt = time.Now()
+	}
 	w.paused = p
 	if p {
 		w.halt()
@@ -552,6 +575,7 @@ func (w *readWindow) start() {
 	w.mu.Lock()
 	w.gen++
 	gen := w.gen
+	w.lastStart, w.actualScan = time.Time{}, 0
 	w.mu.Unlock()
 	go w.run(ctx, s.client, w.def, gen)
 }
@@ -570,11 +594,40 @@ func (w *readWindow) halt() {
 func (w *readWindow) refreshState() {
 	w.mu.Lock()
 	err, hasData := w.err, len(w.regs) > 0 && !w.lastOK.IsZero()
+	awaiting := w.stop != nil && w.lastStart.IsZero()
 	w.mu.Unlock()
-	w.updateState(err, hasData)
+	w.updateState(err, hasData, awaiting)
+	if w.inner.Visible() {
+		w.refreshTiming(time.Now())
+	}
 }
 
-func (w *readWindow) updateState(err error, hasData bool) {
+func (w *readWindow) refreshTiming(now time.Time) {
+	w.mu.Lock()
+	tx, errN, failures := w.tx, w.errN, w.consecutiveFailures
+	lastOK, recovered, actual := w.lastOK, w.recoveredAt, w.actualScan
+	w.mu.Unlock()
+	d := w.def
+	status := fmt.Sprintf("Tx = %d: Err = %d: ID = %d: F = %02X · 周期 %d ms", tx, errN, d.Slave, byte(d.Function), d.Scan.Milliseconds())
+	switch {
+	case w.paused && !w.pausedAt.IsZero():
+		status += " · 暂停于 " + w.pausedAt.Format("15:04:05")
+	case failures > 0:
+		status += fmt.Sprintf(" · 连续失败 %d 次", failures)
+		if !lastOK.IsZero() {
+			status += " · " + roundDur(now.Sub(lastOK)) + " 前成功"
+		}
+	case !recovered.IsZero() && now.Sub(recovered) < 5*time.Second:
+		status += " · 已恢复 " + recovered.Format("15:04:05")
+	case actual > 0 && w.ws.session != nil && w.ws.session.lost == nil:
+		status += " · 调度间隔 " + roundDur(actual)
+	}
+	if w.statusLbl.Text != status {
+		w.statusLbl.SetText(status)
+	}
+}
+
+func (w *readWindow) updateState(err error, hasData, awaiting bool) {
 	state, importance := "读取正常", widget.SuccessImportance
 	switch {
 	case w.ws.connecting:
@@ -589,6 +642,8 @@ func (w *readWindow) updateState(err error, hasData bool) {
 		state, importance = "搜索站号中", widget.WarningImportance
 	case w.paused:
 		state, importance = "已暂停", widget.WarningImportance
+	case hasData && awaiting:
+		state, importance = "等待新数据", widget.WarningImportance
 	case err != nil:
 		state, importance = "读取失败", widget.DangerImportance
 	case !hasData:
@@ -615,15 +670,18 @@ func (w *readWindow) refreshIfDirty() {
 func (w *readWindow) refresh() {
 	w.mu.Lock()
 	w.dirty = false
-	tx, errN, err, lastOK, regs := w.tx, w.errN, w.err, w.lastOK, w.regs
+	tx, err, lastOK, regs := w.tx, w.err, w.lastOK, w.regs
+	awaiting := w.stop != nil && w.lastStart.IsZero()
+	hasFrames := err != nil && (w.failedRequest.RequestID != 0 || w.failedResponse.RequestID != 0)
 	w.mu.Unlock()
-	w.updateState(err, len(regs) > 0 && !lastOK.IsZero())
+	w.updateState(err, len(regs) > 0 && !lastOK.IsZero(), awaiting)
 	d := w.def
-	status := fmt.Sprintf("Tx = %d: Err = %d: ID = %d: F = %02X: SR = %dms", tx, errN, d.Slave, byte(d.Function), d.Scan.Milliseconds())
-	if w.paused {
-		status += "  · 已暂停"
+	w.refreshTiming(time.Now())
+	if hasFrames && !w.framesBtn.Visible() {
+		w.framesBtn.Show()
+	} else if !hasFrames && w.framesBtn.Visible() {
+		w.framesBtn.Hide()
 	}
-	w.statusLbl.SetText(status)
 
 	var dg diagnosis
 	switch {
@@ -685,17 +743,29 @@ func (w *readWindow) setDiagnosis(dg diagnosis) {
 	}
 }
 
-// run 按扫描周期轮询。一轮耗时超过周期时自动跳过下一轮，不堆积请求。
+// run 按计划周期轮询。超期后等待一个完整周期，避免失败后立即补发。
 func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen int) {
-	t := time.NewTicker(d.Scan)
+	t := time.NewTimer(d.Scan)
+	t.Stop()
 	defer t.Stop()
 	req := modbus.Request{Slave: d.Slave, Function: d.Function, Address: d.Start, Quantity: uint16(d.Qty)}
 	for {
 		w.ws.pollGate.RLock() // 搜索站号时在这里等
+		if ctx.Err() != nil {
+			w.ws.pollGate.RUnlock()
+			return
+		}
+		started := time.Now()
 		resp, connID, reqID, err := c.DoWithIdentity(ctx, req)
 		w.ws.pollGate.RUnlock()
 		if ctx.Err() != nil {
 			return
+		}
+		var failureTx, failureRx modbus.Packet
+		if err != nil && reqID != 0 {
+			failureTx, failureRx, _ = w.ws.ring.exchange(func(p modbus.Packet) bool {
+				return p.ConnectionID == connID && p.RequestID == reqID
+			})
 		}
 		var vals []uint16
 		if err == nil {
@@ -716,15 +786,25 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 		}
 		w.tx++
 		w.dirty = true
+		if !w.lastStart.IsZero() {
+			w.actualScan = started.Sub(w.lastStart)
+		}
+		w.lastStart = started
 		// 日志：开始出某种错误时记一条（带这次请求的原始报文），恢复正常时再记一条
 		var logFail, logOK bool
 		since, fails := w.faultAt, w.faultN
 		if err == nil {
+			if w.consecutiveFailures > 0 {
+				w.recoveredAt = time.Now()
+			}
+			w.consecutiveFailures = 0
 			w.changed = diffRegs(w.regs, vals)
 			w.regs, w.lastOK, w.err = vals, time.Now(), nil
 			logOK = w.fault != ""
 			w.fault = ""
 		} else {
+			w.consecutiveFailures++
+			w.failedRequest, w.failedResponse = failureTx, failureRx
 			w.errN++
 			w.err, w.changed = err, nil
 			switch k := faultKey(err); {
@@ -738,15 +818,12 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 		w.mu.Unlock()
 		w.ws.stats.poll(err == nil)
 		if logFail {
-			tx, res, _ := w.ws.ring.exchange(func(p modbus.Packet) bool {
-				return reqID != 0 && p.ConnectionID == connID && p.RequestID == reqID
-			})
 			uiDo(func() {
 				w.mu.Lock()
 				current := w.gen == gen
 				w.mu.Unlock()
 				if current && w.ws.session != nil && w.ws.session.client == c {
-					w.ws.logReadFail(w, d, err, tx, res)
+					w.ws.logReadFail(w, d, err, failureTx, failureRx)
 				}
 			})
 		}
@@ -763,12 +840,20 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 		if errors.Is(err, modbus.ErrConnection) {
 			return // 连接断了，由连接保持负责停轮询、重连后再启动
 		}
+		t.Reset(nextPollDelay(d.Scan, time.Since(started)))
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
 	}
+}
+
+func nextPollDelay(period, elapsed time.Duration) time.Duration {
+	if elapsed >= period {
+		return period
+	}
+	return period - elapsed
 }
 
 func diffRegs(old, cur []uint16) []bool {

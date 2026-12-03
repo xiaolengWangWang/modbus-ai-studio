@@ -38,20 +38,21 @@ const (
 // Packet 是一条收发记录。同一请求的 TX 和结果行共用 RequestID；
 // RX 行的地址和数量取自配对的请求，因为 FC03 等响应本身不含地址。
 type Packet struct {
-	Time         time.Time
-	RequestID    uint64
-	ConnectionID string // non-identifying connection generation; empty in legacy recordings
-	Dir          Direction
-	Mode         Mode
-	Slave        byte
-	TxID         uint16 // 仅 Modbus TCP
-	Function     FunctionCode
-	Address      uint16
-	Count        uint16
-	Raw          []byte // 超时等没有收到字节的结果行为空
-	Status       Status
-	RTT          time.Duration // 仅结果行
-	Err          error
+	Time            time.Time
+	RequestID       uint64
+	ConnectionID    string // non-identifying connection generation; empty in legacy recordings
+	Dir             Direction
+	Mode            Mode
+	Slave           byte
+	TxID            uint16 // 仅 Modbus TCP
+	Function        FunctionCode
+	Address         uint16
+	Count           uint16
+	Raw             []byte // 超时等没有收到字节的结果行为空
+	Status          Status
+	RTT             time.Duration // 仅结果行
+	ResponseTimeout time.Duration // 此次等待响应的有效期限；未知或未等待时为零
+	Err             error
 }
 
 // Observer 接收全部收发记录。Packet Recorder 通过它同时分发给界面和 SQLite。
@@ -243,9 +244,27 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 	if c.opts.Mode.mbap() {
 		base.TxID = c.txID
 	}
+	var start time.Time
 	result := func(raw []byte, st Status, err error) {
 		p := base
 		p.Dir, p.Raw, p.Status, p.Err = DirRX, raw, st, err
+		if st == StatusTimeout || st == StatusCRCError {
+			p.RTT = time.Since(start)
+		}
+		if st == StatusLate {
+			// The current exchange is not necessarily the owner of a late frame.
+			p.RequestID, p.TxID, p.Slave, p.Function, p.Address, p.Count = 0, 0, 0, 0, 0, 0
+			if late, ok := err.(*LateError); ok && c.opts.Mode.mbap() {
+				owner := late.Request
+				p.RequestID, p.TxID, p.Slave, p.Function, p.Address, p.Count = owner.RequestID, owner.TxID, owner.Slave, owner.Function, owner.Address, owner.Count
+				if late.Elapsed > 0 && late.Elapsed == late.Max {
+					p.RTT = late.Elapsed
+				}
+			}
+		}
+		if st == StatusLate || st == StatusUnexpected {
+			p.ResponseTimeout = 0
+		}
 		c.emit(p)
 	}
 
@@ -264,7 +283,10 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 	}
 
 	adu := EncodeADU(c.opts.Mode, base.Slave, c.txID, pdu)
-	start := time.Now()
+	if timeout <= 0 {
+		timeout = c.Timeout()
+	}
+	start = time.Now()
 	if _, err := c.t.Write(adu); err != nil {
 		p := base
 		p.Dir, p.Raw, p.Status, p.Err = DirTX, adu, StatusConnectionError, err
@@ -281,13 +303,11 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 		return nil, nil
 	}
 
-	if timeout <= 0 {
-		timeout = c.Timeout()
-	}
 	deadline := start.Add(timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
+	base.ResponseTimeout = max(0, deadline.Sub(start))
 	c.sent = append(c.sent[max(0, len(c.sent)-maxSent+1):], sentReq{tx: tx, start: start, timeout: deadline.Sub(start)})
 	end := func(st Status) { c.sent[len(c.sent)-1].ended = st }
 	if c.opts.DiscardEcho && !c.opts.Mode.mbap() {

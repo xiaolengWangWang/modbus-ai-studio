@@ -265,7 +265,7 @@ func (ws *Workspace) reconnectLoop(ctx context.Context, s *session, attempt int)
 			return
 		case <-time.After(d):
 		}
-		t, err := transport.DialTCP(ctx, s.target, 3*time.Second)
+		t, err := dialTCP(ctx, s.target)
 		if ctx.Err() != nil {
 			if err == nil {
 				t.Close()

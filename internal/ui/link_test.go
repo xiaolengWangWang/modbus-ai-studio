@@ -42,7 +42,7 @@ func linkWS(t *testing.T, addr string, scan time.Duration, starts ...uint16) (*W
 	var wins []*readWindow
 	locked(func() {
 		ws.useSim.SetChecked(false)
-		ws.target.SetText(addr)
+		ws.setNetworkTarget(addr)
 		for _, st := range starts {
 			d := defaultDef()
 			d.Start, d.Qty, d.Scan = st, 2, scan
