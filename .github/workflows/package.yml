@@ -95,6 +95,10 @@ jobs:
           pattern: installers-*
           path: dist/v${{ inputs.version }}
           merge-multiple: true
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.12'
       - name: Run the packages built for this platform
         shell: bash
         run: sh build/smoke.sh

@@ -95,7 +95,7 @@ windows)
 	unpack "$PKG" "$WORK"
 	expect "$VERSION" "$("$WORK/ModbusAIStudio-$VERSION-Windows-x64/ModbusAIStudio.exe" -version)"
 	echo "桌面版通过：$PKG"
-	# 兼容版用 Mesa 软件渲染，没有显卡也能开窗口：真的启动一次，等日志（在程序目录的 data 里）写出窗口已显示
+	# 兼容版用 Mesa 软件渲染。启动后从便携 SQLite 日志确认窗口打开且界面线程已处理事件。
 	PKG="$DIST/ModbusAIStudio-$VERSION-Windows-x64-Compat.zip"
 	[ -f "$PKG" ] || fail "没有 $PKG"
 	unpack "$PKG" "$WORK"
@@ -103,15 +103,35 @@ windows)
 	expect "$VERSION" "$("$DIR/ModbusAIStudio.exe" -version)"
 	"$DIR/ModbusAIStudio.exe" &
 	PIDS="$PIDS $!"
-	LOG="$DIR/data/ModbusAIStudio/app.log"
-	i=0
-	until grep -q "window shown" "$LOG" 2>/dev/null; do
-		i=$((i + 1))
-		[ $i -lt 240 ] || fail "兼容版两分钟内没有打开窗口：$(cat "$LOG" 2>/dev/null)"
-		sleep 0.5
-	done
-	grep -q "startup render: Mesa llvmpipe" "$LOG" || fail "兼容版没有用 Mesa 软件渲染：$(cat "$LOG")"
-	echo "兼容版通过：$PKG（$(grep -o 'window shown: .*' "$LOG")）"
+	python - "$(cygpath -w "$DIR/data/ModbusAIStudio/app.sqlite3")" "$PKG" <<'PY'
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+db = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro"
+deadline = time.monotonic() + 120
+logs = []
+last_error = ""
+while time.monotonic() < deadline:
+    try:
+        with closing(sqlite3.connect(db, uri=True, timeout=1)) as conn:
+            logs = [line for (line,) in conn.execute(
+                "SELECT CAST(data AS TEXT) FROM entries WHERE kind = 'log' ORDER BY id"
+            )]
+        if all(any(marker in line for line in logs) for marker in (
+            "startup render: Mesa llvmpipe", "startup window shown:", "startup first UI event:"
+        )):
+            print(f"Windows Compat passed: {sys.argv[2]}")
+            break
+    except sqlite3.OperationalError as error:
+        last_error = str(error)
+    time.sleep(0.5)
+else:
+    details = "".join(logs[-15:]) or last_error
+    sys.exit("Windows Compat failed to open a Mesa window within 120 seconds:\n" + details)
+PY
 	;;
 macos)
 	NAME=AppleSilicon WANT=arm64
