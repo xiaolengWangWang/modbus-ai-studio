@@ -163,12 +163,17 @@ func TestCloseAndQuitPreserveWindowsWhenSnapshotFails(t *testing.T) {
 			d := NewDesktop(a, "test")
 			var one, two *Workspace
 			locked(func() { one = d.Open(); two = d.Open() })
-			SetAppStore(s)
-			if err = s.Close(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { SetAppStore(nil); locked(d.Shutdown) })
+			t.Cleanup(func() {
+				locked(func() {
+					SetAppStore(nil)
+					d.Shutdown()
+				})
+			})
 			locked(func() {
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				SetAppStore(s)
 				if quitAll {
 					d.Quit()
 				} else {
@@ -201,9 +206,9 @@ func TestCloseAndQuitPreserveWindowsWhenSnapshotFails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			appStore = s
 			defer s.Close()
 			locked(func() {
+				appStore = s
 				popup := one.win.Canvas().Overlays().Top()
 				buttons := findButtons(popup, "重试")
 				if len(buttons) != 1 {

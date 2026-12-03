@@ -62,40 +62,45 @@ func TestSnapshotReadFailureBlocksWritesUntilRetry(t *testing.T) {
 	if err = s.Append("workspace", expected); err != nil {
 		t.Fatal(err)
 	}
-	SetAppStore(s)
-	t.Cleanup(func() { SetAppStore(nil); s.Close() })
+	t.Cleanup(func() { locked(func() { SetAppStore(nil); s.Close() }) })
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	locked(func() { err = ws.restoreLatestSnapshot() })
-	if err == nil || !snapshotsBlocked.Load() || ws.snapshotError == "" {
-		t.Fatalf("failure did not freeze snapshots: %v", err)
-	}
+	locked(func() {
+		SetAppStore(s)
+		if err := ws.restoreLatestSnapshot(); err == nil || !snapshotsBlocked.Load() || ws.snapshotError == "" {
+			t.Fatalf("failure did not freeze snapshots: %v", err)
+		}
+	})
 	s, err = appstore.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	appStore = s
-	locked(func() { ws.setNetworkTarget("new.invalid:502"); ws.saveSnapshot() })
+	locked(func() {
+		appStore = s
+		ws.setNetworkTarget("new.invalid:502")
+		ws.saveSnapshot()
+	})
 	entries, err := s.List("workspace", 10)
 	if err != nil || len(entries) != 1 || string(entries[0].Data) != string(expected) {
 		t.Fatalf("failed recovery wrote snapshot: entries=%d err=%v", len(entries), err)
 	}
-	locked(func() { err = ws.restoreLatestSnapshot() })
-	if err != nil || snapshotsBlocked.Load() {
-		t.Fatalf("retry: %v", err)
-	}
-	if ws.networkTarget() != "example.invalid:502" {
-		t.Fatal("retry did not restore original")
-	}
+	locked(func() {
+		if err := ws.restoreLatestSnapshot(); err != nil || snapshotsBlocked.Load() {
+			t.Fatalf("retry: %v", err)
+		}
+		if ws.networkTarget() != "example.invalid:502" {
+			t.Fatal("retry did not restore original")
+		}
+	})
 }
 func TestStoredResultsOnlyRestoresWorkspace(t *testing.T) {
 	s, err := appstore.Open(filepath.Join(t.TempDir(), "results.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	SetAppStore(s)
-	t.Cleanup(func() { SetAppStore(nil); s.Close() })
+	locked(func() { SetAppStore(s) })
+	t.Cleanup(func() { locked(func() { SetAppStore(nil); s.Close() }) })
 	a := test.NewTempApp(t)
 	ws := openWS(t, a, false)
 	var data []byte
