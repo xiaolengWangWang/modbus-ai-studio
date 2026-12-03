@@ -63,6 +63,7 @@ func (ws *Workspace) refreshConnectionBar() {
 		if field.visible != field.obj.Visible() {
 			if field.visible {
 				field.obj.Show()
+				refreshConnectionParameterThemes(field.obj)
 			} else {
 				field.obj.Hide()
 			}
@@ -75,6 +76,19 @@ func (ws *Workspace) refreshConnectionBar() {
 	b.options.SetText(label)
 	if ws.bar != nil && ws.win.Content() != nil {
 		ws.win.Content().Refresh()
+	}
+}
+
+// Reapply theme overrides when fields return from the collapsed toolbar.
+// Entry text has its own renderer, which can be rebuilt while the row is hidden.
+func refreshConnectionParameterThemes(obj fyne.CanvasObject) {
+	switch o := obj.(type) {
+	case *container.ThemeOverride:
+		o.Refresh()
+	case *fyne.Container:
+		for _, child := range o.Objects {
+			refreshConnectionParameterThemes(child)
+		}
 	}
 }
 

@@ -379,6 +379,9 @@ func (ws *Workspace) setInputsEnabled(on bool) {
 	} else {
 		ws.detectBn.Disable()
 	}
+	if ws.bar != nil {
+		refreshConnectionParameterThemes(ws.bar)
+	}
 }
 
 // Locked connection parameters still describe the active connection. Keep

@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/simulator"
@@ -84,7 +85,11 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				if !strings.Contains(overlayText(ws), "响应超时（ms）") {
 					t.Error("compact bar must keep the response timeout editor reachable")
 				}
-				clearOverlays(ws)
+				cancel := findButtons(ws.win.Canvas().Overlays().Top(), "取消")
+				if len(cancel) != 1 {
+					t.Fatal("response timeout editor must have a cancel button")
+				}
+				test.Tap(cancel[0])
 				ws.setTimeout(1750 * time.Millisecond)
 				if b.editTimeout.Text != "响应 1750 ms" || ws.session.client.Timeout() != 1750*time.Millisecond {
 					t.Error("timeout update must reach the compact summary and client")
@@ -199,8 +204,13 @@ func assertReadableConnectionText(t *testing.T, img image.Image, control fyne.Ca
 	t.Helper()
 	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(control)
 	size := control.Size()
-	// Exclude borders and the dropdown arrow, leaving only the text interior.
-	bounds := image.Rect(int(pos.X)+8, int(pos.Y)+6, int(pos.X+size.Width)-32, int(pos.Y+size.Height)-6)
+	// Exclude the borders, and exclude the arrow only on dropdown controls.
+	right := 8
+	switch control.(type) {
+	case *widget.Select, *widget.SelectEntry:
+		right = 32
+	}
+	bounds := image.Rect(int(pos.X)+8, int(pos.Y)+6, int(pos.X+size.Width)-right, int(pos.Y+size.Height)-6)
 	if bounds.Empty() || !bounds.In(img.Bounds()) {
 		t.Errorf("%s is outside the visible connection bar: %v", name, bounds)
 		return
