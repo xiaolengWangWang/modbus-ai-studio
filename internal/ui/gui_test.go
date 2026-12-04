@@ -272,7 +272,6 @@ func TestReadWindowsPreferMoreSpaceForRegisters(t *testing.T) {
 			share float32
 		}{{fyne.NewSize(1040, 680), .68}, {fyne.NewSize(960, 620), .6}} {
 			ws.win.Resize(c.size)
-			ws.win.Resize(c.size) // the header measures its rows at the width of the previous pass
 			if share := ws.tiles.Size().Height / ws.mainSplit.Size().Height; share < c.share {
 				t.Errorf("window %v: reading area gets only %.0f%% of the workspace height", c.size, share*100)
 			}

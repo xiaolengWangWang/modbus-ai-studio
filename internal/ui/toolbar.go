@@ -217,8 +217,19 @@ func (l workspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	objects[0].Resize(fyne.NewSize(width, top))
 	objects[1].Move(fyne.NewPos(pad, max(top+pad, size.Height-status)))
 	objects[1].Resize(fyne.NewSize(width, status))
-	objects[2].Move(fyne.NewPos(pad, top+2*pad))
-	objects[2].Resize(fyne.NewSize(width, max(0, size.Height-top-status-3*pad)))
+	main := objects[2]
+	recheckDetails := main.Size().Width != width && l.details.Visible()
+	var previousMinHeight float32
+	if recheckDetails {
+		previousMinHeight = l.details.MinSize().Height
+	}
+	main.Move(fyne.NewPos(pad, top+2*pad))
+	main.Resize(fyne.NewSize(width, max(0, size.Height-top-status-3*pad)))
+	// The split measures its children before resizing them. Recheck if the packet
+	// toolbar gained or lost wrapped rows at the new width.
+	if recheckDetails && previousMinHeight != l.details.MinSize().Height {
+		main.Refresh()
+	}
 }
 
 func (l workspaceLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {

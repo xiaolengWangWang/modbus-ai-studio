@@ -7,6 +7,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 
+	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/platform"
 )
 
@@ -81,5 +82,25 @@ func TestWorkspaceOpensAndResetsToModerateSize(t *testing.T) {
 			}
 		}
 		t.Fatal("reset window layout action missing")
+	})
+}
+
+func TestWorkspaceKeepsPacketRowsAfterNarrowing(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		ws.win.Resize(fyne.NewSize(1152, 648))
+		ws.traffic.push(modbus.Packet{Dir: modbus.DirTX, Raw: []byte{1, 3}})
+		ws.traffic.flush()
+		small := fitWorkspaceSize(defaultWorkspaceSize, 1280, 680, 1.5)
+		for _, hasReadWindow := range []bool{false, true} {
+			if hasReadWindow {
+				ws.win.Resize(defaultWorkspaceSize)
+				ws.addWindow(defaultDef())
+			}
+			ws.win.Resize(small)
+			if got, want := ws.traffic.list.Size().Height, ws.traffic.list.MinSize().Height; got < want {
+				t.Errorf("with reading window %v: packet list is %.0f high, need %.0f for a row", hasReadWindow, got, want)
+			}
+		}
 	})
 }

@@ -232,7 +232,7 @@ func (ws *Workspace) relayout() {
 				box.Add(b)
 			}
 		}
-		obj = container.NewCenter(box)
+		obj = container.NewVScroll(container.NewCenter(box))
 	} else {
 		obj = ws.mdi.root
 		ws.mdi.box.Refresh()
