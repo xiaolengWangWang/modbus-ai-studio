@@ -1,0 +1,87 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
+)
+
+func TestWorkspaceStacksDetailsWhenNarrow(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		ws.inspect.root.Show()
+		ws.win.Resize(fyne.NewSize(640, 520))
+		if ws.detailsSplit.Horizontal || ws.inspect.root.Position().Y <= ws.tabs.Position().Y {
+			t.Fatal("narrow workspace should stack the decoder below the traffic tabs")
+		}
+		ws.win.Resize(fyne.NewSize(1040, 680))
+		if !ws.detailsSplit.Horizontal || ws.inspect.root.Position().X <= ws.tabs.Position().X {
+			t.Fatal("wide workspace should place the decoder next to the traffic tabs")
+		}
+		ws.setDetailsShown(false)
+		if ws.detailsSplit.Visible() {
+			t.Fatal("details should remain collapsible")
+		}
+	})
+}
+
+func TestWindowListFindsAndSwitchesAReadingWindow(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		for i := 0; i < 13; i++ {
+			def := defaultDef()
+			if i == 12 {
+				def.Name = "回水传感器"
+			}
+			ws.addWindow(def)
+		}
+		ws.setCurrent(ws.windows[0])
+		ws.mdi.setMaxed(true)
+		if len(ws.mdi.tabs.Objects) != 1 || !strings.Contains(ws.mdi.picker.Text, "13") {
+			t.Fatal("many windows should use a summary and a window-list button")
+		}
+		test.Tap(ws.mdi.picker)
+		var search *widget.Entry
+		var list *widget.List
+		for _, o := range pickerObjects(ws.win.Canvas().Overlays().Top()) {
+			switch x := o.(type) {
+			case *widget.Entry:
+				search = x
+			case *widget.List:
+				list = x
+			}
+		}
+		if search == nil || list == nil {
+			t.Fatal("window picker is missing search or results")
+		}
+		search.SetText("回水传感器")
+		if list.Length() != 1 {
+			t.Fatalf("filtered list contains %d windows", list.Length())
+		}
+		list.Select(0)
+		if ws.current() != ws.windows[12] || !ws.mdi.maxed || ws.win.Canvas().Overlays().Top() != nil {
+			t.Fatal("selecting a window should switch while retaining maximized mode")
+		}
+	})
+}
+
+func TestToolWindowRemembersItsOwnSize(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		w := ws.app.NewWindow("Tool")
+		w.SetContent(widget.NewLabel("Tool"))
+		ws.showTool(w, "test", fyne.NewSize(700, 500), func() {})
+		size := fyne.NewSize(570, 420)
+		w.Resize(size)
+		w.Close()
+		w = ws.app.NewWindow("Tool")
+		w.SetContent(widget.NewLabel("Tool"))
+		ws.showTool(w, "test", fyne.NewSize(700, 500), func() {})
+		if w.Canvas().Size() != size {
+			t.Fatalf("reopened tool size = %v, want %v", w.Canvas().Size(), size)
+		}
+	})
+}

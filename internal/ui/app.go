@@ -55,7 +55,6 @@ import (
 	"modbus-ai-studio/internal/diagnose"
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/transport"
-	"modbus-ai-studio/platform"
 )
 
 // uiMu 串行化后台 goroutine 发起的界面更新。正式驱动本来就在主线程依次执行 fyne.Do；
@@ -159,18 +158,9 @@ func open(app fyne.App, version string, no int) *Workspace {
 	w := app.NewWindow("Modbus AI Studio " + version)
 	w.SetIcon(icon.Application())
 	want := preferredWindowSize(app)
-	workW, workH := platform.WorkArea()
-	if workW > 0 {
-		w.Resize(fyne.NewSize(960, 620)) // 首帧先放进小屏幕；Show 后才能取得 Fyne 的真实缩放比例
-	} else {
-		w.Resize(want)
-	}
+	w.Resize(want)
 	ws := newWorkspace(app, w, version, no)
-	w.Show()
-	if workW > 0 {
-		w.Resize(platform.FitSize(want, workW, workH, w.Canvas().Scale()))
-	}
-	w.CenterOnScreen()
+	showDesktopWindow(w, want)
 	return ws
 }
 
@@ -430,7 +420,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	main.Offset = 0.72
 	ws.mainSplit, ws.detailsSplit = main, bottom
 	ws.inspect.collapseIfEmpty()
-	return container.New(workspaceLayout{ws.bar}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main)
+	return container.New(workspaceLayout{bar: ws.bar, details: bottom}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main)
 }
 
 // setMenu 设置菜单和快捷键（macOS 用 ⌘，Windows、Linux 用 Ctrl）。Fyne 先按主菜单匹配快捷键，

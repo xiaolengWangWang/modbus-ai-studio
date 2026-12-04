@@ -518,18 +518,28 @@ func TestImportMaximizesWindows(t *testing.T) {
 				t.Errorf("%d 个窗口：第一个窗口应是当前窗口、在最上面", n)
 			}
 			tabs := ws.mdi.tabs.Objects
-			if !ws.mdi.maxed || !ws.mdi.tabBar.Visible() || len(tabs) != n || ws.windows[0].inner.Size() != ws.mdi.size {
-				t.Fatalf("%d 个窗口：应最大化并列出 %d 个标签，实际 maxed=%v 标签 %d 个", n, n, ws.mdi.maxed, len(tabs))
+			if !ws.mdi.maxed || !ws.mdi.tabBar.Visible() || ws.windows[0].inner.Size() != ws.mdi.size {
+				t.Fatalf("%d 个窗口：应最大化并显示切换栏", n)
 			}
-			if b := tabs[0].(*widget.Button); b.Importance != widget.HighImportance || !strings.HasPrefix(b.Text, "窗口 ") {
-				t.Errorf("当前窗口的标签应突出显示：%q %v", b.Text, b.Importance)
+			if n <= 6 {
+				if len(tabs) != n {
+					t.Fatalf("应显示 %d 个快捷标签，实际 %d", n, len(tabs))
+				}
+				if b := tabs[0].(*widget.Button); b.Importance != widget.HighImportance || !strings.HasPrefix(b.Text, "窗口 ") {
+					t.Errorf("当前窗口的标签应突出显示：%q %v", b.Text, b.Importance)
+				}
+				test.Tap(tabs[1].(*widget.Button))
+				if ws.mdi.tabs.Objects[1].(*widget.Button).Importance != widget.HighImportance {
+					t.Error("切换后标签的突出显示没跟着变")
+				}
+			} else {
+				if len(tabs) != 1 {
+					t.Fatalf("窗口较多时应只显示当前摘要，实际 %d", len(tabs))
+				}
+				ws.setCurrent(ws.windows[1])
 			}
-			test.Tap(ws.mdi.tabs.Objects[1].(*widget.Button))
 			if ws.current() != ws.windows[1] || ws.mdi.top() != ws.windows[1].inner || !ws.mdi.maxed {
-				t.Errorf("%d 个窗口：点第二个标签应切到窗口 2 并保持最大化", n)
-			}
-			if ws.mdi.tabs.Objects[1].(*widget.Button).Importance != widget.HighImportance {
-				t.Error("切换后标签的突出显示没跟着变")
+				t.Errorf("%d 个窗口：切换后应显示窗口 2 并保持最大化", n)
 			}
 			ws.mdi.cascade()
 			objs = ws.mdi.box.Objects

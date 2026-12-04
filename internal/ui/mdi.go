@@ -9,6 +9,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -26,6 +27,8 @@ type mdi struct {
 	bg     *canvas.Rectangle
 	root   *fyne.Container
 	tabs   *fyne.Container // 最大化时各读取窗口的标签，点一下切换
+	picker *widget.Button
+	topBar *fyne.Container
 	tabBar *container.Scroll
 	tabSig string    // 标签内容没变时不重建
 	maxed  bool      // 最大化：最上面的子窗口铺满区域
@@ -39,8 +42,11 @@ func newMDI(ws *Workspace) *mdi {
 	m.tabs = container.NewHBox()
 	m.tabBar = container.NewHScroll(m.tabs)
 	m.tabBar.Hide()
+	m.picker = widget.NewButton("窗口列表", m.showWindowPicker)
+	m.topBar = container.NewBorder(nil, nil, nil, m.picker, m.tabBar)
+	m.topBar.Hide()
 	// 子窗口不会超出区域（排列时收进来），滚动容器只用来裁掉阴影等越界的绘制
-	m.root = container.NewBorder(m.tabBar, nil, nil, nil, container.NewStack(m.bg, container.NewScroll(m.scope)))
+	m.root = container.NewBorder(m.topBar, nil, nil, nil, container.NewStack(m.bg, container.NewScroll(m.scope)))
 	return m
 }
 
@@ -53,7 +59,7 @@ func (m *mdi) refreshTabs() {
 	var sig strings.Builder
 	if show {
 		for _, w := range ws.windows {
-			fmt.Fprintf(&sig, "%s|%v|%v\n", w.tabLabel(), w == cur, w.stateLbl.Importance == widget.DangerImportance)
+			fmt.Fprintf(&sig, "%s|%s|%v|%s\n", w.tabLabel(), w.def.Name, w == cur, w.stateLbl.Text)
 		}
 	}
 	if sig.String() == m.tabSig && show == m.tabBar.Visible() {
@@ -62,24 +68,105 @@ func (m *mdi) refreshTabs() {
 	m.tabSig = sig.String()
 	m.tabs.Objects = nil
 	if show {
-		for _, w := range ws.windows {
-			b := widget.NewButton(w.tabLabel(), func() { ws.setCurrent(w) })
-			switch {
-			case w == cur:
-				b.Importance = widget.HighImportance
-			case w.stateLbl.Importance == widget.DangerImportance:
-				b.Importance = widget.DangerImportance
-			default:
-				b.Importance = widget.LowImportance
+		m.picker.SetText(fmt.Sprintf("窗口列表 (%d)", len(ws.windows)))
+		if len(ws.windows) > 6 {
+			label := widget.NewLabel("当前：" + windowPickerLabel(cur, false))
+			label.Truncation = fyne.TextTruncateEllipsis
+			m.tabs.Objects = append(m.tabs.Objects, label)
+		} else {
+			for _, w := range ws.windows {
+				b := widget.NewButton(w.tabLabel(), func() { ws.setCurrent(w) })
+				switch {
+				case w == cur:
+					b.Importance = widget.HighImportance
+				case w.stateLbl.Importance == widget.DangerImportance:
+					b.Importance = widget.DangerImportance
+				default:
+					b.Importance = widget.LowImportance
+				}
+				m.tabs.Objects = append(m.tabs.Objects, b)
 			}
-			m.tabs.Objects = append(m.tabs.Objects, b)
 		}
 		m.tabBar.Show()
+		m.topBar.Show()
 	} else {
 		m.tabBar.Hide()
+		m.topBar.Hide()
 	}
 	m.tabs.Refresh()
 	m.root.Refresh()
+}
+
+// windowPickerLabel includes the real status in text, so failures and the current
+// window remain distinguishable without relying on button colours.
+func windowPickerLabel(w *readWindow, current bool) string {
+	if w == nil {
+		return ""
+	}
+	prefix := ""
+	if current {
+		prefix = "[当前] "
+	}
+	name := ""
+	if w.def.Name != "" {
+		name = " · " + w.def.Name
+	}
+	return fmt.Sprintf("%s%s%s · 站号 %d · %s", prefix, w.tabLabel(), name, w.def.Slave, w.stateLbl.Text)
+}
+
+func (m *mdi) matchingWindows(query string) []*readWindow {
+	query = strings.ToLower(strings.TrimSpace(query))
+	var result []*readWindow
+	for _, w := range m.ws.windows {
+		if strings.Contains(strings.ToLower(windowPickerLabel(w, w == m.ws.current())), query) {
+			result = append(result, w)
+		}
+	}
+	return result
+}
+
+func (m *mdi) showWindowPicker() {
+	if m.ws.dialogOpen() {
+		return
+	}
+	matches := m.matchingWindows("")
+	search := widget.NewEntry()
+	search.SetPlaceHolder("搜索窗口编号、站号、地址、名称或状态")
+	list := widget.NewList(func() int { return len(matches) }, func() fyne.CanvasObject {
+		label := widget.NewLabel("")
+		label.Truncation = fyne.TextTruncateEllipsis
+		return label
+	}, func(id widget.ListItemID, obj fyne.CanvasObject) {
+		if id < 0 || id >= len(matches) {
+			return
+		}
+		w := matches[id]
+		obj.(*widget.Label).SetText(windowPickerLabel(w, w == m.ws.current()))
+	})
+	search.OnChanged = func(query string) {
+		matches = m.matchingWindows(query)
+		list.UnselectAll()
+		list.Refresh()
+		list.ScrollToTop()
+	}
+	d := dialog.NewCustom("窗口列表", "关闭", container.NewBorder(search, nil, nil, nil, list), m.ws.win)
+	list.OnSelected = func(id widget.ListItemID) {
+		if id < 0 || id >= len(matches) {
+			return
+		}
+		w := matches[id]
+		for _, existing := range m.ws.windows {
+			if existing == w {
+				m.ws.setCurrent(w)
+				break
+			}
+		}
+		d.Hide()
+	}
+	size := m.ws.win.Canvas().Size()
+	d.Resize(fyne.NewSize(min(600, max(1, size.Width-24)), min(400, max(1, size.Height-24))))
+	d.Show()
+	m.ws.win.Canvas().Focus(search)
 }
 
 // mdiTheme 让当前子窗口的边框（标题栏）带主题色、其他窗口是灰色。Fyne 默认两者几乎一样，浅色主题下还和背景同色。

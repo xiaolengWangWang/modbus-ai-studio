@@ -194,11 +194,23 @@ func (toolbarLayout) MinSize(rows []fyne.CanvasObject) fyne.Size {
 
 // workspaceLayout measures the toolbar at the current width before assigning
 // remaining space to registers and communication details.
-type workspaceLayout struct{ bar *fyne.Container }
+type workspaceLayout struct {
+	bar     *fyne.Container
+	details *container.Split
+}
+
+func orientDetailSplit(split *container.Split, width float32) {
+	horizontal := width >= 760
+	if split.Horizontal != horizontal {
+		split.Horizontal = horizontal
+		split.Refresh()
+	}
+}
 
 func (l workspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	pad := theme.Padding()
 	width := max(0, size.Width-2*pad)
+	orientDetailSplit(l.details, width)
 	top := toolbarHeight(l.bar.Objects, width)
 	status := objects[1].MinSize().Height
 	objects[0].Move(fyne.NewPos(pad, pad))

@@ -49,6 +49,9 @@ type aiTool struct {
 	copyEvidence                                                        *widget.Button
 	quickQuestion                                                       *widget.Select
 	progress                                                            *widget.ProgressBarInfinite
+	modelsBtn                                                           *widget.Button
+	modelPicker                                                         *widget.Select
+	fetchingModels                                                      bool
 }
 
 func cloneAIPacket(p *modbus.Packet) *modbus.Packet {
@@ -91,16 +94,14 @@ func (ws *Workspace) openAIFrom(target aiTarget, origin *inspector) {
 	}
 	t := &aiTool{ws: ws, win: ws.app.NewWindow(fmt.Sprintf("AI 诊断助手 · 窗口 %d", ws.no)), target: target, origin: origin, endpoint: ai.Endpoint}
 	ws.ai = t
-	t.win.Resize(fyne.NewSize(800, 600))
 	t.win.SetContent(t.build())
 	t.win.Canvas().AddShortcut(&desktop.CustomShortcut{KeyName: fyne.KeyReturn, Modifier: fyne.KeyModifierShortcutDefault}, func(fyne.Shortcut) {
 		if len(t.win.Canvas().Overlays().List()) == 0 {
 			t.start(false)
 		}
 	})
-	ws.addTool(t.win, func() { t.closed = true; t.cancelRequest(); t.key.SetText(""); ws.ai = nil })
 	t.capture()
-	showTool(t.win)
+	ws.showTool(t.win, "ai", fyne.NewSize(960, 690), func() { t.closed = true; t.cancelRequest(); t.key.SetText(""); ws.ai = nil })
 }
 
 func (t *aiTool) build() fyne.CanvasObject {
@@ -113,6 +114,12 @@ func (t *aiTool) build() fyne.CanvasObject {
 	t.key.OnChanged = func(key string) {
 		if strings.TrimSpace(key) != "" {
 			t.keyLoadErr = ""
+		}
+		if t.modelPicker != nil {
+			t.modelPicker.ClearSelected()
+			t.modelPicker.SetOptions(nil)
+			t.modelPicker.Hide()
+			t.settingsTab.Content.Refresh()
 		}
 	}
 	t.remember = widget.NewCheck("使用 Windows 当前用户加密保存 API Key", nil)
@@ -166,6 +173,15 @@ func (t *aiTool) build() fyne.CanvasObject {
 	t.includeRaw = widget.NewCheck("发送原始报文（可能含过程值）", func(bool) { t.capture() })
 	t.includeValues = widget.NewCheck("发送当前寄存器值", func(bool) { t.capture() })
 	t.testBtn = widget.NewButton("测试 DeepSeek 连接", func() { t.start(true) })
+	t.modelsBtn = widget.NewButtonWithIcon("获取模型", theme.ViewRefreshIcon(), t.fetchModels)
+	t.modelPicker = widget.NewSelect(nil, func(id string) {
+		if id != "" {
+			t.model.SetText(id)
+			t.state.SetText("已选择模型 " + id + "；点击「保存设置」以便下次使用")
+		}
+	})
+	t.modelPicker.PlaceHolder = "选择可用模型"
+	t.modelPicker.Hide()
 	t.save = widget.NewButton("保存设置", t.saveSettings)
 	t.forget = widget.NewButton("删除已保存密钥", func() {
 		if t.keyPath != "" {
@@ -178,9 +194,10 @@ func (t *aiTool) build() fyne.CanvasObject {
 		t.keyLoadErr = ""
 		t.state.SetText("加密凭据已删除；本窗口密钥已清空")
 	})
-	settingsNote := widget.NewLabel("请求仅发送到 https://api.deepseek.com；连接测试仅发送合成证据。\n勾选加密保存并保存设置后，下次启动可直接使用。取消勾选并保存会删除旧凭据。\n密钥不会保存到工作区、报文数据库或分析报告。也可使用 DEEPSEEK_API_KEY 环境变量。")
+	settingsNote := widget.NewLabel("填写 API Key 后可获取 DeepSeek 当前可用的模型，也可直接填写模型 ID。获取列表只使用 API Key。\n连接测试使用合成证据。可用 DEEPSEEK_API_KEY 环境变量；Windows 支持当前用户加密保存。")
 	settingsNote.Wrapping = fyne.TextWrapWord
-	settings := newWrappingScroll(container.New(toolbarLayout{}, widget.NewForm(widget.NewFormItem("API Key", t.key), widget.NewFormItem("模型", t.model)), t.remember, container.New(flowLayout{}, t.save, t.forget, t.testBtn), settingsNote))
+	modelActions := container.NewBorder(nil, nil, t.modelsBtn, nil, t.modelPicker)
+	settings := newWrappingScroll(container.New(toolbarLayout{}, widget.NewForm(widget.NewFormItem("API Key", t.key), widget.NewFormItem("模型", t.model)), modelActions, t.remember, container.New(flowLayout{}, t.save, t.forget, t.testBtn), settingsNote))
 	resultTop := widget.NewLabel("点击 E 编号查看对应证据；检查步骤由你手动执行。")
 	resultTop.Wrapping = fyne.TextWrapWord
 	results := container.NewBorder(resultTop, nil, nil, nil, container.NewVScroll(t.reportView))
@@ -337,6 +354,8 @@ func (t *aiTool) setBusy(busy bool) {
 		t.quickQuestion.Disable()
 		t.send.Disable()
 		t.testBtn.Disable()
+		t.modelsBtn.Disable()
+		t.modelPicker.Disable()
 		t.refresh.Disable()
 		t.includeRaw.Disable()
 		t.includeValues.Disable()
@@ -354,6 +373,8 @@ func (t *aiTool) setBusy(busy bool) {
 		t.quickQuestion.Enable()
 		t.send.Enable()
 		t.testBtn.Enable()
+		t.modelsBtn.Enable()
+		t.modelPicker.Enable()
 		t.refresh.Enable()
 		t.includeRaw.Enable()
 		if t.target.read != nil {
@@ -386,6 +407,11 @@ func (t *aiTool) cancelRequest() {
 	}
 	if t.busy {
 		t.setBusy(false)
+		if t.fetchingModels {
+			t.fetchingModels = false
+			t.state.SetText("已取消获取模型列表")
+			return
+		}
 		if !t.testOnly && t.exportText == "" {
 			t.setOutput("分析已取消；可重新开始分析。")
 		}
@@ -396,6 +422,62 @@ func (t *aiTool) cancelRequest() {
 		t.state.SetText(message)
 	}
 }
+
+func (t *aiTool) fetchModels() {
+	if t.closed || t.ws.closed || t.busy {
+		return
+	}
+	key := strings.TrimSpace(t.key.Text)
+	if key == "" {
+		t.state.SetText("请先填写 DeepSeek API Key")
+		t.win.Canvas().Focus(t.key)
+		return
+	}
+	client := &ai.Client{Endpoint: t.endpoint, Key: key}
+	t.generation++
+	generation := t.generation
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.cancel = cancel
+	t.fetchingModels = true
+	t.setBusy(true)
+	t.state.SetText("正在获取 DeepSeek 模型列表…")
+	go func() {
+		defer cancel()
+		models, err := client.ListModels(ctx)
+		uiDo(func() {
+			if t.closed || t.ws.closed || generation != t.generation {
+				return
+			}
+			t.cancel = nil
+			t.fetchingModels = false
+			t.setBusy(false)
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					t.state.SetText("获取模型列表超时，可重试或手动填写模型 ID")
+				} else {
+					t.state.SetText(err.Error())
+				}
+				return
+			}
+			ids := make([]string, 0, len(models))
+			for _, model := range models {
+				ids = append(ids, model.ID)
+			}
+			t.modelPicker.ClearSelected()
+			t.modelPicker.SetOptions(ids)
+			if len(ids) == 0 {
+				t.modelPicker.Hide()
+				t.settingsTab.Content.Refresh()
+				t.state.SetText("DeepSeek 未返回可用模型，可手动填写模型 ID")
+				return
+			}
+			t.modelPicker.Show()
+			t.settingsTab.Content.Refresh()
+			t.state.SetText(fmt.Sprintf("已获取 %d 个模型，请在「选择可用模型」中选择", len(ids)))
+		})
+	}()
+}
+
 func (t *aiTool) start(testOnly bool) {
 	if t.closed || t.busy || t.ws.closed {
 		return

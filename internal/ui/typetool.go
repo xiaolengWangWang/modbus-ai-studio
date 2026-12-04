@@ -10,7 +10,6 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -62,16 +61,14 @@ func (ws *Workspace) openTypeTool(w *readWindow) {
 		return
 	}
 	win := ws.app.NewWindow(fmt.Sprintf("功能码 / 数据类型 / 字节序调试 · 窗口 %d", ws.no))
-	win.Resize(fyne.NewSize(880, 620))
 	t := &typeTool{ws: ws, win: win}
 	win.SetContent(t.build())
 	t.fill(w)
 	ws.typeTool = t
-	ws.addTool(win, func() {
+	ws.showTool(win, "datatype", fyne.NewSize(880, 620), func() {
 		t.stopLoop()
 		ws.typeTool = nil
 	})
-	showTool(win)
 	t.read()
 }
 
@@ -106,6 +103,7 @@ func (t *typeTool) build() fyne.CanvasObject {
 	t.order = widget.NewSelect(nil, nil)
 	t.order.PlaceHolder = string(modbus.OrderABCDEFGH)
 	t.addrInfo = widget.NewLabel("")
+	t.addrInfo.Truncation = fyne.TextTruncateEllipsis
 	t.status = widget.NewLabel("")
 	t.status.Wrapping = fyne.TextWrapWord
 	t.advice = widget.NewLabel("")
@@ -147,18 +145,20 @@ func (t *typeTool) build() fyne.CanvasObject {
 		}
 	}
 
-	settings := container.NewHBox(
-		widget.NewLabel("Slave"), fixed(52, t.slave),
-		widget.NewLabel("功能码"), fixed(150, t.fn),
-		widget.NewLabel("起始地址"), fixed(96, t.addr),
-		widget.NewLabel("数量"), fixed(60, t.qty),
-		widget.NewLabel("数据类型"), fixed(112, t.dtype))
-	actions := container.NewHBox(t.readBtn, t.loop, widget.NewLabel("周期"), fixed(68, t.period), widget.NewLabel("ms"),
-		widget.NewSeparator(), t.probeBtn, layout.NewSpacer(), copyBtn)
-	top := container.NewVBox(container.NewHScroll(settings), t.addrInfo, actions, t.status, t.advice, widget.NewSeparator())
-	bottom := container.NewVBox(widget.NewSeparator(),
-		container.NewHBox(widget.NewLabel("字节序"), fixed(130, t.order), apply, newWin))
-	return container.NewBorder(top, bottom, nil, nil, dense(t.table))
+	settings := container.New(flowLayout{},
+		container.NewHBox(widget.NewLabel("Slave"), fixed(52, t.slave)),
+		container.NewHBox(widget.NewLabel("功能码"), fixed(150, t.fn)),
+		container.NewHBox(widget.NewLabel("起始地址"), fixed(96, t.addr)),
+		container.NewHBox(widget.NewLabel("数量"), fixed(60, t.qty)),
+		container.NewHBox(widget.NewLabel("数据类型"), fixed(112, t.dtype)))
+	actions := container.New(flowLayout{}, t.readBtn, t.probeBtn, t.loop,
+		container.NewHBox(widget.NewLabel("周期"), fixed(68, t.period), widget.NewLabel("ms")), copyBtn)
+	feedback := container.NewVScroll(container.NewVBox(t.status, t.advice))
+	feedback.SetMinSize(fyne.NewSize(1, 68))
+	top := container.New(toolbarLayout{}, settings, t.addrInfo, actions, feedback, widget.NewSeparator())
+	bottom := container.New(toolbarLayout{}, widget.NewSeparator(),
+		container.New(flowLayout{}, container.NewHBox(widget.NewLabel("字节序"), fixed(130, t.order)), apply, newWin))
+	return container.New(panelLayout{header: top}, top, dense(t.table), bottom)
 }
 
 // fill 按读取窗口 w 填写设置：Slave、功能码；选中了值就从它开始读，数据类型取它的显示格式或点的类型，

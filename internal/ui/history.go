@@ -104,7 +104,6 @@ func (ws *Workspace) openHistory() {
 	followCurrent := true
 	w := ws.app.NewWindow(fmt.Sprintf("历史报文 · 窗口 %d", ws.no))
 	ws.historyWin = w
-	w.Resize(fyne.NewSize(1180, 720))
 	tp := newTrafficPanel(ws)
 	tp.parent = w
 	tp.pauseBtn.Hide()
@@ -309,7 +308,7 @@ func (ws *Workspace) openHistory() {
 		})
 	}
 	refresh()
-	dbBtns := container.NewHBox(
+	dbBtns := container.New(flowLayout{},
 		widget.NewButton("故障回看", func() {
 			index := slices.Index(sel.Options, sel.Selected)
 			if index < 0 || index >= len(sessions) {
@@ -326,13 +325,28 @@ func (ws *Workspace) openHistory() {
 		}))
 	split := container.NewHSplit(tabs, in.root)
 	split.Offset = 0.58
+	panes := container.New(historyPaneLayout{split}, split)
 	top := container.NewBorder(nil, nil, widget.NewLabel("连接"), nil, sel)
 	fileRow := container.NewBorder(nil, nil, widget.NewLabel("数据库文件"), container.NewHBox(
 		widget.NewButtonWithIcon("打开文件…", theme.FolderOpenIcon(), openOther),
 		widget.NewButtonWithIcon("刷新", theme.ViewRefreshIcon(), refresh)), files)
-	w.SetContent(container.NewBorder(container.NewVBox(fileRow, top, info), container.NewBorder(nil, nil, nil, dbBtns, path), nil, nil, split))
-	ws.addTool(w, func() { closed = true; in.closed = true; ws.historyWin = nil })
-	showTool(w)
+	header := container.New(toolbarLayout{}, fileRow, top, info)
+	footer := container.New(toolbarLayout{}, dbBtns, path)
+	w.SetContent(container.New(panelLayout{header: header}, header, panes, footer))
+	ws.showTool(w, "history", fyne.NewSize(1180, 720), func() { closed = true; in.closed = true; ws.historyWin = nil })
+}
+
+// On narrow windows, keep the frame list and decoder readable by stacking them.
+type historyPaneLayout struct{ split *container.Split }
+
+func (l historyPaneLayout) Layout(_ []fyne.CanvasObject, size fyne.Size) {
+	orientDetailSplit(l.split, size.Width)
+	l.split.Resize(size)
+}
+
+func (l historyPaneLayout) MinSize(_ []fyne.CanvasObject) fyne.Size {
+	left, right := l.split.Leading.MinSize(), l.split.Trailing.MinSize()
+	return fyne.NewSize(max(left.Width, right.Width), left.Height+right.Height+theme.Padding())
 }
 
 // anomalyPackets 把异常记录排成报文列表：先列同一请求的发送帧（同一请求有多条异常时只列一次），再列异常那一行。

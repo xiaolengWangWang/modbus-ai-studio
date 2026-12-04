@@ -11,19 +11,22 @@ import (
 
 const prefShowDetails = "view.showDetails"
 
+var defaultWorkspaceSize = fyne.NewSize(1040, 680)
+
 func preferredWindowSize(app fyne.App) fyne.Size {
 	p := app.Preferences()
-	w, h := p.FloatWithFallback("window.width", 1040), p.FloatWithFallback("window.height", 680)
+	defaultW, defaultH := float64(defaultWorkspaceSize.Width), float64(defaultWorkspaceSize.Height)
+	w, h := p.FloatWithFallback("window.width", defaultW), p.FloatWithFallback("window.height", defaultH)
 	if math.IsNaN(w) || math.IsInf(w, 0) || w < 640 || w > 10000 {
-		w = 1040
+		w = defaultW
 	}
 	if math.IsNaN(h) || math.IsInf(h, 0) || h < 400 || h > 10000 {
-		h = 680
+		h = defaultH
 	}
 	// Apply the compact layout once to existing installations as well. Later
 	// manual resizing continues to use the usual remembered dimensions.
 	if !p.BoolWithFallback("window.compactSize", false) {
-		w, h = math.Min(w, 1040), math.Min(h, 680)
+		w, h = math.Min(w, defaultW), math.Min(h, defaultH)
 		p.SetFloat("window.width", w)
 		p.SetFloat("window.height", h)
 		p.SetBool("window.compactSize", true)
@@ -41,13 +44,39 @@ func (ws *Workspace) saveWindowSize() {
 	p.SetFloat("window.height", float64(size.Height))
 }
 
-// showTool fits tool windows after the driver knows the screen's actual scale.
-func showTool(w fyne.Window) {
-	want := w.Canvas().Size()
-	w.Show()
+// showDesktopWindow fits both the initial frame and the DPI-aware size.
+func showDesktopWindow(w fyne.Window, want fyne.Size) {
 	workW, workH := platform.WorkArea()
 	w.Resize(platform.FitSize(want, workW, workH, w.Canvas().Scale()))
 	w.CenterOnScreen()
+	w.Show()
+	w.Resize(platform.FitSize(want, workW, workH, w.Canvas().Scale()))
+	w.CenterOnScreen()
+}
+
+func (ws *Workspace) showTool(w fyne.Window, kind string, fallback fyne.Size, onClose func()) {
+	prefs := ws.app.Preferences()
+	key := "window.tool." + kind
+	width := prefs.FloatWithFallback(key+".width", float64(fallback.Width))
+	height := prefs.FloatWithFallback(key+".height", float64(fallback.Height))
+	if !(width >= 360 && width <= 10000) {
+		width = float64(fallback.Width)
+	}
+	if !(height >= 250 && height <= 10000) {
+		height = float64(fallback.Height)
+	}
+	var openedSize fyne.Size
+	ws.addTool(w, func() {
+		size := w.Canvas().Size()
+		// An automatic screen fit should not replace a size chosen on a larger display.
+		if size != openedSize && size.Width >= 360 && size.Height >= 250 {
+			prefs.SetFloat(key+".width", float64(size.Width))
+			prefs.SetFloat(key+".height", float64(size.Height))
+		}
+		onClose()
+	})
+	showDesktopWindow(w, fyne.NewSize(float32(width), float32(height)))
+	openedSize = w.Canvas().Size()
 	w.RequestFocus()
 }
 
@@ -75,7 +104,7 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 	return fyne.NewMenu("视图", ws.detailsItem, fyne.NewMenuItemSeparator(), closeToTray, fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("恢复默认窗口大小与布局", func() {
 			workW, workH := platform.WorkArea()
-			ws.win.Resize(platform.FitSize(fyne.NewSize(1040, 680), workW, workH, ws.win.Canvas().Scale()))
+			ws.win.Resize(platform.FitSize(defaultWorkspaceSize, workW, workH, ws.win.Canvas().Scale()))
 			ws.setDetailsShown(true)
 			ws.mainSplit.SetOffset(0.72)
 			ws.detailsSplit.SetOffset(0.58)

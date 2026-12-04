@@ -10,7 +10,6 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -67,15 +66,13 @@ func (ws *Workspace) openRequestTool() {
 		return
 	}
 	w := ws.app.NewWindow(fmt.Sprintf("自定义请求 · 窗口 %d", ws.no))
-	w.Resize(fyne.NewSize(780, 600))
 	t := &requestTool{ws: ws, win: w}
 	w.SetContent(t.build())
 	ws.requestWin = w
-	ws.addTool(w, func() {
+	ws.showTool(w, "request", fyne.NewSize(780, 600), func() {
 		t.stopLoop()
 		ws.requestWin = nil
 	})
-	showTool(w)
 }
 
 func (t *requestTool) build() fyne.CanvasObject {
@@ -117,15 +114,17 @@ func (t *requestTool) build() fyne.CanvasObject {
 	t.pdu.OnChanged = func(string) { t.preview() }
 	tmpl.SetSelected(names[0])
 
-	top := container.NewVBox(
+	preview := container.NewVScroll(t.frame)
+	preview.SetMinSize(fyne.NewSize(1, 54))
+	top := container.New(toolbarLayout{},
 		tmpl,
 		container.NewBorder(nil, nil, container.NewHBox(widget.NewLabel("Slave"), fixed(56, t.slave), widget.NewLabel("PDU")), nil, t.pdu),
-		t.frame,
-		container.NewHBox(t.sendBtn, t.loop, widget.NewLabel("周期"), fixed(72, t.period), widget.NewLabel("ms"), layout.NewSpacer()),
+		container.New(flowLayout{}, t.sendBtn, t.loop, container.NewHBox(widget.NewLabel("周期"), fixed(72, t.period), widget.NewLabel("ms"))),
+		preview,
 		t.result,
 		widget.NewSeparator(),
 	)
-	return container.NewBorder(top, nil, nil, nil, t.view.root)
+	return container.New(panelLayout{header: top}, top, t.view.root)
 }
 
 func (t *requestTool) parse() (byte, []byte, error) {
