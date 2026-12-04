@@ -145,6 +145,7 @@ type Workspace struct {
 	done          chan struct{}
 	closed        bool
 	trayHidden    bool
+	initialSize   fyne.Size
 }
 
 // Open 新建一个主窗口并显示。主窗口初始为空：没有读取窗口，也不自动连接。
@@ -160,7 +161,8 @@ func open(app fyne.App, version string, no int) *Workspace {
 	want := preferredWindowSize(app)
 	w.Resize(want)
 	ws := newWorkspace(app, w, version, no)
-	showDesktopWindow(w, want)
+	showDesktopWindow(w, want, fitWorkspaceSize)
+	ws.initialSize = w.Canvas().Size()
 	return ws
 }
 

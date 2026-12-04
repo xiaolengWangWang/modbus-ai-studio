@@ -10,47 +10,60 @@ import (
 )
 
 const prefShowDetails = "view.showDetails"
+const prefWorkspaceSize240 = "window.size240"
 
-var defaultWorkspaceSize = fyne.NewSize(1040, 680)
+var defaultWorkspaceSize = fyne.NewSize(1152, 648)
 
 func preferredWindowSize(app fyne.App) fyne.Size {
 	p := app.Preferences()
+	// Migrate existing installations once, then keep subsequent manual sizes.
+	if !p.BoolWithFallback(prefWorkspaceSize240, false) {
+		storeWindowSize(p, defaultWorkspaceSize)
+		p.SetBool(prefWorkspaceSize240, true)
+		return defaultWorkspaceSize
+	}
 	defaultW, defaultH := float64(defaultWorkspaceSize.Width), float64(defaultWorkspaceSize.Height)
 	w, h := p.FloatWithFallback("window.width", defaultW), p.FloatWithFallback("window.height", defaultH)
 	if math.IsNaN(w) || math.IsInf(w, 0) || w < 640 || w > 10000 {
 		w = defaultW
 	}
-	if math.IsNaN(h) || math.IsInf(h, 0) || h < 400 || h > 10000 {
+	if math.IsNaN(h) || math.IsInf(h, 0) || h < 360 || h > 10000 {
 		h = defaultH
-	}
-	// Apply the compact layout once to existing installations as well. Later
-	// manual resizing continues to use the usual remembered dimensions.
-	if !p.BoolWithFallback("window.compactSize", false) {
-		w, h = math.Min(w, defaultW), math.Min(h, defaultH)
-		p.SetFloat("window.width", w)
-		p.SetFloat("window.height", h)
-		p.SetBool("window.compactSize", true)
 	}
 	return fyne.NewSize(float32(w), float32(h))
 }
 
+// fitWorkspaceSize preserves the requested proportions when the screen is small.
+func fitWorkspaceSize(want fyne.Size, workW, workH int, scale float32) fyne.Size {
+	fit := platform.FitSize(want, workW, workH, scale)
+	if want.Width <= 0 || want.Height <= 0 {
+		return fit
+	}
+	ratio := min(fit.Width/want.Width, fit.Height/want.Height)
+	return fyne.NewSize(want.Width*ratio, want.Height*ratio)
+}
+
 func (ws *Workspace) saveWindowSize() {
 	size := ws.win.Canvas().Size()
-	if size.Width < 640 || size.Height < 400 {
+	if size == ws.initialSize || size.Width < 640 || size.Height < 360 {
 		return
 	}
-	p := ws.app.Preferences()
+	storeWindowSize(ws.app.Preferences(), size)
+	ws.initialSize = size
+}
+
+func storeWindowSize(p fyne.Preferences, size fyne.Size) {
 	p.SetFloat("window.width", float64(size.Width))
 	p.SetFloat("window.height", float64(size.Height))
 }
 
 // showDesktopWindow fits both the initial frame and the DPI-aware size.
-func showDesktopWindow(w fyne.Window, want fyne.Size) {
+func showDesktopWindow(w fyne.Window, want fyne.Size, fit func(fyne.Size, int, int, float32) fyne.Size) {
 	workW, workH := platform.WorkArea()
-	w.Resize(platform.FitSize(want, workW, workH, w.Canvas().Scale()))
+	w.Resize(fit(want, workW, workH, w.Canvas().Scale()))
 	w.CenterOnScreen()
 	w.Show()
-	w.Resize(platform.FitSize(want, workW, workH, w.Canvas().Scale()))
+	w.Resize(fit(want, workW, workH, w.Canvas().Scale()))
 	w.CenterOnScreen()
 }
 
@@ -75,7 +88,7 @@ func (ws *Workspace) showTool(w fyne.Window, kind string, fallback fyne.Size, on
 		}
 		onClose()
 	})
-	showDesktopWindow(w, fyne.NewSize(float32(width), float32(height)))
+	showDesktopWindow(w, fyne.NewSize(float32(width), float32(height)), platform.FitSize)
 	openedSize = w.Canvas().Size()
 	w.RequestFocus()
 }
@@ -104,7 +117,9 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 	return fyne.NewMenu("视图", ws.detailsItem, fyne.NewMenuItemSeparator(), closeToTray, fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("恢复默认窗口大小与布局", func() {
 			workW, workH := platform.WorkArea()
-			ws.win.Resize(platform.FitSize(defaultWorkspaceSize, workW, workH, ws.win.Canvas().Scale()))
+			ws.win.Resize(fitWorkspaceSize(defaultWorkspaceSize, workW, workH, ws.win.Canvas().Scale()))
+			ws.initialSize = ws.win.Canvas().Size()
+			storeWindowSize(ws.app.Preferences(), defaultWorkspaceSize)
 			ws.setDetailsShown(true)
 			ws.mainSplit.SetOffset(0.72)
 			ws.detailsSplit.SetOffset(0.58)
