@@ -22,14 +22,13 @@ import (
 )
 
 type recState struct {
-	r       *recorder.Recorder
-	path    string
-	err     error
-	dynamic bool
+	r    *recorder.Recorder
+	path string
+	err  error
 }
 
 func (s *recState) databasePath() string {
-	if s.dynamic {
+	if s.r != nil {
 		return s.r.Path()
 	}
 	return s.path
@@ -40,12 +39,7 @@ var recorderState atomic.Pointer[recState]
 
 // SetRecorder 设置报文数据库。err 不为 nil 表示打不开，历史报文窗口会显示原因。
 func SetRecorder(r *recorder.Recorder, path string, err error) {
-	dynamic := false
-	if r != nil {
-		files, _ := r.Files()
-		dynamic = slices.Contains(files, path)
-	}
-	recorderState.Store(&recState{r: r, path: path, err: err, dynamic: dynamic})
+	recorderState.Store(&recState{r: r, path: path, err: err})
 }
 
 func currentRecorder() *recorder.Recorder {
@@ -416,11 +410,14 @@ func (ws *Workspace) openDatabaseFile(parent fyne.Window, path string) {
 // folder 为 true 时在文件夹里显示文件；parent 是显示提示的窗口。
 func (ws *Workspace) openDatabase(parent fyne.Window, folder bool) {
 	st := recorderState.Load()
-	if st == nil || st.path == "" {
+	path := ""
+	if st != nil {
+		path = st.databasePath()
+	}
+	if path == "" {
 		dialog.ShowInformation("报文数据库", "报文记录没有启用，没有数据库文件。", parent)
 		return
 	}
-	path := st.databasePath()
 	if _, err := os.Stat(path); err != nil {
 		dialog.ShowError(fmt.Errorf("找不到报文数据库：%w", err), parent)
 		return

@@ -147,11 +147,19 @@ func TestDialogsDoNotStack(t *testing.T) {
 // 历史报文和数据库入口使用同一个内置查看窗口，不依赖 .db 文件关联程序。
 func TestHistoryWindowAndDatabase(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "packets.db")
-	r, err := recorder.Open(dbPath)
+	legacy, err := recorder.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	SetRecorder(r, dbPath, nil)
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	defaultPath := filepath.Join(filepath.Dir(dbPath), "packets.sqlite3")
+	r, err := recorder.Open(defaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetRecorder(r, defaultPath, nil)
 	t.Cleanup(func() { SetRecorder(nil, "", nil); r.Close() })
 	var shown []string
 	showResult := error(nil)
@@ -212,7 +220,7 @@ func TestHistoryWindowAndDatabase(t *testing.T) {
 		clearOverlays(ws)
 	})
 	// 数据库文件不在（Windows 上 SQLite 开着的文件删不掉，所以换成指向一个不存在的路径）
-	SetRecorder(r, filepath.Join(filepath.Dir(dbPath), "missing.db"), nil)
+	SetRecorder(nil, filepath.Join(filepath.Dir(dbPath), "missing.db"), nil)
 	locked(func() {
 		ws.openDatabase(ws.win, false)
 		if !strings.Contains(overlayText(ws), "找不到报文数据库") {
