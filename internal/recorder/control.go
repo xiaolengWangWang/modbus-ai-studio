@@ -31,8 +31,8 @@ type controlResult struct {
 }
 
 // RecordControlResult queues the final verdict after all attempts that produced it.
-func (r *Recorder) RecordControlResult(session int64, connection, group, result, detail string) {
-	r.enqueue(item{session: session, controlResult: &controlResult{connection, group, result, detail, time.Now()}})
+func (r *Recorder) RecordControlResult(session int64, connection, group, result, detail string) error {
+	return r.enqueue(item{session: session, controlResult: &controlResult{connection, group, result, detail, time.Now()}})
 }
 
 func (v *controlResult) insert(tx *sql.Tx, session int64) error {
