@@ -149,6 +149,8 @@ type item struct {
 var (
 	ErrClosed = errors.New("报文记录已关闭")
 	ErrQueueFull = errors.New("报文记录队列已满，本条记录未接收")
+	ErrWriteFailed = errors.New("报文记录写入失败，已停止接收新记录")
+	ErrCommitOutcomeUnknown = errors.New("报文记录提交结果不确定")
 )
 
 // Recorder 写入是异步的：队列默认 4096 条，后台每 150 ms 或满 100 条批量写一次事务。
@@ -172,6 +174,7 @@ type Recorder struct {
 	Accepted     atomic.Int64          // 成功入队数
 	RejectedFull atomic.Int64          // 队列已满拒收数
 	RejectedClosed atomic.Int64        // 关闭后拒收数
+	RejectedWriteFailed atomic.Int64   // 写入故障后拒收数
 	Committed    atomic.Int64          // 已提交记录数
 	Uncommitted  atomic.Int64          // 关闭时确认未提交记录数
 	OutcomeUnknown atomic.Int64        // 提交结果不确定记录数
@@ -367,6 +370,11 @@ func (r *Recorder) enqueue(it item) error {
 		r.Dropped.Add(1)
 		return ErrClosed
 	}
+	if r.writeErr.Load() != nil {
+		r.RejectedWriteFailed.Add(1)
+		r.Dropped.Add(1)
+		return ErrWriteFailed
+	}
 	select {
 	case r.ch <- it:
 		r.Accepted.Add(1)
@@ -392,16 +400,22 @@ func (r *Recorder) loop() {
 	defer tick.Stop()
 	var batch []item
 	var captureBytes int
+	failed := false
 	flush := func() {
-		if len(batch) == 0 {
+		if len(batch) == 0 || failed {
 			return
 		}
 		if err := r.insert(batch); err != nil {
-			r.Dropped.Add(int64(len(batch)))
 			failure := batchFailure(batch, err)
 			r.writeErr.Store(&failure)
+			if errors.Is(err, ErrCommitOutcomeUnknown) {
+				r.OutcomeUnknown.Add(int64(len(batch)))
+			}
+			failed = true
+			return // Keep the failed batch in memory; never replay an uncertain commit.
 		}
-		clear(batch) // release queued payloads even while the recorder is idle
+		r.Committed.Add(int64(len(batch)))
+		clear(batch)
 		batch = batch[:0]
 		captureBytes = 0
 	}
@@ -409,14 +423,22 @@ func (r *Recorder) loop() {
 		select {
 		case it, ok := <-r.ch:
 			if !ok {
-				flush()
+				if !failed {
+					flush()
+				}
+				if failed && len(batch) > 0 {
+					r.Uncommitted.Add(int64(len(batch)))
+					r.Dropped.Add(int64(len(batch)))
+					clear(batch)
+				}
 				return
 			}
 			if it.capture != nil {
 				<-r.captureSlots
 				captureBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
 			}
-			if batch = append(batch, it); len(batch) >= 100 || captureBytes >= 1<<20 {
+			batch = append(batch, it)
+			if !failed && (len(batch) >= 100 || captureBytes >= 1<<20) {
 				flush()
 			}
 		case <-tick.C:
