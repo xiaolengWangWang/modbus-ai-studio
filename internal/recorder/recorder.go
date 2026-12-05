@@ -399,13 +399,13 @@ func (r *Recorder) LastWriteError() error {
 func queuedItemBytes(it item) int {
 	if it.capture != nil {
 		p := it.capture.record
-		return len(p.Raw) + len(p.Detail) + len(p.Layer) + len(p.Direction) + 64
+		return len(p.Raw) + len(p.Detail) + len(p.Layer) + len(p.Direction) + len(it.capture.connection) + 64
 	}
 	if it.controlResult != nil {
 		v := it.controlResult
 		return len(v.connection) + len(v.group) + len(v.verdict) + len(v.detail) + 64
 	}
-	n := len(it.p.Raw) + 128
+	n := len(it.p.Raw) + len(it.p.ControlGroup) + 128
 	if it.p.Err != nil {
 		n += len(it.p.Err.Error())
 	}
