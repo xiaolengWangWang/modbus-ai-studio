@@ -54,47 +54,105 @@ type windowsAppearanceTheme struct {
 	mode string
 }
 
-func (t windowsAppearanceTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	switch t.mode {
-	case "light":
-		variant = theme.VariantLight
-	case "dark", "industrial-blue", "high-contrast":
-		variant = theme.VariantDark
-	}
-	// Keep semantic warning/error/success colors and native fonts. The two
-	// custom palettes only change surfaces and neutral foregrounds.
-	if t.mode == "industrial-blue" || t.mode == "high-contrast" {
-		blue := t.mode == "industrial-blue"
-		switch name {
-		case theme.ColorNameBackground, theme.ColorNameMenuBackground, theme.ColorNameOverlayBackground:
-			if blue {
-				return rgb(18, 33, 51)
-			}
-			return rgb(0, 0, 0)
-		case theme.ColorNameInputBackground, theme.ColorNameHeaderBackground, theme.ColorNameButton, theme.ColorNameDisabledButton:
-			if blue {
-				return rgb(30, 49, 71)
-			}
-			return rgb(24, 24, 24)
-		case theme.ColorNameForeground:
-			return rgb(255, 255, 255)
-		case theme.ColorNameDisabled, theme.ColorNamePlaceHolder:
-			if blue {
-				return rgb(184, 202, 222)
-			}
-			return rgb(205, 205, 205)
-		case theme.ColorNameInputBorder, theme.ColorNameSeparator:
-			if blue {
-				return rgb(112, 145, 178)
-			}
-			return rgb(220, 220, 220)
-		}
-	}
-	return t.Theme.Color(name, variant)
+// Each palette uses opaque surfaces, with distinct input, header and button
+// colors. Text and semantic colors are chosen against the entire surface set,
+// not just the window background.
+type appearancePalette struct {
+	background, input, header, button uint32
+	foreground, muted, border, primary uint32
+	success, warning, failure uint32
+	selection, pressed, hover uint32
+	onAccent uint32
 }
 
-func rgb(r, g, b uint8) color.NRGBA {
-	return color.NRGBA{R: r, G: g, B: b, A: 255}
+var appearancePalettes = map[string]appearancePalette{
+	"light": {
+		0xF2F5F9, 0xFFFFFF, 0xE5EBF3, 0xE6EDF5,
+		0x172B40, 0x4B6075, 0x73869B, 0x1959A6,
+		0x176A3D, 0x855000, 0xB32632,
+		0xDBE9FB, 0xC9DBF2, 0xE3EDF8, 0xFFFFFF,
+	},
+	"dark": {
+		0x171D25, 0x222C37, 0x293542, 0x2D3B4A,
+		0xEDF2F8, 0xB9C7D7, 0x8498AD, 0x91C5FF,
+		0x86E5AF, 0xFFD078, 0xFF9C9F,
+		0x334D68, 0x3C5268, 0x344454, 0x000000,
+	},
+	"industrial-blue": {
+		0x122133, 0x1E3147, 0x28415A, 0x2B435C,
+		0xF0F5FC, 0xB9CFE5, 0x8AABC9, 0x8FCAFF,
+		0x85E9B5, 0xFFD17A, 0xFFAAAF,
+		0x335676, 0x3D5874, 0x304C66, 0x000000,
+	},
+	"high-contrast": {
+		0x000000, 0x141414, 0x1F1F1F, 0x282828,
+		0xFFFFFF, 0xDDDDDD, 0xFFFFFF, 0xFFEB55,
+		0x80FFB0, 0xFFCE60, 0xFF9E9E,
+		0x363636, 0x454545, 0x333333, 0x000000,
+	},
+}
+
+func (t windowsAppearanceTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	mode := t.mode
+	if mode == "system" || !validWindowsAppearance(mode) {
+		mode = "dark"
+		if variant == theme.VariantLight {
+			mode = "light"
+		}
+	}
+	p := appearancePalettes[mode]
+	switch name {
+	case theme.ColorNameBackground:
+		return appearanceRGB(p.background)
+	case theme.ColorNameInputBackground, theme.ColorNameOverlayBackground, theme.ColorNameMenuBackground:
+		return appearanceRGB(p.input)
+	case theme.ColorNameHeaderBackground:
+		return appearanceRGB(p.header)
+	case theme.ColorNameButton, theme.ColorNameDisabledButton:
+		return appearanceRGB(p.button)
+	case theme.ColorNameForeground:
+		return appearanceRGB(p.foreground)
+	case theme.ColorNameDisabled, theme.ColorNamePlaceHolder:
+		return appearanceRGB(p.muted)
+	case theme.ColorNameInputBorder, theme.ColorNameInnerWindowBorder, theme.ColorNameInnerWindowBorderInactive, theme.ColorNameSeparator, theme.ColorNameScrollBar:
+		return appearanceRGB(p.border)
+	case theme.ColorNamePrimary, theme.ColorNameHyperlink, theme.ColorNameFocus:
+		return appearanceRGB(p.primary)
+	case theme.ColorNameSuccess:
+		return appearanceRGB(p.success)
+	case theme.ColorNameWarning:
+		return appearanceRGB(p.warning)
+	case theme.ColorNameError:
+		return appearanceRGB(p.failure)
+	case theme.ColorNameForegroundOnPrimary, theme.ColorNameForegroundOnSuccess, theme.ColorNameForegroundOnWarning, theme.ColorNameForegroundOnError:
+		return appearanceRGB(p.onAccent)
+	case theme.ColorNameSelection:
+		return appearanceRGB(p.selection)
+	case theme.ColorNamePressed:
+		return appearanceRGB(p.pressed)
+	case theme.ColorNameHover:
+		return appearanceRGB(p.hover)
+	case theme.ColorNameScrollBarBackground:
+		return appearanceRGB(p.background)
+	}
+	if mode == "light" {
+		return t.Theme.Color(name, theme.VariantLight)
+	}
+	return t.Theme.Color(name, theme.VariantDark)
+}
+
+func appearanceRGB(v uint32) color.NRGBA {
+	return color.NRGBA{R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v), A: 255}
+}
+
+// HasWindowsAppearance reports whether the applied theme is our Windows
+// palette. A saved next-start preference is deliberately not consulted here.
+func HasWindowsAppearance(th fyne.Theme) bool {
+	if compact, ok := th.(compactDesktopTheme); ok {
+		th = compact.Theme
+	}
+	_, ok := th.(windowsAppearanceTheme)
+	return ok
 }
 
 func applyWindowsAppearance(app fyne.App, base fyne.Theme) {

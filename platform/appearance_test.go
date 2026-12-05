@@ -54,14 +54,58 @@ func TestWindowsAppearanceColorsAndFonts(t *testing.T) {
 		applyWindowsAppearance(a, base)
 		th := a.Settings().Theme()
 		for _, variant := range []fyne.ThemeVariant{theme.VariantLight, theme.VariantDark} {
-			for _, surface := range []fyne.ThemeColorName{theme.ColorNameBackground, theme.ColorNameInputBackground, theme.ColorNameButton} {
-				if got := contrast(th.Color(theme.ColorNameForeground, variant), th.Color(surface, variant)); got < 4.5 {
-					t.Errorf("%s variant %d %s contrast %.2f", option.ID, variant, surface, got)
+			surfaces := []fyne.ThemeColorName{theme.ColorNameBackground, theme.ColorNameInputBackground, theme.ColorNameHeaderBackground, theme.ColorNameButton}
+			for _, surface := range surfaces {
+				for _, ink := range []fyne.ThemeColorName{theme.ColorNameForeground, theme.ColorNamePlaceHolder, theme.ColorNameDisabled, theme.ColorNamePrimary, theme.ColorNameSuccess, theme.ColorNameWarning, theme.ColorNameError} {
+					if got := contrast(th.Color(ink, variant), th.Color(surface, variant)); got < 4.5 {
+						t.Errorf("%s variant %d %s on %s contrast %.2f", option.ID, variant, ink, surface, got)
+					}
+				}
+			}
+			for _, state := range []fyne.ThemeColorName{theme.ColorNameSelection, theme.ColorNameHover, theme.ColorNamePressed} {
+				if got := contrast(th.Color(theme.ColorNameForeground, variant), th.Color(state, variant)); got < 4.5 {
+					t.Errorf("%s %s text contrast %.2f", option.ID, state, got)
+				}
+			}
+			if got := contrast(th.Color(theme.ColorNameInputBorder, variant), th.Color(theme.ColorNameInputBackground, variant)); got < 3 {
+				t.Errorf("%s input border contrast %.2f", option.ID, got)
+			}
+			for _, pair := range [][2]fyne.ThemeColorName{
+				{theme.ColorNameForegroundOnPrimary, theme.ColorNamePrimary},
+				{theme.ColorNameForegroundOnSuccess, theme.ColorNameSuccess},
+				{theme.ColorNameForegroundOnWarning, theme.ColorNameWarning},
+				{theme.ColorNameForegroundOnError, theme.ColorNameError},
+			} {
+				if got := contrast(th.Color(pair[0], variant), th.Color(pair[1], variant)); got < 4.5 {
+					t.Errorf("%s %s on %s contrast %.2f", option.ID, pair[0], pair[1], got)
 				}
 			}
 		}
 		if th.Font(fyne.TextStyle{Monospace: true}) != base.Font(fyne.TextStyle{Monospace: true}) || th.Size(theme.SizeNameText) != 12 {
 			t.Fatalf("%s changed font or compact size", option.ID)
 		}
+	}
+}
+
+// Following the system should select exactly the corresponding optimized palette.
+func TestWindowsAppearanceFollowsSystemVariant(t *testing.T) {
+	a := test.NewTempApp(t)
+	base := theme.DefaultTheme()
+	system := windowsAppearanceTheme{Theme: base, mode: "system"}
+	for _, tc := range []struct {
+		variant fyne.ThemeVariant
+		mode string
+	}{{theme.VariantLight, "light"}, {theme.VariantDark, "dark"}} {
+		explicit := windowsAppearanceTheme{Theme: base, mode: tc.mode}
+		for _, name := range []fyne.ThemeColorName{theme.ColorNameBackground, theme.ColorNameInputBackground, theme.ColorNameForeground, theme.ColorNamePrimary} {
+			if system.Color(name, tc.variant) != explicit.Color(name, tc.variant) {
+				t.Fatalf("system variant %d differs from %s for %s", tc.variant, tc.mode, name)
+			}
+		}
+	}
+	SaveWindowsAppearance(a, "light")
+	applyWindowsAppearance(a, base)
+	if !HasWindowsAppearance(a.Settings().Theme()) || HasWindowsAppearance(base) {
+		t.Fatal("Windows palette identification must not include unmodified themes")
 	}
 }

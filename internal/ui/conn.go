@@ -27,6 +27,7 @@ import (
 	"modbus-ai-studio/internal/recorder"
 	"modbus-ai-studio/internal/simulator"
 	"modbus-ai-studio/internal/transport"
+	"modbus-ai-studio/platform"
 )
 
 const (
@@ -423,7 +424,12 @@ func (th connectionParameterTheme) Color(name fyne.ThemeColorName, variant fyne.
 	// rounded border. A subtle tint retains strong text contrast.
 	fg := color.NRGBAModel.Convert(contrastForeground(bg)).(color.NRGBA)
 	tint := func(v, b uint8) uint8 { return uint8((uint32(v)*92 + uint32(b)*8)/100) }
-	bg.R, bg.G, bg.B = tint(bg.R, fg.R), tint(bg.G, fg.G), tint(bg.B, fg.B)
+	// Windows palettes already distinguish the toolbar and input surfaces.
+	// Keep their intended crisp input background; preserve the existing
+	// tint and renderer behavior on other platforms.
+	if !platform.HasWindowsAppearance(th.Theme) {
+		bg.R, bg.G, bg.B = tint(bg.R, fg.R), tint(bg.G, fg.G), tint(bg.B, fg.B)
+	}
 	switch name {
 	case theme.ColorNameInputBackground:
 		return bg
@@ -478,6 +484,9 @@ func (connectionFrameLayout) Layout(objects []fyne.CanvasObject, size fyne.Size)
 	fg := color.NRGBAModel.Convert(contrastForeground(fill)).(color.NRGBA)
 	mix := func(a, b uint8) uint8 { return uint8((uint32(a)*45 + uint32(b)*55)/100) }
 	bg.FillColor = color.NRGBA{R: mix(fill.R, fg.R), G: mix(fill.G, fg.G), B: mix(fill.B, fg.B), A: 255}
+	if platform.HasWindowsAppearance(th.Theme) {
+		bg.FillColor = th.Color(theme.ColorNameInputBorder, v)
+	}
 	bg.Move(fyne.NewPos(0, 0))
 	bg.Resize(size)
 	bg.Refresh()
