@@ -405,7 +405,18 @@ func (r *Recorder) loop() {
 		if len(batch) == 0 || failed {
 			return
 		}
-		if err := r.insert(batch); err != nil {
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			err = r.insert(batch)
+			if err == nil || !isBusy(err) {
+				break
+			}
+			// A BUSY/LOCKED error before COMMIT is a confirmed rollback; retry
+			// with bounded backoff. Commit errors are wrapped separately and
+			// are never automatically replayed.
+			time.Sleep(time.Duration(25<<attempt) * time.Millisecond)
+		}
+		if err != nil {
 			failure := batchFailure(batch, err)
 			r.writeErr.Store(&failure)
 			if errors.Is(err, ErrCommitOutcomeUnknown) {
