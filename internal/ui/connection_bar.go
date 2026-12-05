@@ -58,5 +58,8 @@ func refreshConnectionParameterThemes(obj fyne.CanvasObject) {
 		for _, child := range o.Objects {
 			refreshConnectionParameterThemes(child)
 		}
+		if _, ok := o.Layout.(connectionFrameLayout); ok {
+			o.Refresh()
+		}
 	}
 }

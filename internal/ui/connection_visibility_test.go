@@ -182,7 +182,12 @@ func assertReadableConnectionText(t *testing.T, img image.Image, control fyne.Ca
 	case *widget.Select, *widget.SelectEntry:
 		right = 32
 	}
-	bounds := image.Rect(int(pos.X)+8, int(pos.Y)+6, int(pos.X+size.Width)-right, int(pos.Y+size.Height)-6)
+	scale := float32(1)
+	if c := fyne.CurrentApp().Driver().CanvasForObject(control); c != nil && c.Scale() > 0 {
+		scale = c.Scale()
+	}
+	px := func(v float32) int { return int(math.Round(float64(v * scale))) }
+	bounds := image.Rect(px(pos.X+5), px(pos.Y+3), px(pos.X+size.Width-float32(right)), px(pos.Y+size.Height-3))
 	if bounds.Empty() || !bounds.In(img.Bounds()) {
 		t.Errorf("%s is outside the visible connection bar: %v", name, bounds)
 		return
@@ -213,6 +218,24 @@ func assertReadableConnectionText(t *testing.T, img image.Image, control fyne.Ca
 			report = t.Logf
 		}
 		report("%s becomes unreadable when locked: only %d text pixels reach 4.5:1 contrast (bounds=%v, background=%v, distinct colors=%d)", name, readablePixels, bounds, background, len(counts))
+	}
+	// Test the frame independently of glyphs: sample the top edge, outside
+	// the native input's bounds. Text inside cannot satisfy this assertion.
+	switch control.(type) {
+	case *widget.Entry, *widget.SelectEntry:
+		edge := image.Rect(px(pos.X), px(pos.Y-1), px(pos.X+size.Width), px(pos.Y))
+		edge = edge.Intersect(img.Bounds())
+		visible := 0
+		for y := edge.Min.Y; y < edge.Max.Y; y++ {
+			for x := edge.Min.X; x < edge.Max.X; x++ {
+				if connectionTextContrast(color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA), background) >= 1.5 {
+					visible++
+				}
+			}
+		}
+		if edge.Empty() || visible < edge.Dx()/2 {
+			t.Errorf("%s input frame is not distinguishable from its fill (edge=%v, contrasting pixels=%d)", name, edge, visible)
+		}
 	}
 }
 
@@ -246,5 +269,31 @@ func TestConnectionParameterPaletteContrast(t *testing.T) {
 				t.Errorf("variant %d, %s: foreground %v background %v", variant, name, fg, bg)
 			}
 		}
+	}
+}
+
+// Inspect all nested labels, including the severity column in the nested row.
+func TestNewLogRowAvoidsUnsupportedMonospaceBoldCombo(t *testing.T) {
+	a := test.NewTempApp(t)
+	a.Settings().SetTheme(theme.DefaultTheme())
+	row := newLogRow()
+	count := 0
+	var visit func(fyne.CanvasObject)
+	visit = func(obj fyne.CanvasObject) {
+		switch o := obj.(type) {
+		case *widget.Label:
+			count++
+			if o.TextStyle.Monospace && o.TextStyle.Bold {
+				t.Errorf("log label uses unsupported monospace + bold combination")
+			}
+		case *fyne.Container:
+			for _, child := range o.Objects {
+				visit(child)
+			}
+		}
+	}
+	visit(row)
+	if count < 4 {
+		t.Fatalf("expected all log row labels, found %d", count)
 	}
 }

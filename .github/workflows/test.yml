@@ -6,6 +6,10 @@ on:
     branches: ['**']
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # 发布的每种架构都在对应的机器上测：桌面版 Windows x64、macOS Intel / Apple Silicon（Linux 桌面版不发布，
   # 但 Linux x64 上照样全测）；Web 版和 modbus-cli 不用 cgo，在 Linux x64 / ARM64 上按发布时的编法测它们用到的全部包。
@@ -63,6 +67,7 @@ jobs:
           name: macos-snapshots-${{ runner.arch }}
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
+          retention-days: 7
       - name: 上传 Linux x64 界面截图
         if: always() && runner.os == 'Linux' && !matrix.nocgo-only
         uses: actions/upload-artifact@v4
@@ -70,6 +75,7 @@ jobs:
           name: linux-x64-snapshots
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
+          retention-days: 7
       - name: 测试（Windows），界面截图存下来检查中文字体和布局
         if: runner.os == 'Windows'
         run: |
@@ -83,3 +89,4 @@ jobs:
           name: windows-snapshots
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
+          retention-days: 7

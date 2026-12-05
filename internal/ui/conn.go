@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
@@ -418,6 +419,11 @@ func (th connectionParameterTheme) Color(name fyne.ThemeColorName, variant fyne.
 		bg.R, bg.G, bg.B = blend(bg.R, base.R), blend(bg.G, base.G), blend(bg.B, base.B)
 		bg.A = 255
 	}
+	// Distinguish the field from the toolbar surface even without a native
+	// rounded border. A subtle tint retains strong text contrast.
+	fg := color.NRGBAModel.Convert(contrastForeground(bg)).(color.NRGBA)
+	tint := func(v, b uint8) uint8 { return uint8((uint32(v)*92 + uint32(b)*8)/100) }
+	bg.R, bg.G, bg.B = tint(bg.R, fg.R), tint(bg.G, fg.G), tint(bg.B, fg.B)
 	switch name {
 	case theme.ColorNameInputBackground:
 		return bg
@@ -445,8 +451,49 @@ func contrastForeground(bg color.NRGBA) color.Color {
 	return color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 }
 
-func connectionParameter(control fyne.CanvasObject) *container.ThemeOverride {
-	return container.NewThemeOverride(control, connectionParameterTheme{appTheme()})
+// Use the native editable Entry, but draw its outer frame as a plain
+// rectangular fill. This avoids the rounded, transparent stroke raster path
+// that left the entire input blank in Linux/macOS light-theme software captures.
+type connectionEntryTheme struct{ connectionParameterTheme }
+
+func (th connectionEntryTheme) Size(name fyne.ThemeSizeName) float32 {
+	switch name {
+	case theme.SizeNameInputRadius, theme.SizeNameInputBorder:
+		return 0
+	}
+	return th.Theme.Size(name)
+}
+
+type connectionFrameLayout struct{}
+
+func (connectionFrameLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	return objects[1].MinSize().AddWidthHeight(2, 2)
+}
+
+func (connectionFrameLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	bg := objects[0].(*canvas.Rectangle)
+	th := connectionParameterTheme{appTheme()}
+	v := fyne.CurrentApp().Settings().ThemeVariant()
+	fill := color.NRGBAModel.Convert(th.Color(theme.ColorNameInputBackground, v)).(color.NRGBA)
+	fg := color.NRGBAModel.Convert(contrastForeground(fill)).(color.NRGBA)
+	mix := func(a, b uint8) uint8 { return uint8((uint32(a)*45 + uint32(b)*55)/100) }
+	bg.FillColor = color.NRGBA{R: mix(fill.R, fg.R), G: mix(fill.G, fg.G), B: mix(fill.B, fg.B), A: 255}
+	bg.Move(fyne.NewPos(0, 0))
+	bg.Resize(size)
+	bg.Refresh()
+	objects[1].Move(fyne.NewPos(1, 1))
+	objects[1].Resize(fyne.NewSize(max(0, size.Width-2), max(0, size.Height-2)))
+}
+
+func connectionParameter(control fyne.CanvasObject) fyne.CanvasObject {
+	th := connectionParameterTheme{appTheme()}
+	switch control.(type) {
+	case *widget.Entry, *widget.SelectEntry:
+		inner := container.NewThemeOverride(control, connectionEntryTheme{th})
+		return container.New(connectionFrameLayout{}, canvas.NewRectangle(color.Transparent), inner)
+	default:
+		return container.NewThemeOverride(control, th)
+	}
 }
 
 // setPorts 更新串口列表，列表没变时不动，避免下拉框闪烁；选中的串口被拔掉时清空选择。

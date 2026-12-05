@@ -346,9 +346,9 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.frameFmt.SetSelected("8N1")
 	ws.detectBn = widget.NewButtonWithIcon("识别", theme.SearchIcon(), ws.detectProtocol)
 
-	ws.tcpBox = container.NewHBox(widget.NewLabel("IP"), fixed(145, connectionParameter(ws.targetIP)),
+	ws.tcpBox = container.NewHBox(widget.NewLabel("IP"), fixed(152, connectionParameter(ws.targetIP)),
 		widget.NewLabel("Port"), fixed(65, connectionParameter(ws.targetPort)))
-	ws.serBox = container.NewHBox(widget.NewLabel("串口"), fixed(140, connectionParameter(ws.port)), widget.NewLabel("波特率"), fixed(100, connectionParameter(ws.baud)), fixed(72, connectionParameter(ws.frameFmt)))
+	ws.serBox = container.NewHBox(widget.NewLabel("串口"), fixed(156, connectionParameter(ws.port)), widget.NewLabel("波特率"), fixed(100, connectionParameter(ws.baud)), fixed(72, connectionParameter(ws.frameFmt)))
 	ws.serBox.Hide()
 	ws.proto = widget.NewSelect(protoNames, func(s string) {
 		if ws.serialMode() {
