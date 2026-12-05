@@ -4,6 +4,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
@@ -44,4 +45,41 @@ func TestWindowsAppearanceConnectionScreenshots(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestWindowsLiveAppearanceKeepsConnection(t *testing.T) {
+	a:=test.NewTempApp(t)
+	platform.SaveWindowsAppearance(a,"sand")
+	platform.ConfigureApp(a)
+	ws:=openWS(t,a,false)
+	var w *readWindow
+	locked(func(){
+		ws.proto.SetSelected(protoTCP)
+		d:=defaultDef()
+		d.Start,d.Qty,d.Scan=0,1,100*time.Millisecond
+		w=ws.addWindow(d)
+		ws.connect()
+	})
+	waitFor(t,5*time.Second,"模拟器采集正常",func()bool{return ws.session!=nil && hasData(w)})
+	var owner *session
+	var id string
+	var before int
+	locked(func(){
+		owner=ws.session
+		id=owner.client.ConnectionID()
+		before=probePollTx(w)
+		ws.win.Resize(fyne.NewSize(1152,648))
+		original:=a.Settings().Theme().Color(theme.ColorNameBackground,a.Settings().ThemeVariant())
+		if !platform.ChangeWindowsAppearance(a,"industrial-blue"){t.Fatal("live palette failed")}
+		ws.refreshAppearance()
+		if a.Settings().Theme().Color(theme.ColorNameBackground,a.Settings().ThemeVariant())==original ||
+			ws.session!=owner || owner.client.ConnectionID()!=id || !ws.targetIP.Disabled() || ws.timeoutE.Disabled(){
+			t.Fatal("palette switch changed connection or failed to change colors")
+		}
+		img:=captureConnectionBar(t,ws,"windows-live-appearance-industrial-blue")
+		assertReadableConnectionText(t,img,ws.targetIP,"live IP")
+		assertReadableConnectionText(t,img,ws.targetPort,"live Port")
+		assertReadableConnectionText(t,img,ws.timeoutE,"live timeout")
+	})
+	waitFor(t,5*time.Second,"主题切换后采集继续",func()bool{return ws.session==owner && owner.client.ConnectionID()==id && probePollTx(w)>before && hasData(w)})
 }

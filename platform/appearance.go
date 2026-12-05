@@ -2,6 +2,7 @@ package platform
 
 import (
 	"image/color"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/theme"
@@ -46,8 +47,7 @@ func WindowsAppearance(app fyne.App) string {
 	return id
 }
 
-// SaveWindowsAppearance only persists the next-start selection. Never restart
-// or recreate a live industrial connection for a cosmetic setting.
+// SaveWindowsAppearance persists the selection. It never restarts the app.
 func SaveWindowsAppearance(app fyne.App, id string) {
 	if validWindowsAppearance(id) {
 		app.Preferences().SetString(prefWindowsAppearance, id)
@@ -57,6 +57,37 @@ func SaveWindowsAppearance(app fyne.App, id string) {
 type windowsAppearanceTheme struct {
 	fyne.Theme
 	mode string
+}
+
+// Keep a stable delegate because Fyne ThemeOverride instances retain the
+// theme they were created with. Only palette selection is mutable; fonts and
+// logical sizes remain unchanged for every open window.
+type liveWindowsAppearance struct {
+	fyne.Theme
+	mode atomic.Pointer[string]
+}
+
+func (t *liveWindowsAppearance) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
+	return (windowsAppearanceTheme{Theme:t.Theme,mode:*t.mode.Load()}).Color(name,variant)
+}
+
+func windowsAppearanceBase(th fyne.Theme) fyne.Theme {
+	if text, ok := th.(desktopTextTheme); ok { th = text.Theme }
+	if compact, ok := th.(compactDesktopTheme); ok { th = compact.Theme }
+	return th
+}
+
+// ChangeWindowsAppearance must run on the GUI thread. Reapply the active
+// theme to notify Fyne's settings listeners, not a newly saved text size.
+func ChangeWindowsAppearance(app fyne.App, id string) bool {
+	if !validWindowsAppearance(id) { return false }
+	th := app.Settings().Theme()
+	live, ok := windowsAppearanceBase(th).(*liveWindowsAppearance)
+	if !ok { return false }
+	live.mode.Store(&id)
+	app.Settings().SetTheme(th)
+	SaveWindowsAppearance(app,id)
+	return true
 }
 
 // Each palette uses opaque surfaces, with distinct input, header and button
@@ -184,19 +215,19 @@ func appearanceRGB(v uint32) color.NRGBA {
 // HasWindowsAppearance reports whether the applied theme is our Windows
 // palette. A saved next-start preference is deliberately not consulted here.
 func HasWindowsAppearance(th fyne.Theme) bool {
-	if text, ok := th.(desktopTextTheme); ok {
-		th = text.Theme
+	switch windowsAppearanceBase(th).(type) {
+	case windowsAppearanceTheme, *liveWindowsAppearance:
+		return true
 	}
-	if compact, ok := th.(compactDesktopTheme); ok {
-		th = compact.Theme
-	}
-	_, ok := th.(windowsAppearanceTheme)
-	return ok
+	return false
 }
 
 func applyWindowsAppearance(app fyne.App, base fyne.Theme) {
 	if base == nil {
 		base = theme.DefaultTheme()
 	}
-	applyCompactDesktopTheme(app, windowsAppearanceTheme{Theme: base, mode: WindowsAppearance(app)})
+	live := &liveWindowsAppearance{Theme:base}
+	mode := WindowsAppearance(app)
+	live.mode.Store(&mode)
+	applyCompactDesktopTheme(app,live)
 }

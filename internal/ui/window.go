@@ -173,22 +173,39 @@ func (ws *Workspace) windowsAppearanceMenu() *fyne.MenuItem {
 			if platform.WindowsAppearance(ws.app) == option.ID {
 				return
 			}
-			platform.SaveWindowsAppearance(ws.app, option.ID)
+			if !platform.ChangeWindowsAppearance(ws.app, option.ID) {
+				platform.SaveWindowsAppearance(ws.app, option.ID)
+				dialog.ShowInformation("主题已保存", "当前主题不支持实时切换，下次启动生效。", ws.win)
+			}
 			if ws.desktop != nil {
 				for _, w := range ws.desktop.workspaces {
-					w.setMenu()
+					w.refreshAppearance()
 				}
 			} else {
-				ws.setMenu()
+				ws.refreshAppearance()
 			}
-			dialog.ShowInformation("主题已保存", "下次启动程序时生效。当前采集和控制连接不会中断。", ws.win)
 		})
 		item.Checked = selected == option.ID
 		items = append(items, item)
 	}
-	menu := fyne.NewMenuItem("主题（下次启动生效）", nil)
+	menu := fyne.NewMenuItem("主题（实时切换）", nil)
 	menu.ChildMenu = fyne.NewMenu("主题", items...)
 	return menu
+}
+
+// Refresh existing widgets only. Do not rebuild workspaces, sessions, or
+// dialog state when the palette changes.
+func (ws *Workspace) refreshAppearance() {
+	if ws.closed { return }
+	ws.setMenu()
+	if ws.bar != nil { refreshConnectionParameterThemes(ws.bar) }
+	ws.refreshAll()
+	ws.traffic.list.Refresh()
+	ws.controlTraffic.list.Refresh()
+	if content:=ws.win.Content();content!=nil {content.Refresh()}
+	for _,tool:=range ws.tools {
+		if content:=tool.Content();content!=nil {content.Refresh()}
+	}
 }
 
 // refreshDetailsToggle synchronizes the always-visible footer command.

@@ -149,3 +149,25 @@ func TestWindowsAppearanceOptionsCoverPalettes(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveWindowsAppearanceRetainsActiveThemeResources(t *testing.T) {
+	a := test.NewTempApp(t)
+	SaveDesktopTextSize(a,13)
+	SaveWindowsAppearance(a,"sand")
+	applyWindowsAppearance(a,theme.DefaultTheme())
+	held:=a.Settings().Theme()
+	before:=held.Color(theme.ColorNameBackground,theme.VariantLight)
+	font:=held.Font(fyne.TextStyle{Monospace:true})
+	SaveDesktopTextSize(a,14) // next-start preference must not alter active geometry
+	if !ChangeWindowsAppearance(a,"industrial-blue") {t.Fatal("live theme rejected")}
+	if held.Color(theme.ColorNameBackground,theme.VariantLight)==before ||
+		held.Color(theme.ColorNameBackground,theme.VariantLight)!=a.Settings().Theme().Color(theme.ColorNameBackground,theme.VariantLight) {
+		t.Fatal("retained theme overrides did not follow palette")
+	}
+	if held.Size(theme.SizeNameText)!=13 || a.Settings().Theme().Size(theme.SizeNameText)!=13 || held.Font(fyne.TextStyle{Monospace:true})!=font {
+		t.Fatal("live palette switch changed active size or font")
+	}
+	if ChangeWindowsAppearance(a,"invalid") || WindowsAppearance(a)!="industrial-blue" {
+		t.Fatal("invalid palette replaced selection")
+	}
+}

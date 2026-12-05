@@ -45,12 +45,12 @@ func (ws *Workspace) packetTextSizeMenu() *fyne.MenuItem {
 			if ws.desktop != nil {
 				for _, w := range ws.desktop.workspaces { w.setMenu() }
 			} else { ws.setMenu() }
-			dialog.ShowInformation("报文字号已保存","下次启动程序后生效，当前连接不会中断。",ws.win)
+			dialog.ShowInformation("报文字号已保存","新建工作区或下次启动程序后生效，当前连接不会中断。",ws.win)
 		})
 		item.Checked = selected == size
 		items = append(items,item)
 	}
-	menu := fyne.NewMenuItem("报文字号（下次启动生效）",nil)
+	menu := fyne.NewMenuItem("报文字号（新窗口或下次启动生效）",nil)
 	menu.ChildMenu = fyne.NewMenu("报文字号",items...)
 	return menu
 }
