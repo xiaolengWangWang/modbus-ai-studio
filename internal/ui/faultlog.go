@@ -123,7 +123,7 @@ func (e logEntry) line() (string, widget.Importance) {
 // when the details are long. Full text remains available in the inspector.
 func newLogRow() *fyne.Container {
 	timestamp := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
-	level := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true, Bold: true})
+	level := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	kind := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	detail := widget.NewLabel("")
 	for _, lb := range []*widget.Label{timestamp, level, kind, detail} {
