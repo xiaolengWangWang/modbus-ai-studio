@@ -16,7 +16,7 @@ type queuedCapture struct {
 }
 
 // Capture enqueues exactly one transport observation. The caller may reuse Raw after return.
-// A prior asynchronous write failure is reported even while new records continue to be accepted.
+// The returned error means the observation was not accepted; a successful return means it is queued.
 func (r *Recorder) Capture(session int64, connection string, p transport.CaptureRecord) error {
 	select {
 	case r.captureSlots <- struct{}{}:
@@ -33,7 +33,7 @@ func (r *Recorder) Capture(session int64, connection string, p transport.Capture
 		<-r.captureSlots
 		return err
 	}
-	return r.LastWriteError()
+	return nil
 }
 
 type captureKey struct {
