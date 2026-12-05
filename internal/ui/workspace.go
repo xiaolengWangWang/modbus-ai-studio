@@ -190,6 +190,7 @@ func (ws *Workspace) openWorkspace() {
 			name.SetText(filepath.Base(recent[id]))
 			path.SetText(recent[id])
 			path.TextStyle = fyne.TextStyle{Italic: true}
+			path.Truncation = fyne.TextTruncateEllipsis
 			path.Refresh()
 		},
 	)
