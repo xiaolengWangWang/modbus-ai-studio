@@ -33,15 +33,16 @@
 
 ## 下载
 
-**v2.7.0 全平台 CI 综合验收已通过，但尚未创建正式 Release；当前最新正式版本仍为 v2.6.0。** 下一版统一开发计划见 [v2.7.0 开发与验收](docs/v2.7.0-roadmap.md)。
+**v2.7.0 已于 2026-12-05 正式发布，当前最新正式版本为 v2.7.0。** [查看 GitHub v2.7.0 Release](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v2.7.0)。v2.6.0 及其安装包继续保留，不会被覆盖。
 
 - [全平台源码测试与 UI 测试（11/11 检查通过）](https://github.com/xiaolengWangWang/modbus-ai-studio/actions/runs/47487455079)
 - [跨平台安装包构建与冒烟验收（8/8 检查通过）](https://github.com/xiaolengWangWang/modbus-ai-studio/actions/runs/47488843037)
 - 合计 **19/19 GitHub Actions 检查通过**：包括 Windows、macOS Intel / Apple Silicon、Linux x64 / ARM64 测试，Linux / macOS UI 分片，以及 Windows、macOS、Linux 和 LoongArch64（QEMU）安装包冒烟测试。
+- 正式 Release 共提供 **17 个附件**：12 个跨平台安装包和 5 份平台功能差异说明。
 
-下表为 v2.7.0 候选构建对应的安装包名称；正式发布前请以 [GitHub Releases](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) 页面为准。CI 通过代表自动化构建和测试通过，不替代现场 PLC / 网关的实际联调验收。
+下表为 v2.7.0 正式发布文件名称；可从 [GitHub v2.7.0 Release](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v2.7.0) 下载。CI 通过代表自动化构建和测试通过，不替代现场 PLC / 网关的实际联调验收。
 
-各平台安装包在 [GitHub Releases](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) 和 [Gitee 下载](https://gitee.com/xiaolengwangwang/modbus_ai_studio/releases) 提供。
+GitHub 提供 v2.7.0 正式安装包；[Gitee 下载页](https://gitee.com/xiaolengwangwang/modbus_ai_studio/releases)作为镜像入口，版本同步情况以该页面实际显示为准。
 
 | 文件 | 适用 |
 | --- | --- |
