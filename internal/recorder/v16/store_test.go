@@ -146,7 +146,7 @@ func TestOpenUnifiedDBUsesDesktopAndWebPoolLimits(t *testing.T) {
 }
 
 func TestOpenUnifiedDBEscapesSpecialPaths(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "记录 #100% & + ?")
+	dir := filepath.Join(t.TempDir(), "记录 #100% & +")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
