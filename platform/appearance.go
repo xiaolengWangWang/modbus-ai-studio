@@ -17,10 +17,15 @@ type AppearanceOption struct {
 func WindowsAppearanceOptions() []AppearanceOption {
 	return []AppearanceOption{
 		{"system", "跟随系统"},
-		{"light", "经典浅色"},
-		{"dark", "深色"},
+		{"light", "柔和浅色"},
+		{"sand", "暖砂米色"},
+		{"mist-blue", "雾霭蓝"},
+		{"sage", "鼠尾草绿"},
+		{"lavender", "雾紫灰"},
+		{"dark", "柔和深色"},
+		{"warm-night", "暖夜棕灰"},
 		{"industrial-blue", "工业蓝"},
-		{"high-contrast", "高对比度"},
+		{"high-contrast", "柔和高对比度"},
 	}
 }
 
@@ -90,6 +95,36 @@ var appearancePalettes = map[string]appearancePalette{
 		0xA9DEB8, 0xE7C58D, 0xF0ADAD,
 		0x39434E, 0x414E5B, 0x35404A, 0x20262D,
 	},
+	"sand": {
+		0xE8E1D4, 0xF2ECE1, 0xDCD4C6, 0xE2DACD,
+		0x34312B, 0x534C40, 0x81725C, 0x775227,
+		0x28613F, 0x774811, 0x96343D,
+		0xDCD4BE, 0xCFC5AC, 0xE6DDCD, 0xF5EFE3,
+	},
+	"mist-blue": {
+		0xDCE5EB, 0xEAF0F3, 0xD1DDE6, 0xD7E2E9,
+		0x253746, 0x455C6E, 0x647C90, 0x285B87,
+		0x256442, 0x784A12, 0x9F343E,
+		0xC8DBE9, 0xBCD0E1, 0xD4E3EE, 0xF1F4F5,
+	},
+	"sage": {
+		0xDFE7DE, 0xEDF1E8, 0xD0DCD1, 0xD8E3D7,
+		0x2B382F, 0x485C4E, 0x687F6D, 0x3A614D,
+		0x24613B, 0x764B12, 0x9A343E,
+		0xC9DDCC, 0xBCD1C0, 0xD6E4D5, 0xF1F3EB,
+	},
+	"lavender": {
+		0xE5E0E9, 0xF0EBF3, 0xDAD2E2, 0xDFD8E7,
+		0x363043, 0x554B64, 0x7B6C8A, 0x635080,
+		0x24613D, 0x784811, 0x9B3544,
+		0xD9CDE5, 0xCCBFD9, 0xE1D7EA, 0xF3EDF5,
+	},
+	"warm-night": {
+		0x292725, 0x34312D, 0x3C3731, 0x433D36,
+		0xE4DCD0, 0xC9BEB0, 0xA29686, 0xD9BC90,
+		0xA0D0AD, 0xE6C18A, 0xE9A7A7,
+		0x4B443B, 0x554B40, 0x464039, 0x292725,
+	},
 }
 
 func (t windowsAppearanceTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
@@ -135,7 +170,8 @@ func (t windowsAppearanceTheme) Color(name fyne.ThemeColorName, variant fyne.The
 	case theme.ColorNameScrollBarBackground:
 		return appearanceRGB(p.background)
 	}
-	if mode == "light" {
+	switch mode {
+	case "light", "sand", "mist-blue", "sage", "lavender":
 		return t.Theme.Color(name, theme.VariantLight)
 	}
 	return t.Theme.Color(name, theme.VariantDark)

@@ -21,8 +21,9 @@ func TestWindowsAppearancePreference(t *testing.T) {
 			t.Fatalf("appearance %s was not saved", option.ID)
 		}
 	}
+	last := WindowsAppearance(a)
 	SaveWindowsAppearance(a, "invalid")
-	if WindowsAppearance(a) != "high-contrast" {
+	if WindowsAppearance(a) != last {
 		t.Fatal("invalid selection replaced valid preference")
 	}
 	a.Preferences().SetString(prefWindowsAppearance, "unknown")
@@ -121,6 +122,30 @@ func TestWindowsAppearanceLowGlarePalette(t *testing.T) {
 		}
 		if p.background == p.input || p.input == p.header || p.input == p.button {
 			t.Errorf("%s loses visual separation between field and workspace", id)
+		}
+	}
+}
+
+// Ensure every saved mode has exactly one menu option and palette (except system).
+func TestWindowsAppearanceOptionsCoverPalettes(t *testing.T) {
+	seen := map[string]bool{}
+	for _, option := range WindowsAppearanceOptions() {
+		if seen[option.ID] || option.Label == "" {
+			t.Fatalf("duplicate ID or empty appearance label: %q", option.ID)
+		}
+		seen[option.ID] = true
+		if option.ID != "system" {
+			if _, ok := appearancePalettes[option.ID]; !ok {
+				t.Fatalf("missing palette for %q", option.ID)
+			}
+		}
+	}
+	if !seen["system"] || len(seen) != len(appearancePalettes)+1 || len(seen) != 10 {
+		t.Fatalf("expected nine palettes plus system, got %d choices and %d palettes", len(seen), len(appearancePalettes))
+	}
+	for id := range appearancePalettes {
+		if !seen[id] {
+			t.Fatalf("palette %q missing from menu", id)
 		}
 	}
 }
