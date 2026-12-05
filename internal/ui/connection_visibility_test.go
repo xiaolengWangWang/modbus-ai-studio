@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -72,15 +71,15 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 					t.Error("connection changed the displayed configuration")
 				}
 				b := ws.connBar
-				if b.protocol.Visible() || ws.tcpBox.Visible() || !b.summaryBox.Visible() || !strings.Contains(b.summary.Text, target) || !b.timeout.Visible() || !ws.timeoutE.Visible() {
-					t.Error("connected compact bar must show the active target and editable timeout")
+				if !b.protocol.Visible() || !ws.tcpBox.Visible() || !b.timeout.Visible() || !ws.timeoutE.Visible() {
+					t.Error("connected bar must keep the protocol, endpoint and editable timeout visible")
 				}
 				if len(findButtons(ws.tiles, "打开换热站示例")) != 0 {
 					t.Error("empty connected workspace should focus on configuring its first read")
 				}
-				compactHeight := ws.bar.Size().Height
 				img := captureConnectionBar(t, ws, "connection-"+tc.name+"-compact")
-				assertReadableConnectionText(t, img, b.summary, "connection summary")
+				assertReadableConnectionText(t, img, ws.targetIP, "always-visible IP")
+				assertReadableConnectionText(t, img, ws.targetPort, "always-visible Port")
 				assertReadableConnectionText(t, img, ws.timeoutE, "always-visible timeout")
 				owner := ws.session
 				ws.timeoutE.SetText("1750")
@@ -88,9 +87,8 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				if ws.session != owner || ws.timeoutE.Text != "1750" || ws.session.client.Timeout() != 1750*time.Millisecond {
 					t.Error("timeout edit must update the existing client without reconnecting")
 				}
-				b.options.OnTapped()
-				if !b.protocol.Visible() || b.summaryBox.Visible() || !b.timeout.Visible() || ws.bar.Size().Height < compactHeight {
-					t.Error("expanding the connection bar must restore the parameter fields")
+				if ws.app.Preferences().Int(prefConnTimeout) != 1750 {
+					t.Error("applied timeout must be saved")
 				}
 				img = captureConnectionBar(t, ws, "connection-"+tc.name+"-connected")
 				assertReadableConnectionText(t, img, ws.proto, "protocol")
@@ -98,7 +96,7 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				assertReadableConnectionText(t, img, ws.targetPort, "network port")
 				assertReadableConnectionText(t, img, ws.timeoutE, "timeout")
 				ws.disconnect()
-				if ws.proto.Disabled() || ws.targetIP.Disabled() || ws.targetPort.Disabled() || !b.protocol.Visible() || b.options.Visible() || !b.timeout.Visible() || ws.timeoutE.Disabled() {
+				if ws.proto.Disabled() || ws.targetIP.Disabled() || ws.targetPort.Disabled() || !b.protocol.Visible() || !b.timeout.Visible() || ws.timeoutE.Disabled() {
 					t.Error("disconnect must restore editable connection parameters")
 				}
 				if len(findButtons(ws.tiles, "打开换热站示例")) != 1 {
@@ -125,12 +123,8 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				}
 				ws.session = &session{mode: modbus.ModeRTU, desc: "COM7 19200 8E1"}
 				ws.refreshConnectionBar()
-				if ws.serBox.Visible() || !b.summaryBox.Visible() || !b.timeout.Visible() || !strings.Contains(b.summary.Text, "COM7 19200 8E1") {
-					t.Error("collapsed serial session must summarize the port and framing")
-				}
-				b.options.OnTapped()
-				if !ws.serBox.Visible() || ws.tcpBox.Visible() {
-					t.Error("expanding an active serial connection must restore only its serial fields")
+				if !ws.serBox.Visible() || ws.tcpBox.Visible() || !b.timeout.Visible() {
+					t.Error("connected serial session must keep its parameters visible")
 				}
 				ws.session = nil
 			})
@@ -138,38 +132,23 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 	}
 }
 
-func TestMoreToolsMenuKeepsSecondaryActionsAccessible(t *testing.T) {
+func TestSecondaryToolsRemainInMenus(t *testing.T) {
 	ws := openWS(t, test.NewTempApp(t), false)
 	locked(func() {
-		buttons := findButtons(ws.bar, "更多工具")
-		if len(buttons) != 1 {
-			t.Fatalf("expected one More tools button, got %d", len(buttons))
-		}
-		buttons[0].OnTapped()
-		popup := ws.win.Canvas().Overlays().Top()
-		if popup == nil {
-			t.Fatal("More tools did not open a menu")
-		}
-		var labels []string
-		var readText func(fyne.CanvasObject)
-		readText = func(o fyne.CanvasObject) {
-			switch x := o.(type) {
-			case *canvas.Text:
-				labels = append(labels, x.Text)
-			case *fyne.Container:
-				for _, child := range x.Objects {
-					readText(child)
-				}
-			case fyne.Widget:
-				for _, child := range test.WidgetRenderer(x).Objects() {
-					readText(child)
-				}
+		for _, label := range []string{"更多工具", "检测寄存器", "搜索站号", "识别"} {
+			if len(findButtons(ws.bar, label)) != 0 {
+				t.Errorf("secondary tool still occupies toolbar: %s", label)
 			}
 		}
-		readText(popup)
-		for _, label := range []string{"导入点表…", "自定义请求…", "历史记录…"} {
-			if !strings.Contains(strings.Join(labels, "\n"), label) {
-				t.Errorf("More tools is missing %q: %v", label, labels)
+		labels := map[string]bool{}
+		for _, m := range ws.win.MainMenu().Items {
+			for _, item := range m.Items {
+				labels[item.Label] = true
+			}
+		}
+		for _, label := range []string{"识别协议", "搜索站号…", "检测寄存器…", "导入点表…", "历史报文…", "自定义请求…", "AI 诊断助手…"} {
+			if !labels[label] {
+				t.Errorf("menu is missing %q", label)
 			}
 		}
 	})

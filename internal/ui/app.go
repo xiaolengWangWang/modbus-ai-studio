@@ -344,7 +344,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.detectBn = widget.NewButtonWithIcon("识别", theme.SearchIcon(), ws.detectProtocol)
 
 	ws.tcpBox = container.NewHBox(widget.NewLabel("IP"), fixed(145, connectionParameter(ws.targetIP)),
-		widget.NewLabel("端口"), fixed(65, connectionParameter(ws.targetPort)))
+		widget.NewLabel("Port"), fixed(65, connectionParameter(ws.targetPort)))
 	ws.serBox = container.NewHBox(widget.NewLabel("串口"), fixed(140, connectionParameter(ws.port)), widget.NewLabel("波特率"), fixed(100, connectionParameter(ws.baud)), fixed(72, connectionParameter(ws.frameFmt)))
 	ws.serBox.Hide()
 	ws.proto = widget.NewSelect(protoNames, func(s string) {
@@ -369,6 +369,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.proto.SetSelected(protoRTUTCP)
 
 	ws.timeoutE = widget.NewEntry()
+	ws.timeoutE.SetPlaceHolder("1000")
 	ws.timeoutE.SetText("1000")
 	ws.timeoutE.OnSubmitted = func(string) { ws.applyTimeoutEntry() }
 	ws.connBtn = widget.NewButtonWithIcon("连接", theme.LoginIcon(), ws.toggleConnect)
@@ -394,17 +395,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 			}
 		}),
 		ws.pauseAllBtn,
-		widget.NewButtonWithIcon("检测寄存器", theme.SearchIcon(), func() {
-			if !ws.dialogOpen() {
-				ws.registerProbeDialog()
-			}
-		}),
-		widget.NewButtonWithIcon("搜索站号", theme.SearchReplaceIcon(), func() {
-			if !ws.dialogOpen() {
-				ws.scanSlavesDialog()
-			}
-		}),
-		ws.readOnlyCheck, ws.moreToolsButton())
+		ws.readOnlyCheck, simChoice)
 	for _, o := range actions.Objects {
 		if b, ok := o.(*widget.Button); ok {
 			b.Importance = widget.LowImportance

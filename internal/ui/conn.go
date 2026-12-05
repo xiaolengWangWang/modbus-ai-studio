@@ -468,6 +468,7 @@ func (ws *Workspace) applyTimeoutEntry() {
 func (ws *Workspace) setTimeout(t time.Duration) {
 	ws.timeout = t
 	ws.timeoutE.SetText(strconv.FormatInt(t.Milliseconds(), 10))
+	ws.app.Preferences().SetInt(prefConnTimeout, int(t.Milliseconds()))
 	if ws.session != nil {
 		ws.session.client.SetTimeout(t)
 	}
