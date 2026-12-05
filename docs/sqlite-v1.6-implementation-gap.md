@@ -23,7 +23,7 @@
 | 桌面/Web 分档连接池 | 部分完成 | appstore 已分离单写池与只读读池；报文记录器写池单连接；独立 readMu 保护读池轮转，不阻塞 WAL 并发读写；桌面读池 min(4, CPU)、空闲 min(2)、5 分钟回收，Web 读池 min(8, CPU)、空闲 min(4)、3 分钟回收；读池只读并经 PingContext/query_only 验证 |
 | 统一事件模型 | 开发中 | 新版本只采用 schema_migrations、sessions、events、event_payloads；session_uid 跨卷稳定，卷内整数 ID；旧格式数据库不兼容、不导入 |
 | RTT 精度 | 未完成 | 新模型使用 rtt_us INTEGER；未测量为 NULL，实测 0 保留；不从旧数据库迁移旧毫秒值 |
-| 查询索引与 FTS5 | 未完成 | 建立规范索引、FTS5 外部内容表、维护触发器和导入后 rebuild |
+| 查询索引与 FTS5 | 未完成 | 建立规范索引、FTS5 外部内容表、维护触发器；新库初始化后执行索引一致性检查 |
 | 管理工具视图 | 未完成 | 提供 v_events_readable、v_session_stats、v_recent_errors，并验证计数一致 |
 | 数据访问契约 | 未完成 | 游标携带 volume ID；热表分页不读 BLOB；详情按需读 payload |
 | 安全分卷切换 | 部分完成 | 先建并验证候选卷，再原子发布活跃清单；按 session_uid 解析卷内 ID |
@@ -57,8 +57,8 @@
 
 - 应用数据 appstore 拆分为单连接写池和只读读池；读池最大连接数为 min(4, CPU 数)，最大空闲连接数为 min(2, 最大连接数)，空闲回收 5 分钟。
 - appstore 启动时使用 5 秒 PingContext 检查写池与读池；写池核对 WAL、foreign_keys 和 busy_timeout，读池核对 query_only。
-- appstore 的 Get/List 走只读池，Put/Append/PutIfAbsent/ImportLegacyLog 走单写池；Close 同时关闭两池并返回关闭错误。
+- 现有 appstore 的 Get/List 走只读池，Put/Append/PutIfAbsent/ImportLegacyLog 走单写池；该旧接口集合仅描述当前代码，不构成 v1.6.0 的兼容承诺。新版本集成时必须切换到 v1.6 API，不能将旧数据库或 ImportLegacyLog 接入新库。
 - 报文记录器启动时增加写连接 PingContext，并核对 WAL、foreign_keys 和 busy_timeout；失败则关闭连接并中止启动。
 - 新增只读池隔离测试，覆盖写入拒绝、WAL 模式及提交后读可见性。
 
-**验收边界：** 连接池与启动验证已进入代码实现并等待 CI；统一事件模型、旧库迁移、FTS5、归档恢复和性能验收仍未完成。代码提交后须等待对应 Push/PR CI 全部通过，不能仅凭提交认定通过。
+**验收边界：** 连接池与启动验证已进入代码实现并等待 CI；统一事件模型、旧格式拒绝、FTS5、归档恢复和性能验收仍未完成。代码提交后须等待对应 Push/PR CI 全部通过，不能仅凭提交认定通过。
