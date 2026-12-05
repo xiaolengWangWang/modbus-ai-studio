@@ -26,6 +26,9 @@ func queryRecorder(t testing.TB) *Recorder {
 		r.readMu.Lock()
 		defer r.readMu.Unlock()
 		if r.readDB != nil {
+			// No query can still be active under readMu; drop idle OS handles
+			// explicitly before TempDir removes the rotated SQLite file on Windows.
+			r.readDB.SetMaxIdleConns(0)
 			if err := r.readDB.Close(); err != nil {
 				t.Errorf("close recorder read pool: %v", err)
 			}

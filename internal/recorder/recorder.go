@@ -939,7 +939,7 @@ func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Pa
 	if columns["raw_codec"] {
 		codecColumn = "raw_codec"
 	}
-	source, err := packetSource(r.db)
+	source, err := packetSource(db)
 	if err != nil {
 		return nil, err
 	}
