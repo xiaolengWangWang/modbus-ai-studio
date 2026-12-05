@@ -356,7 +356,7 @@ func queryColumns(query func(string, ...any) (*sql.Rows, error), table string) (
 	return have, rows.Err()
 }
 
-// Record records a decoded protocol packet. Under sustained load it waits for the writer.
+// Record queues a decoded protocol packet. It returns ErrQueueFull when the bounded queue cannot accept it.
 func (r *Recorder) Record(session int64, p modbus.Packet) error {
 	p.Raw = bytes.Clone(p.Raw)
 	return r.enqueue(item{session: session, p: p})
@@ -471,11 +471,10 @@ func (r *Recorder) loop() {
 			}
 			if it.capture != nil {
 				<-r.captureSlots
-				batchBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
 			}
-			if it.capture == nil { batchBytes += len(it.p.Raw) }
+			batchBytes += queuedItemBytes(it)
 			batch = append(batch, it)
-			if !failed && (len(batch) >= 100 || batchBytes >= 16<<20) {
+			if !failed && (len(batch) >= 100 || batchBytes >= maxBatchBytes) {
 				flush()
 			}
 		case <-tick.C:
