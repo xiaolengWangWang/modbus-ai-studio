@@ -162,9 +162,6 @@ func TestOpenUnifiedDBEscapesSpecialPaths(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("database not created at requested path: %v", err)
 	}
-	entries, err := os.ReadDir(t.TempDir())
-	_ = entries
-	_ = err
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		t.Fatal(err)
