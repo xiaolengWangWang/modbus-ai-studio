@@ -20,7 +20,7 @@
 
 | 规范项 | 当前状态 | 后续要求 |
 | --- | --- | --- |
-| 桌面/Web 分档连接池 | 未完成 | 写池单连接；桌面/Web 读池分别按 CPU 上限配置；连接 PingContext、池关闭和启动失败处理 |
+| 桌面/Web 分档连接池 | 部分完成 | appstore 已分离单写池与只读读池（min(4, CPU)、空闲 min(2)、空闲回收 5 分钟）；报文记录器已验证写连接 WAL、外键和 busy_timeout。报文记录器独立读池及 Web min(8, CPU) 尚未完成 |
 | 统一事件模型 | 未完成 | 新库采用 schema_migrations、sessions、events、event_payloads；session_uid 跨卷稳定，卷内整数 ID |
 | RTT 精度 | 未完成 | 新模型使用 rtt_us INTEGER；未测量为 NULL，实测 0 保留；旧毫秒值按可证实范围迁移 |
 | 查询索引与 FTS5 | 未完成 | 建立规范索引、FTS5 外部内容表、维护触发器和导入后 rebuild |
@@ -53,3 +53,12 @@
 - 只有所有发布目标的构建、安装包 Smoke Test、版本检查和 SHA256 验收通过后，才允许合并 main 并创建 v2.8.0 正式标签。
 
 **当前结论：** SQLite 驱动统一及部分写入可靠性改造已进入 CI；完整 SQLite v1.6 规范尚未完成。PR #2 和 v2.8.0 不得据此提前宣告正式发布。
+## 本轮已实施（等待 CI 验证）
+
+- 应用数据 appstore 拆分为单连接写池和只读读池；读池最大连接数为 min(4, CPU 数)，最大空闲连接数为 min(2, 最大连接数)，空闲回收 5 分钟。
+- appstore 启动时使用 5 秒 PingContext 检查写池与读池；写池核对 WAL、foreign_keys 和 busy_timeout，读池核对 query_only。
+- appstore 的 Get/List 走只读池，Put/Append/PutIfAbsent/ImportLegacyLog 走单写池；Close 同时关闭两池并返回关闭错误。
+- 报文记录器启动时增加写连接 PingContext，并核对 WAL、foreign_keys 和 busy_timeout；失败则关闭连接并中止启动。
+- 新增只读池隔离测试，覆盖写入拒绝、WAL 模式及提交后读可见性。
+
+**验收边界：** 以上是连接初始化与 appstore 读写隔离的第一步；报文记录器的桌面/Web 分档读池、统一事件模型和迁移仍未完成。代码提交后须等待对应 Push/PR CI 全部通过，不能仅凭提交认定通过。
