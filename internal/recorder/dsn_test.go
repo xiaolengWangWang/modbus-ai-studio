@@ -47,7 +47,7 @@ func TestFileURIResolvesRelativePaths(t *testing.T) {
 
 func TestDriverDSNsKeepPathSeparateFromOptions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "记录 #100% & +", "packets.sqlite3")
-	for name, dsn := range map[string]string{"read": readDSN(path), "write": writeDSN(path)} {
+	for name, dsn := range map[string]string{"read": readDSN(path), "snapshot": snapshotDSN(path), "write": writeDSN(path)} {
 		t.Run(name, func(t *testing.T) {
 			u, err := url.Parse(dsn)
 			if err != nil {
@@ -60,11 +60,14 @@ func TestDriverDSNsKeepPathSeparateFromOptions(t *testing.T) {
 			if u.Scheme != "file" || u.Path != wantPath || u.Fragment != "" {
 				t.Fatalf("%s DSN changed the database path: %q", name, dsn)
 			}
-			if name == "read" && u.Query().Get("mode") != "ro" {
+			if (name == "read" || name == "snapshot") && u.Query().Get("mode") != "ro" {
 				t.Fatalf("read DSN lost read-only mode: %q", dsn)
 			}
 			if name == "read" && !strings.Contains(dsn, "_pragma=query_only(1)") {
 				t.Fatalf("read DSN must enable query_only: %q", dsn)
+			}
+			if name == "snapshot" && strings.Contains(dsn, "query_only") {
+				t.Fatalf("snapshot DSN must allow VACUUM INTO: %q", dsn)
 			}
 			if u.RawQuery == "" {
 				t.Fatalf("%s DSN lost connection settings", name)
