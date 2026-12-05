@@ -272,11 +272,12 @@ func readDatabase(path string) (*sql.DB, error) {
 // Snapshot copies the database at path, including rows still in its WAL, into a
 // new self-contained file dst (which must not exist). It is safe while writing.
 func Snapshot(path, dst string) error {
-	db, err := readDatabase(path)
+	db, err := sql.Open(driverName, snapshotDSN(path))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`VACUUM INTO ?`, dst)
 	return err
 }
