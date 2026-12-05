@@ -112,6 +112,7 @@ type session struct {
 	sim    *simulator.Server
 	simEnd context.CancelFunc
 	recID  int64 // 报文数据库里的会话 ID，0 表示没有记录
+	quality communicationQuality // each logical session owns its own counters
 
 	// 连接保持（link.go）。link 由收发回调读，其余只在界面线程读写
 	target          string // TCP 类的重连地址

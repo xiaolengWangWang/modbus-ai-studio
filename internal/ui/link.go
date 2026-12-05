@@ -172,6 +172,9 @@ func probeClosed(t modbus.Transport, wait time.Duration) (time.Duration, error) 
 
 // onPacket 是每条连接自己的收发回调：除了公共处理，还跟踪连接活动，第一次出现连接错误时交给界面线程处理断开。
 func (ws *Workspace) onPacket(s *session, l *linkState, p modbus.Packet) {
+	if s != nil {
+		s.quality.observe(p)
+	}
 	ws.OnPacket(p)
 	if l != nil && l.observe(p) {
 		uiDo(func() { ws.connLost(s, l, p) })

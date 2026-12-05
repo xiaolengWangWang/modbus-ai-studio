@@ -501,6 +501,7 @@ func (ws *Workspace) setMenu() {
 		fyne.NewMenu("连接",
 			key(item("连接 / 断开", ws.toggleConnect), fyne.KeyK, false),
 			item("响应超时…", modal(ws.showResponseTimeout)),
+			item("通信质量统计…", modal(ws.showCommunicationQuality)),
 			key(item("识别协议", modal(ws.detectProtocol)), fyne.KeyD, false),
 			item("扫描串口参数…", modal(ws.scanSerialDialog)),
 			fyne.NewMenuItemSeparator(), ws.roItem),
