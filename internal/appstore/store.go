@@ -2,17 +2,23 @@
 package appstore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
 var ErrNotFound = errors.New("appstore: key not found")
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	writeDB *sql.DB
+	readDB  *sql.DB
+}
+
 type Entry struct {
 	ID        int64
 	Kind      string
@@ -20,31 +26,97 @@ type Entry struct {
 	CreatedAt time.Time
 }
 
+const connectionCheckTimeout = 5 * time.Second
+
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open(driverName, writeDSN(path))
+
+	writeDB, err := sql.Open(driverName, writeDSN(path))
 	if err != nil {
 		return nil, err
 	}
-	// A single connection preserves transaction ordering within each process.
-	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+	writeDB.SetMaxOpenConns(1)
+	writeDB.SetMaxIdleConns(1)
+	fail := func(readDB *sql.DB, cause error) (*Store, error) {
+		if readDB != nil {
+			_ = readDB.Close()
+		}
+		_ = writeDB.Close()
+		return nil, cause
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), connectionCheckTimeout)
+	err = writeDB.PingContext(ctx)
+	cancel()
+	if err != nil {
+		return fail(nil, fmt.Errorf("ping app database writer: %w", err))
+	}
+	var journal string
+	if err := writeDB.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil {
+		return fail(nil, fmt.Errorf("read app database journal mode: %w", err))
+	}
+	if journal != "wal" {
+		return fail(nil, fmt.Errorf("app database requires WAL mode, got %q", journal))
+	}
+	var foreignKeys, busyTimeout int
+	if err := writeDB.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+		return fail(nil, fmt.Errorf("read app database foreign_keys: %w", err))
+	}
+	if err := writeDB.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		return fail(nil, fmt.Errorf("read app database busy_timeout: %w", err))
+	}
+	if foreignKeys != 1 || busyTimeout < 5000 {
+		return fail(nil, fmt.Errorf("app database connection pragmas not applied: foreign_keys=%d busy_timeout=%d", foreignKeys, busyTimeout))
+	}
+
+	if _, err = writeDB.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, data BLOB NOT NULL, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS entries_kind_id ON entries(kind, id DESC);`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("open app database: %w", err)
+		return fail(nil, fmt.Errorf("open app database schema: %w", err))
 	}
-	return &Store{db: db}, nil
+
+	readDB, err := sql.Open(driverName, readDSN(path))
+	if err != nil {
+		return fail(nil, fmt.Errorf("open app database reader: %w", err))
+	}
+	maxOpen := runtime.NumCPU()
+	if maxOpen > 4 {
+		maxOpen = 4
+	}
+	if maxOpen < 1 {
+		maxOpen = 1
+	}
+	maxIdle := min(2, maxOpen)
+	readDB.SetMaxOpenConns(maxOpen)
+	readDB.SetMaxIdleConns(maxIdle)
+	readDB.SetConnMaxIdleTime(5 * time.Minute)
+	ctx, cancel = context.WithTimeout(context.Background(), connectionCheckTimeout)
+	err = readDB.PingContext(ctx)
+	cancel()
+	if err != nil {
+		return fail(readDB, fmt.Errorf("ping app database reader: %w", err))
+	}
+	var queryOnly int
+	if err := readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil {
+		return fail(readDB, fmt.Errorf("read app database query_only: %w", err))
+	}
+	if queryOnly != 1 {
+		return fail(readDB, fmt.Errorf("app database reader must be query-only, got %d", queryOnly))
+	}
+	return &Store{writeDB: writeDB, readDB: readDB}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	return errors.Join(s.readDB.Close(), s.writeDB.Close())
+}
+
 func (s *Store) Put(key string, value []byte) error {
 	if value == nil {
 		value = []byte{}
 	}
-	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	_, err := s.writeDB.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
 }
 
@@ -53,33 +125,36 @@ func (s *Store) PutIfAbsent(key string, value []byte) (bool, error) {
 	if value == nil {
 		value = []byte{}
 	}
-	result, err := s.db.Exec(`INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)`, key, value)
+	result, err := s.writeDB.Exec(`INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)`, key, value)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
 	return n == 1, err
 }
+
 func (s *Store) Get(key string) ([]byte, error) {
 	var b []byte
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&b)
+	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return b, err
 }
+
 func (s *Store) Append(kind string, value []byte) error {
 	if value == nil {
 		value = []byte{}
 	}
-	_, err := s.db.Exec(`INSERT INTO entries(kind,data,created_at) VALUES(?,?,?)`, kind, value, time.Now().UTC().Format(time.RFC3339Nano))
+	_, err := s.writeDB.Exec(`INSERT INTO entries(kind,data,created_at) VALUES(?,?,?)`, kind, value, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
+
 func (s *Store) List(kind string, limit int) ([]Entry, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT id,kind,data,created_at FROM entries WHERE kind=? ORDER BY id DESC LIMIT ?`, kind, limit)
+	rows, err := s.readDB.Query(`SELECT id,kind,data,created_at FROM entries WHERE kind=? ORDER BY id DESC LIMIT ?`, kind, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +192,7 @@ func (s *Store) ImportLegacyLog(path string) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.writeDB.Begin()
 	if err != nil {
 		return err
 	}
