@@ -14,7 +14,7 @@ import (
 
 func schemaTestDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(driverName, writeDSN(path))
 	if err != nil {
 		t.Fatal(err)
 	}
