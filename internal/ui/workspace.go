@@ -171,7 +171,7 @@ func (ws *Workspace) openWorkspace() {
 	var selected = -1
 	var list *widget.List
 	var openButton *widget.Button
-	d := dialog.NewCustom("打开工作区", "取消", nil, ws.win)
+	var d *dialog.CustomDialog
 
 	list = widget.NewList(
 		func() int { return len(recent) },
