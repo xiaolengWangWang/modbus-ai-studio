@@ -18,7 +18,18 @@ func queryRecorder(t testing.TB) *Recorder {
 		t.Fatal(err)
 	}
 	r := &Recorder{db: db, root: path, path: path, sessions: make(map[int64]sessionRecord)}
-	t.Cleanup(func() { r.db.Close() })
+	t.Cleanup(func() {
+		if r.readDB != nil {
+			if err := r.readDB.Close(); err != nil {
+				t.Errorf("close recorder read pool: %v", err)
+			}
+		}
+		if r.db != nil {
+			if err := r.db.Close(); err != nil {
+				t.Errorf("close recorder writer: %v", err)
+			}
+		}
+	})
 	return r
 }
 
