@@ -58,7 +58,10 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				ws.setNetworkTarget(target)
 				ws.timeoutE.SetText("1500")
 				ws.win.Resize(fyne.NewSize(960, 620))
-				captureConnectionBar(t, ws, "connection-"+tc.name+"-before")
+				before := captureConnectionBar(t, ws, "connection-"+tc.name+"-before")
+				assertReadableConnectionText(t, before, ws.targetIP, "IP before connecting")
+				assertReadableConnectionText(t, before, ws.targetPort, "Port before connecting")
+				assertReadableConnectionText(t, before, ws.timeoutE, "timeout before connecting")
 				ws.connect()
 			})
 			waitFor(t, 5*time.Second, "connected", func() bool { return ws.session != nil })
@@ -231,7 +234,6 @@ func connectionTextContrast(a, b color.NRGBA) float64 {
 	return (max(x, y) + .05) / (min(x, y) + .05)
 }
 
-
 // The connection-field palette must meet the same contrast requirement for
 // both enabled and locked values, including against translucent input fills.
 func TestConnectionParameterPaletteContrast(t *testing.T) {
@@ -247,4 +249,26 @@ func TestConnectionParameterPaletteContrast(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Rechecking the bar or locking a session does not replace its theme scopes.
+// Fyne rebuilds the font cache for each new ThemeOverride scope.
+func TestConnectionBarKeepsThemeScopesWhenLocking(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		entries := []*widget.Entry{ws.targetIP, ws.targetPort, ws.timeoutE}
+		scopes := make([]fyne.Theme, len(entries))
+		for i, entry := range entries {
+			scopes[i] = theme.CurrentForWidget(entry)
+		}
+		ws.setInputsEnabled(false)
+		ws.refreshConnectionBar()
+		ws.setInputsEnabled(true)
+		ws.refreshConnectionBar()
+		for i, entry := range entries {
+			if theme.CurrentForWidget(entry) != scopes[i] {
+				t.Errorf("connection field %d changed theme scope without a layout change", i)
+			}
+		}
+	})
 }

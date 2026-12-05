@@ -635,9 +635,10 @@ func (ws *Workspace) refreshStatus() {
 	if ws.snapshotError != "" {
 		state += " · 工作区保存失败：" + ws.snapshotError
 	}
-	if ws.connState != nil {
+	if ws.connState != nil && (ws.connState.Text != state || ws.connState.Importance != importance) {
 		ws.connState.Importance = importance
 		ws.connState.SetText(state)
+		ws.relayoutConnectionBar()
 	}
 	pts := ""
 	if n := len(ws.points); n > 0 {

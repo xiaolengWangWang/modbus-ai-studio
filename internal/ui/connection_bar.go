@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 )
@@ -38,25 +39,37 @@ func (ws *Workspace) refreshConnectionBar() {
 		if field.visible != field.obj.Visible() {
 			if field.visible {
 				field.obj.Show()
-				refreshConnectionParameterThemes(field.obj)
 			} else {
 				field.obj.Hide()
 			}
 		}
 	}
-	if ws.bar != nil && ws.win.Content() != nil {
-		ws.win.Content().Refresh()
-	}
+	ws.relayoutConnectionBar()
 }
 
-// Reapply theme overrides when fields return after switching protocols.
-func refreshConnectionParameterThemes(obj fyne.CanvasObject) {
-	switch o := obj.(type) {
-	case *container.ThemeOverride:
-		o.Refresh()
-	case *fyne.Container:
-		for _, child := range o.Objects {
-			refreshConnectionParameterThemes(child)
+// Resize only the toolbar containers, preserving the scoped widget themes.
+// Container.Refresh walks all its children and re-registers every scoped
+// theme, invalidating their font caches even on a simple label change.
+func (ws *Workspace) relayoutConnectionBar() {
+	if ws.bar == nil {
+		return
+	}
+	root, ok := ws.win.Content().(*fyne.Container)
+	if !ok || root.Layout == nil {
+		return
+	}
+	root.Layout.Layout(root.Objects, root.Size())
+	var layout func(*fyne.Container)
+	layout = func(c *fyne.Container) {
+		if c.Layout != nil {
+			c.Layout.Layout(c.Objects, c.Size())
+		}
+		for _, child := range c.Objects {
+			if c, ok := child.(*fyne.Container); ok && c.Visible() {
+				layout(c)
+			}
 		}
 	}
+	layout(ws.bar)
+	canvas.Refresh(root)
 }
