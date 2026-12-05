@@ -12,7 +12,7 @@ import (
 const SchemaVersion int64 = 1
 
 var (
-	ErrLegacySchema = errors.New("unversioned legacy SQLite schema is not migrated automatically")
+	ErrLegacySchema = errors.New("previous-format SQLite database is unsupported by v1.6; create a new database")
 	ErrSchemaTooNew = errors.New("SQLite schema version is newer than this application supports")
 	ErrInvalidSchema = errors.New("SQLite v1.6 schema is incomplete or invalid")
 )
