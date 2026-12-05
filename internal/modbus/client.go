@@ -209,6 +209,11 @@ func (c *Client) emit(p Packet) {
 }
 
 func (c *Client) roundTrip(ctx context.Context, req Request, id *requestIdentity) (*Response, error) {
+	// RTU/ASCII address zero is broadcast and cannot return read data.
+	// Reject before sending, including RTU/ASCII encapsulated in TCP.
+	if req.Slave == 0 && !c.opts.Mode.mbap() && req.Function.IsRead() {
+		return nil, fmt.Errorf("%w：广播地址 0 不支持读取", ErrInvalidRequest)
+	}
 	pdu, err := req.PDU()
 	if err != nil {
 		return nil, err

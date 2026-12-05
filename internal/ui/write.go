@@ -510,7 +510,9 @@ func (ws *Workspace) showReport(spec writeSpec, rep control.Report) {
 	changed := len(rep.Readbacks) > 0 && rep.OriginalRegs != nil
 	if changed {
 		last := rep.Readbacks[len(rep.Readbacks)-1]
-		changed = last.Err != nil || spec.showRegs(last.Registers, t.ReadOrder, last.Value) != original
+		// A failed readback is not evidence that a device changed.
+		// Ask the operator to read again instead of offering a blind restore.
+		changed = last.Err == nil && spec.showRegs(last.Registers, t.ReadOrder, last.Value) != original
 	}
 	if rep.Result == control.ResultPass || !changed || ws.writeSessionError(spec.owner) != nil {
 		d := dialog.NewCustom("控制验证 · "+spec.title, "关闭", content, ws.win)

@@ -160,6 +160,9 @@ func (t Target) read(ctx context.Context, c *modbus.Client, group string, before
 		if err != nil {
 			return nil, 0, err
 		}
+		if resp == nil || len(resp.Bits) != 1 {
+			return nil, 0, fmt.Errorf("%w：线圈回读数量不正确", modbus.ErrMalformed)
+		}
 		if resp.Bits[0] {
 			return []uint16{1}, 1, nil
 		}
@@ -169,6 +172,9 @@ func (t Target) read(ctx context.Context, c *modbus.Client, group string, before
 		Address: t.Address, Quantity: uint16(t.Type.Registers())})
 	if err != nil {
 		return nil, 0, err
+	}
+	if resp == nil || len(resp.Registers) != t.Type.Registers() {
+		return nil, 0, fmt.Errorf("%w：寄存器回读数量不正确", modbus.ErrMalformed)
 	}
 	if b, ok := t.bit(); ok {
 		return resp.Registers, float64(resp.Registers[0] >> b & 1), nil
@@ -215,6 +221,39 @@ func (t Target) same(got []uint16, o modbus.ByteOrder, want []uint16, wantOrder 
 	return err1 == nil && err2 == nil && math.Abs(a-b) <= math.Max(math.Abs(b)*1e-6, 1e-6)
 }
 
+// validateControl prevents malformed or unconfirmable writes before any I/O.
+// For restore, a bit target carries the entire original register rather than 0/1.
+func validateControl(ctx context.Context, c *modbus.Client, t Target, regs []uint16, restore bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c == nil {
+		return errors.New("设备未连接")
+	}
+	if t.Slave == 0 && c.Mode() != modbus.ModeTCP {
+		return errors.New("广播地址 0 无法读取原值及回读验证，禁止验证写入或恢复")
+	}
+	n := t.Type.Registers()
+	if t.coil() {
+		n = 1
+		if t.Bit != nil || (t.Function != 0 && t.Function != modbus.FuncWriteSingleCoil && t.Function != modbus.FuncWriteMultipleCoils) {
+			return errors.New("线圈控制配置无效")
+		}
+	} else if t.Function != 0 && t.Function != modbus.FuncWriteSingleRegister && t.Function != modbus.FuncWriteMultipleRegisters {
+		return errors.New("寄存器控制功能码无效")
+	}
+	if b, ok := t.bit(); ok && (b < 0 || b > 15 || n != 1) {
+		return errors.New("寄存器位索引或数据类型无效")
+	}
+	if n < 1 || len(regs) != n || int(t.Address)+n > 65536 {
+		return errors.New("控制数据长度或地址范围无效")
+	}
+	if (t.coil() || (t.Bit != nil && !restore)) && regs[0] > 1 {
+		return errors.New("线圈或位控制只允许 0 或 1")
+	}
+	return nil
+}
+
 // Verify 读原值、写入 regs（Encode / EncodeText 的结果）、按 schedule 多次回读并判定（设计文档 11.4、11.5）。
 // 不自动恢复原值。
 func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, schedule []time.Duration) Report {
@@ -222,14 +261,26 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		schedule = DefaultSchedule
 	}
 	rep := Report{Written: regs}
-	if len(regs) == 0 {
-		rep.Result, rep.Hint = ResultProtocolError, "没有要写入的值"
+	if err := validateControl(ctx, c, t, regs, false); err != nil {
+		rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, err.Error(), err
 		return rep
+	}
+	for i, at := range schedule {
+		if at < 0 || (i > 0 && at < schedule[i-1]) {
+			rep.Result, rep.Hint = ResultProtocolError, "回读时间表必须非负且按顺序排列"
+			rep.WriteErr = errors.New(rep.Hint)
+			return rep
+		}
 	}
 	if _, isBit := t.bit(); t.coil() || isBit {
 		rep.Target = float64(min(regs[0], 1))
 	} else if raw, err := modbus.DecodeRaw(t.Type, t.EncodeOrder(), regs); err == nil {
 		rep.Target = t.Scaling.Engineering(raw)
+		if math.IsNaN(rep.Target) || math.IsInf(rep.Target, 0) {
+			rep.Result, rep.Hint = ResultProtocolError, "禁止写入 NaN 或无穷大"
+			rep.WriteErr = errors.New(rep.Hint)
+			return rep
+		}
 	} else {
 		rep.Result, rep.Hint = ResultProtocolError, err.Error()
 		return rep
@@ -242,6 +293,10 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		return rep
 	}
 	rep.OriginalRegs, rep.Original = orig, origVal
+	if err := ctx.Err(); err != nil {
+		rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, "写入前已取消", err
+		return rep
+	}
 	if b, ok := t.bit(); ok {
 		rep.Written = []uint16{withBit(orig[0], b, regs[0] != 0)} // 只改这一位，其他位按刚读到的写回
 	}
@@ -283,6 +338,9 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 }
 
 func classify(t Target, rep Report) (Result, string) {
+	if len(rep.Readbacks) == 0 {
+		return ResultUnknown, "没有有效回读，无法判断设备是否执行"
+	}
 	isTarget := func(rb Readback) bool {
 		return rb.Err == nil && t.same(rb.Registers, t.ReadOrder, rep.Written, t.EncodeOrder())
 	}
@@ -307,10 +365,10 @@ func classify(t Target, rep Report) (Result, string) {
 		return ResultNotApplied, "回读一直是原值。可能原因：写入地址不对、点位只读、设备处于本地模式或有联锁条件"
 	case isTarget(first) && isOriginal(last):
 		return ResultOverwritten, "写入已生效但随后被改回，疑似 PLC 程序或设备逻辑覆盖了该值"
-	case last.Err != nil && rep.WriteErr != nil:
-		return ResultUnknown, "写入超时且回读失败，无法判断设备是否执行"
+	case last.Err != nil:
+		return ResultUnknown, "最后一次回读失败，无法确认设备当前值；请重新读取，不要盲目重发控制"
 	}
-	if last.Err != nil || t.coil() || t.Bit != nil {
+	if t.coil() || t.Bit != nil {
 		return ResultMismatch, "疑似数据类型、Scale 或地址配置错误"
 	}
 	// 值变了但不等于目标：尝试其他字节序，找出是不是写入字节序与采集不一致
@@ -338,8 +396,31 @@ func classify(t Target, rep Report) (Result, string) {
 	return ResultMismatch, "疑似数据类型、Scale 或地址配置错误"
 }
 
-// Restore 按读到的原始寄存器逐位写回原值。
+// Restore 恢复原值并回读确认；按位恢复只修改目标位。
+// FC06 读改写仍非原子操作，无法排除 PLC 或其他主站同时更新。
 func Restore(ctx context.Context, c *modbus.Client, t Target, original []uint16) error {
+	if err := validateControl(ctx, c, t, original, true); err != nil {
+		return err
+	}
 	t.WriteOrder = t.ReadOrder
-	return t.write(ctx, c, original, "")
+	written := append([]uint16(nil), original...)
+	group := rand.Text()
+	if b, ok := t.bit(); ok {
+		current, _, err := t.read(ctx, c, group, true)
+		if err != nil {
+			return fmt.Errorf("恢复前读取失败：%w", err)
+		}
+		written[0] = withBit(current[0], b, original[0]>>b&1 != 0)
+	}
+	if err := t.write(ctx, c, written, group); err != nil {
+		return err
+	}
+	got, _, err := t.read(ctx, c, group, false)
+	if err != nil {
+		return fmt.Errorf("恢复请求已发送，但回读失败：%w", err)
+	}
+	if !t.same(got, t.ReadOrder, original, t.ReadOrder) {
+		return errors.New("恢复请求已发送，但回读值与原值不一致")
+	}
+	return nil
 }
