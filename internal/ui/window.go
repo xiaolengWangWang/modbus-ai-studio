@@ -2,9 +2,11 @@ package ui
 
 import (
 	"math"
+	"runtime"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/dialog"
 
 	"modbus-ai-studio/platform"
 )
@@ -115,7 +117,7 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 	ws.detailsItem = fyne.NewMenuItem("通信报文与解析面板", func() { ws.setDetailsShown(!ws.detailsSplit.Visible()) })
 	ws.detailsItem.Checked = ws.detailsSplit.Visible()
 	ws.detailsItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyJ, Modifier: fyne.KeyModifierShortcutDefault}
-	return fyne.NewMenu("视图", ws.detailsItem, fyne.NewMenuItemSeparator(), closeToTray, fyne.NewMenuItemSeparator(),
+	items := []*fyne.MenuItem{ws.detailsItem, fyne.NewMenuItemSeparator(), closeToTray, fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("恢复默认窗口大小与布局", func() {
 			workW, workH := platform.WorkArea()
 			ws.win.Resize(fitWorkspaceSize(defaultWorkspaceSize, workW, workH, ws.win.Canvas().Scale()))
@@ -125,7 +127,37 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 			ws.mainSplit.SetOffset(defaultReadShare)
 			ws.detailsSplit.SetOffset(0.58)
 			ws.win.CenterOnScreen()
-		}))
+		})}
+	if runtime.GOOS == "windows" {
+		items = append([]*fyne.MenuItem{ws.windowsAppearanceMenu(), fyne.NewMenuItemSeparator()}, items...)
+	}
+	return fyne.NewMenu("视图", items...)
+}
+
+func (ws *Workspace) windowsAppearanceMenu() *fyne.MenuItem {
+	selected := platform.WindowsAppearance(ws.app)
+	items := make([]*fyne.MenuItem, 0, len(platform.WindowsAppearanceOptions()))
+	for _, option := range platform.WindowsAppearanceOptions() {
+		item := fyne.NewMenuItem(option.Label, func() {
+			if platform.WindowsAppearance(ws.app) == option.ID {
+				return
+			}
+			platform.SaveWindowsAppearance(ws.app, option.ID)
+			if ws.desktop != nil {
+				for _, w := range ws.desktop.workspaces {
+					w.setMenu()
+				}
+			} else {
+				ws.setMenu()
+			}
+			dialog.ShowInformation("主题已保存", "下次启动程序时生效。当前采集和控制连接不会中断。", ws.win)
+		})
+		item.Checked = selected == option.ID
+		items = append(items, item)
+	}
+	menu := fyne.NewMenuItem("主题（下次启动生效）", nil)
+	menu.ChildMenu = fyne.NewMenu("主题", items...)
+	return menu
 }
 
 // refreshDetailsToggle synchronizes the always-visible footer command.
