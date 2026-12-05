@@ -560,7 +560,10 @@ func (r *Recorder) insertBatch(batch []item) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%w: %v", ErrCommitOutcomeUnknown, err)
+	}
+	return nil
 }
 
 // Anomaly 是 anomalies 表的一行：一条异常收发和同一请求发出的请求帧。
