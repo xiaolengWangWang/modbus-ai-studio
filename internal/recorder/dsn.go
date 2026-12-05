@@ -18,3 +18,9 @@ func fileURI(path string) string {
 	}
 	return (&url.URL{Scheme: "file", Path: path}).String()
 }
+
+// snapshotDSN keeps the source read-only while allowing VACUUM INTO to write
+// the independent destination file. query_only=ON would block VACUUM INTO.
+func snapshotDSN(path string) string {
+	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)"
+}
