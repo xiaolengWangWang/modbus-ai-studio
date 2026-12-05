@@ -18,7 +18,7 @@ import (
 
 func TestCaptureRoundTripRotationAndBackpressure(t *testing.T) {
 	advance := fakeDay(t, time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC))
-	r, err := open(filepath.Join(t.TempDir(), "packets.sqlite3"), true, 1)
+	r, err := open(filepath.Join(t.TempDir(), "packets.sqlite3"), true, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
