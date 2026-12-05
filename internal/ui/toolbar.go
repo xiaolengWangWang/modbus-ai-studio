@@ -195,9 +195,16 @@ func (toolbarLayout) MinSize(rows []fyne.CanvasObject) fyne.Size {
 // workspaceLayout measures the toolbar at the current width before assigning
 // remaining space to registers and communication details.
 type workspaceLayout struct {
-	bar     *fyne.Container
-	details *container.Split
+	bar        *fyne.Container
+	details    *container.Split
+	navigation *container.Scroll
 }
+
+// The tool rail is optional: keep the original full-width data area on compact
+// engineering laptops, remote desktop sessions and high-DPI displays.
+const workspaceRailWidth float32 = 184
+const workspaceRailMinWidth float32 = 1240
+const workspaceRailMinHeight float32 = 640
 
 func orientDetailSplit(split *container.Split, width float32) {
 	horizontal := width >= 760
@@ -210,7 +217,6 @@ func orientDetailSplit(split *container.Split, width float32) {
 func (l workspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	pad := theme.Padding()
 	width := max(0, size.Width-2*pad)
-	orientDetailSplit(l.details, width)
 	top := toolbarHeight(l.bar.Objects, width)
 	status := objects[1].MinSize().Height
 	objects[0].Move(fyne.NewPos(pad, pad))
@@ -218,13 +224,31 @@ func (l workspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	objects[1].Move(fyne.NewPos(pad, max(top+pad, size.Height-status)))
 	objects[1].Resize(fyne.NewSize(width, status))
 	main := objects[2]
-	recheckDetails := main.Size().Width != width && l.details.Visible()
+	bodyY := top + 2*pad
+	bodyHeight := max(0, size.Height-top-status-3*pad)
+	mainX, mainWidth := pad, width
+	if l.navigation != nil {
+		wide := width >= workspaceRailMinWidth && size.Height >= workspaceRailMinHeight && bodyHeight >= 360
+		if wide {
+			if !l.navigation.Visible() {
+				l.navigation.Show()
+			}
+			l.navigation.Move(fyne.NewPos(pad, bodyY))
+			l.navigation.Resize(fyne.NewSize(workspaceRailWidth, bodyHeight))
+			mainX += workspaceRailWidth + pad
+			mainWidth -= workspaceRailWidth + pad
+		} else if l.navigation.Visible() {
+			l.navigation.Hide()
+		}
+	}
+	orientDetailSplit(l.details, mainWidth)
+	recheckDetails := main.Size().Width != mainWidth && l.details.Visible()
 	var previousMinHeight float32
 	if recheckDetails {
 		previousMinHeight = l.details.MinSize().Height
 	}
-	main.Move(fyne.NewPos(pad, top+2*pad))
-	main.Resize(fyne.NewSize(width, max(0, size.Height-top-status-3*pad)))
+	main.Move(fyne.NewPos(mainX, bodyY))
+	main.Resize(fyne.NewSize(mainWidth, bodyHeight))
 	// The split measures its children before resizing them. Recheck if the packet
 	// toolbar gained or lost wrapped rows at the new width.
 	if recheckDetails && previousMinHeight != l.details.MinSize().Height {

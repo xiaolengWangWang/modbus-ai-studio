@@ -95,6 +95,7 @@ type Workspace struct {
 	tcpBox        *fyne.Container
 	serBox        *fyne.Container
 	bar           *fyne.Container
+	navigation    *workspaceNavigation
 	pauseAllBtn   *widget.Button
 	readOnlyCheck *widget.Check
 
@@ -422,7 +423,8 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	main.Offset = 0.72
 	ws.mainSplit, ws.detailsSplit = main, bottom
 	ws.inspect.collapseIfEmpty()
-	return container.New(workspaceLayout{bar: ws.bar, details: bottom}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main)
+	ws.navigation = ws.buildWorkspaceNavigation()
+	return container.New(workspaceLayout{bar: ws.bar, details: bottom, navigation: ws.navigation.root}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main, ws.navigation.root)
 }
 
 // setMenu 设置菜单和快捷键（macOS 用 ⌘，Windows、Linux 用 Ctrl）。Fyne 先按主菜单匹配快捷键，
@@ -579,6 +581,9 @@ func (ws *Workspace) refreshStatus() {
 	}
 	ws.mdi.refreshTabs() // 读取失败的窗口在标签上标红
 	state, importance := ws.connectionState()
+	if ws.navigation != nil {
+		ws.navigation.refresh(ws, state, importance)
+	}
 	if e := preferenceErrorText(); e != "" {
 		state += " · 设置保存或读取失败：" + e
 	}

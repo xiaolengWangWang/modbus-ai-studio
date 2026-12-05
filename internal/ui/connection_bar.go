@@ -102,6 +102,13 @@ func (ws *Workspace) moreToolsButton() *widget.Button {
 			fyne.NewMenuItem("导入点表…", ws.importPoints),
 			fyne.NewMenuItem("自定义请求…", ws.openRequestTool),
 			fyne.NewMenuItem("历史记录…", ws.openHistory),
+			fyne.NewMenuItemSeparator(),
+			fyne.NewMenuItem("打开工作区…", ws.openWorkspace),
+			fyne.NewMenuItem("保存工作区", ws.saveWorkspace),
+			fyne.NewMenuItem("功能码 / 数据类型…", func() { ws.openTypeTool(ws.current()) }),
+			fyne.NewMenuItem("AI 诊断助手…", ws.inspect.openAI),
+			fyne.NewMenuItem("通信报文", func() { ws.showWorkspaceDetail(0) }),
+			fyne.NewMenuItem("运行日志", func() { ws.showWorkspaceDetail(1) }),
 		)
 		pos := ws.app.Driver().AbsolutePositionForObject(button)
 		widget.ShowPopUpMenuAtPosition(menu, ws.win.Canvas(), fyne.NewPos(pos.X, pos.Y+button.Size().Height))
