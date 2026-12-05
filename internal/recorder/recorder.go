@@ -399,7 +399,7 @@ func (r *Recorder) loop() {
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	var batch []item
-	var captureBytes int
+	var batchBytes int
 	failed := false
 	flush := func() {
 		if len(batch) == 0 || failed {
@@ -428,7 +428,7 @@ func (r *Recorder) loop() {
 		r.Committed.Add(int64(len(batch)))
 		clear(batch)
 		batch = batch[:0]
-		captureBytes = 0
+		batchBytes = 0
 	}
 	for {
 		select {
@@ -446,10 +446,11 @@ func (r *Recorder) loop() {
 			}
 			if it.capture != nil {
 				<-r.captureSlots
-				captureBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
+				batchBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
 			}
+			if it.capture == nil { batchBytes += len(it.p.Raw) }
 			batch = append(batch, it)
-			if !failed && (len(batch) >= 100 || captureBytes >= 1<<20) {
+			if !failed && (len(batch) >= 100 || batchBytes >= 1<<20) {
 				flush()
 			}
 		case <-tick.C:
