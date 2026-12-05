@@ -17,6 +17,8 @@ Windows 基准包括标准版和兼容版。Linux Web 是在网关或服务器�
 | Windows API Key 的 DPAPI 持久加密 | 支持 | 支持 | 未提供 | 当前 Web 版没有 AI 凭据功能 | 暂缓 | `internal/ai/credentials_windows.go`、`internal/web/server.go` |
 | Windows 7/8/8.1 兼容和 Mesa 软件渲染 | 不提供 | 支持 | 不适用 | Linux Web 不运行 Windows 桌面图形界面 | 不适用 | `build/windows.sh`、`build/linux-web.sh` |
 
+| 紧凑桌面 GUI、报文折叠、逐请求耗时及分列日志 | 支持 | 支持 | 本次未改造 Web 界面 | 浏览器与桌面布局独立 | 暂缓 | `internal/ui/traffic.go`、`internal/ui/faultlog.go`、`internal/web/static/app.js` |
+
 ## 本版独有或平台特有
 
 - 支持最多 100 个独立读取窗口，可按名称、站号和地址检索，每页展示 12 个。窗口切换不影响后台读取。同一设备连接上的请求依次处理。依据：`internal/web/api.go`、`internal/web/static/app.js`、`internal/modbus/client.go`。

@@ -17,6 +17,8 @@ Windows 基准同时包括标准版和兼容版；两者使用同一套核心功
 | 自带 Mesa 软件 OpenGL 渲染 | 不提供 | 支持 | 未提供 | Mesa DLL 为 Windows 兼容版专用 | 不适用 | `build/windows.sh`、`platform/windows.go` |
 | 程序目录 `data` 便携数据模式 | 不提供 | 支持 | 未提供 | 由 Windows 兼容版启动逻辑设置 | 暂缓 | `platform/windows.go`、`platform/other.go` |
 
+| 紧凑桌面 GUI、报文折叠、逐请求耗时及分列日志 | 支持 | 支持 | 共用桌面实现，待本版本 CI 验收 | 同一套 Fyne 界面 | 不适用 | `internal/ui/traffic.go`、`internal/ui/faultlog.go`、`platform/theme.go` |
+
 ## 本版独有或平台特有
 
 - 提供 Intel 与 Apple Silicon 原生 DMG 和 `.app`，使用 macOS ad-hoc 签名；Windows 两版是 x64 绿色版 zip。依据：`build/macos.sh`、`build/windows.sh`。

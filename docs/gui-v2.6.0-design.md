@@ -10,4 +10,4 @@ Keep one workspace and the existing read/write interaction. Do not add a sidebar
 - Collapsible bottom area, draggable splitter and remembered visibility. Shared field inspector and unchanged recording/protocol paths.
 - Preserve existing keyboard shortcuts, Chinese fonts, theme contrast and DPI scaling.
 
-Acceptance: existing regression suite plus live-tab isolation, fold/unfold buffering, menu reachability, visible endpoint text and online timeout changes. Confirm real Windows/macOS snapshots before release. Target version only; application release version remains unchanged until acceptance.
+Acceptance: existing regression suite plus live-tab isolation, fold/unfold buffering, menu reachability, visible endpoint text and online timeout changes. Confirm real Windows/macOS snapshots before release. Release candidate uses version 2.6.0. Publication requires successful CI, packaging, checksum validation and release verification.
