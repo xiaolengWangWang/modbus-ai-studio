@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"modbus-ai-studio/internal/modbus"
+
+	"modernc.org/sqlite"
 )
 
 func TestFileURIUsesAbsoluteEscapedPaths(t *testing.T) {
