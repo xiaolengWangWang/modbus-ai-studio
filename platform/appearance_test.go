@@ -109,3 +109,18 @@ func TestWindowsAppearanceFollowsSystemVariant(t *testing.T) {
 		t.Fatal("Windows palette identification must not include unmodified themes")
 	}
 }
+
+// Avoid pure-white panels, pure-black panels and pure black/white main ink.
+// This is a palette guard, not a claim about a monitor's actual luminance.
+func TestWindowsAppearanceLowGlarePalette(t *testing.T) {
+	for id, p := range appearancePalettes {
+		for _, v := range []uint32{p.background, p.input, p.header, p.button, p.foreground} {
+			if v == 0x000000 || v == 0xFFFFFF {
+				t.Errorf("%s contains a pure black/white surface or main text", id)
+			}
+		}
+		if p.background == p.input || p.input == p.header || p.input == p.button {
+			t.Errorf("%s loses visual separation between field and workspace", id)
+		}
+	}
+}

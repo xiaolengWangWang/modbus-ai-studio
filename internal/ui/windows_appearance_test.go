@@ -7,6 +7,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 
 	"modbus-ai-studio/platform"
 )
@@ -27,6 +28,14 @@ func TestWindowsAppearanceConnectionScreenshots(t *testing.T) {
 				ws.setInputsEnabled(false)
 				if !ws.targetIP.Disabled() || !ws.targetPort.Disabled() || ws.timeoutE.Disabled() {
 					t.Fatal("theme changed connection lock semantics")
+				}
+				th := ws.app.Settings().Theme()
+				v := ws.app.Settings().ThemeVariant()
+				input := connectionParameterTheme{th}
+				for _, name := range []fyne.ThemeColorName{theme.ColorNameForeground, theme.ColorNameDisabled} {
+					if input.Color(name, v) != th.Color(theme.ColorNameForeground, v) {
+						t.Fatalf("%s input text no longer matches the low-glare palette", option.ID)
+					}
 				}
 				img := captureConnectionBar(t, ws, "windows-appearance-"+option.ID)
 				assertReadableConnectionText(t, img, ws.targetIP, option.ID+" IP")

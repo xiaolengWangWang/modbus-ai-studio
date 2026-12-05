@@ -434,8 +434,12 @@ func (th connectionParameterTheme) Color(name fyne.ThemeColorName, variant fyne.
 	case theme.ColorNameInputBackground:
 		return bg
 	case theme.ColorNameForeground, theme.ColorNameDisabled:
-		// Choose the stronger of black and white using relative luminance.
-		// This also preserves legibility in custom light/dark themes.
+		// The Windows palette already verifies readable, low-glare ink
+		// against its input surface. Keep that ink for both locked and
+		// editable values instead of substituting pure black or white.
+		if platform.HasWindowsAppearance(th.Theme) {
+			return th.Theme.Color(theme.ColorNameForeground, variant)
+		}
 		return contrastForeground(bg)
 	default:
 		return th.Theme.Color(name, variant)
