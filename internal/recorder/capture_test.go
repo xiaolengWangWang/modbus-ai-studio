@@ -179,7 +179,7 @@ func TestCompactPacketCodecs(t *testing.T) {
 func TestPollingArchiveSize(t *testing.T) {
 	for _, connections := range []int{1, 20} {
 		dir := t.TempDir()
-		r, err := open(filepath.Join(dir, "packets.sqlite3"), false, 10000)
+		r, err := open(filepath.Join(dir, "packets.sqlite3"), false, 20000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +200,7 @@ func TestPollingArchiveSize(t *testing.T) {
 						p.Time = p.Time.Add(20 * time.Microsecond)
 					}
 					p.Raw = modbus.EncodeADU(p.Mode, p.Slave, p.TxID, pdu)
-					r.Record(id, p)
+					if err := r.Record(id, p); err != nil { t.Fatal(err) }
 					if err := r.Capture(id, p.ConnectionID, transport.CaptureRecord{Time: p.Time, Layer: "APP", Direction: string(p.Dir), OriginalLength: len(p.Raw), Raw: p.Raw}); err != nil {
 						t.Fatal(err)
 					}
