@@ -242,6 +242,32 @@ func TestCaptureQueueFull(t *testing.T) {
 	}
 }
 
+func TestWriteFailureStopsAcceptanceAndReportsUncommitted(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "failed.sqlite3"))
+	if err != nil { t.Fatal(err) }
+	id, err := r.StartSession(modbus.ModeTCP, "failure-test", 1)
+	if err != nil { t.Fatal(err) }
+	if _, err := r.db.Exec("CREATE TRIGGER reject_packets BEFORE INSERT ON packets BEGIN SELECT RAISE(ABORT,'simulated disk failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Record(id, modbus.Packet{Time: time.Now(), Mode: modbus.ModeTCP, Status: modbus.StatusSent}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for r.LastWriteError() == nil && time.Now().Before(deadline) { time.Sleep(10 * time.Millisecond) }
+	if r.LastWriteError() == nil { t.Fatal("writer did not report failure") }
+	if err := r.Record(id, modbus.Packet{}); !errors.Is(err, ErrWriteFailed) {
+		t.Fatalf("new record after write failure = %v", err)
+	}
+	if err := r.Close(); err == nil || !strings.Contains(err.Error(), "simulated disk failure") {
+		t.Fatalf("close should report retained batch failure: %v", err)
+	}
+	if r.Accepted.Load() != 1 || r.Committed.Load() != 0 || r.Uncommitted.Load() != 1 || r.RejectedWriteFailed.Load() != 1 {
+		t.Fatalf("accepted=%d committed=%d uncommitted=%d rejected_failed=%d",
+			r.Accepted.Load(), r.Committed.Load(), r.Uncommitted.Load(), r.RejectedWriteFailed.Load())
+	}
+}
+
 func TestOpenError(t *testing.T) {
 	if _, err := Open(filepath.Join(t.TempDir(), "no", "such", "dir", "p.db")); err == nil {
 		t.Error("目录不存在应报错")
