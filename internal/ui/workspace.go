@@ -190,7 +190,6 @@ func (ws *Workspace) openWorkspace() {
 			name.SetText(filepath.Base(recent[id]))
 			path.SetText(recent[id])
 			path.TextStyle = fyne.TextStyle{Italic: true}
-			path.Importance = widget.LowImportance
 			path.Refresh()
 		},
 	)
