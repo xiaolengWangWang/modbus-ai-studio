@@ -470,7 +470,7 @@ func (r *Recorder) loop() {
 			}
 			if it.capture == nil { batchBytes += len(it.p.Raw) }
 			batch = append(batch, it)
-			if !failed && (len(batch) >= 100 || batchBytes >= 1<<20) {
+			if !failed && (len(batch) >= 100 || batchBytes >= 16<<20) {
 				flush()
 			}
 		case <-tick.C:
