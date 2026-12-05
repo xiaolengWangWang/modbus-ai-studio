@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/transport"
 )
 
 func TestPacketConnectionIdentityAndLegacyDatabase(t *testing.T) {
@@ -213,27 +214,83 @@ func TestRecordAndRead(t *testing.T) {
 	}
 }
 
-// 即便缓冲只能容纳一条，通信高峰的全部记录也在 Close 返回前写出。
-func TestRecordBackpressure(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "p.db")
-	r, err := open(path, false, 1)
-	if err != nil {
+// 队列满时明确拒收新记录，且计入独立拒收计数。
+func TestRecordQueueFull(t *testing.T) {
+	r := &Recorder{ch: make(chan item, 1)}
+	if err := r.Record(1, modbus.Packet{}); err != nil {
 		t.Fatal(err)
 	}
-	id, err := r.StartSession(modbus.ModeTCP, "x", 1)
-	if err != nil {
+	if err := r.Record(1, modbus.Packet{}); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("queue full error = %v", err)
+	}
+	if r.Accepted.Load() != 1 || r.RejectedFull.Load() != 1 || r.Dropped.Load() != 1 {
+		t.Fatalf("queue counters accepted=%d rejected=%d dropped=%d", r.Accepted.Load(), r.RejectedFull.Load(), r.Dropped.Load())
+	}
+}
+
+func TestRecordControlResultReturnsQueueFull(t *testing.T) {
+	r := &Recorder{ch: make(chan item)}
+	if err := r.RecordControlResult(1, "connection", "group", "failed", "queue full"); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("control result queue full error = %v", err)
+	}
+	if r.RejectedFull.Load() != 1 { t.Fatalf("rejected_full=%d", r.RejectedFull.Load()) }
+}
+
+func TestCaptureQueueFull(t *testing.T) {
+	r := &Recorder{ch: make(chan item, 1), captureSlots: make(chan struct{}, 1)}
+	p := transport.CaptureRecord{Raw: []byte{1, 2, 3}}
+	if err := r.Capture(1, "test", p); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 10000 {
-		r.Record(id, modbus.Packet{Time: time.Now(), RequestID: uint64(i + 1), Dir: modbus.DirTX, Mode: modbus.ModeTCP, Status: modbus.StatusSent})
+	if err := r.Capture(1, "test", p); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("capture queue full error = %v", err)
 	}
-	if err := r.Close(); err != nil {
+	if r.Accepted.Load() != 1 || r.RejectedFull.Load() != 1 {
+		t.Fatalf("capture counters accepted=%d rejected=%d", r.Accepted.Load(), r.RejectedFull.Load())
+	}
+}
+
+func TestWriteFailureStopsAcceptanceAndReportsUncommitted(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "failed.sqlite3"))
+	if err != nil { t.Fatal(err) }
+	id, err := r.StartSession(modbus.ModeTCP, "failure-test", 1)
+	if err != nil { t.Fatal(err) }
+	if _, err := r.db.Exec("CREATE TRIGGER reject_packets BEFORE INSERT ON packets BEGIN SELECT RAISE(ABORT,'simulated disk failure'); END"); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := r.SessionsFile(path, 1)
-	if err != nil || len(sessions) != 1 || sessions[0].Packets != 10000 || r.Dropped.Load() != 0 {
-		t.Fatalf("incomplete batch: %+v dropped=%d err=%v", sessions, r.Dropped.Load(), err)
+	if err := r.Record(id, modbus.Packet{Time: time.Now(), Mode: modbus.ModeTCP, Status: modbus.StatusSent}); err != nil {
+		t.Fatal(err)
 	}
+	deadline := time.Now().Add(3 * time.Second)
+	for r.LastWriteError() == nil && time.Now().Before(deadline) { time.Sleep(10 * time.Millisecond) }
+	if r.LastWriteError() == nil { t.Fatal("writer did not report failure") }
+	if err := r.Record(id, modbus.Packet{}); !errors.Is(err, ErrWriteFailed) {
+		t.Fatalf("new record after write failure = %v", err)
+	}
+	if err := r.Close(); err == nil || !strings.Contains(err.Error(), "simulated disk failure") {
+		t.Fatalf("close should report retained batch failure: %v", err)
+	}
+	if r.Accepted.Load() != 1 || r.Committed.Load() != 0 || r.Uncommitted.Load() != 1 || r.RejectedWriteFailed.Load() != 1 {
+		t.Fatalf("accepted=%d committed=%d uncommitted=%d rejected_failed=%d",
+			r.Accepted.Load(), r.Committed.Load(), r.Uncommitted.Load(), r.RejectedWriteFailed.Load())
+	}
+}
+
+func TestCloseDrainAccountsForEveryAcceptedRecord(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "drain.sqlite3"))
+	if err != nil { t.Fatal(err) }
+	id, err := r.StartSession(modbus.ModeTCP, "drain-test", 1)
+	if err != nil { t.Fatal(err) }
+	const count = 250
+	for i := range count {
+		if err := r.Record(id, modbus.Packet{Time: time.Now(), RequestID: uint64(i+1), Mode: modbus.ModeTCP, Status: modbus.StatusSent}); err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+	}
+	if err := r.Close(); err != nil { t.Fatal(err) }
+	if got := r.Accepted.Load(); got != count { t.Fatalf("accepted=%d want=%d", got, count) }
+	if got := r.Committed.Load(); got != count { t.Fatalf("committed=%d want=%d", got, count) }
+	if got := r.Uncommitted.Load(); got != 0 { t.Fatalf("uncommitted=%d want=0", got) }
 }
 
 func TestOpenError(t *testing.T) {
@@ -287,5 +344,91 @@ func TestRunningSessions(t *testing.T) {
 	}
 	if err := r.EndSession(id); err != nil || r.Running(id) {
 		t.Errorf("结束后不应再是进行中：%v %v", r.Running(id), err)
+	}
+}
+
+func TestRecorderReadPoolProfilesAndRotation(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "packets.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.db == r.readDB {
+		t.Fatal("writer and reader must use separate database handles")
+	}
+	if maxOpen := r.readDB.Stats().MaxOpenConnections; maxOpen < 1 || maxOpen > 4 {
+		t.Fatalf("desktop reader max connections = %d, want 1..4", maxOpen)
+	}
+	var queryOnly int
+	if err := r.readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("desktop reader query_only = %d, err=%v", queryOnly, err)
+	}
+	if _, err := r.readDB.Exec("INSERT INTO sessions(id,started_at,protocol,target,window) VALUES(999,0,'MODBUS_TCP','readonly',1)"); err == nil {
+		t.Fatal("read-only recorder pool unexpectedly accepted a write")
+	}
+	id, err := r.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Log(id, Event{Kind: EventReadFail, Detail: "read pool visibility"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := r.Events(id)
+	if err != nil || len(events) != 1 || events[0].Detail != "read pool visibility" {
+		t.Fatalf("read pool did not observe committed event: %+v, %v", events, err)
+	}
+
+	oldPath := r.Path()
+	r.dbMu.Lock()
+	err = r.rotateLocked()
+	newPath := r.path
+	r.dbMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newPath == oldPath {
+		t.Fatal("rotation did not switch the active volume")
+	}
+	if err := r.readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("rotated reader query_only = %d, err=%v", queryOnly, err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	web, err := OpenDaily(filepath.Join(t.TempDir(), "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer web.Close()
+	if maxOpen := web.readDB.Stats().MaxOpenConnections; maxOpen < 1 || maxOpen > 8 {
+		t.Fatalf("web reader max connections = %d, want 1..8", maxOpen)
+	}
+	if err := web.readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("web reader query_only = %d, err=%v", queryOnly, err)
+	}
+}
+
+func TestRecorderReadPoolDoesNotBlockWrites(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "packets.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	r.readMu.RLock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		r.readMu.RUnlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		r.readMu.RUnlock()
+		t.Fatal("writer was blocked by a read-pool query lock")
 	}
 }

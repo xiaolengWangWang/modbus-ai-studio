@@ -166,12 +166,74 @@ func (ws *Workspace) openWorkspace() {
 	if ws.workspaceBusy {
 		return
 	}
-	showFileOpen(ws.win, "打开工作区（JSON）", []string{".json"}, func(rc fyne.URIReadCloser, err error) {
-		if err != nil || rc == nil {
+
+	recent := ws.recent()
+	var selected = -1
+	var list *widget.List
+	var openButton *widget.Button
+	var d *dialog.CustomDialog
+
+	list = widget.NewList(
+		func() int { return len(recent) },
+		func() fyne.CanvasObject {
+			return container.NewVBox(widget.NewLabel(""), widget.NewLabel(""))
+		},
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			row := obj.(*fyne.Container)
+			name := row.Objects[0].(*widget.Label)
+			path := row.Objects[1].(*widget.Label)
+			if id < 0 || id >= len(recent) {
+				name.SetText("")
+				path.SetText("")
+				return
+			}
+			name.SetText(filepath.Base(recent[id]))
+			path.SetText(recent[id])
+			path.TextStyle = fyne.TextStyle{Italic: true}
+			path.Truncation = fyne.TextTruncateEllipsis
+			path.Refresh()
+		},
+	)
+	list.OnSelected = func(id widget.ListItemID) {
+		if id < 0 || id >= len(recent) {
+			selected = -1
+			openButton.Disable()
 			return
 		}
-		ws.loadWorkspace(rc.URI().Path(), func() (io.ReadCloser, error) { return rc, nil }, nil)
+		selected = int(id)
+		openButton.Enable()
+	}
+	empty := widget.NewLabel("暂无最近打开的工作区。点击“浏览 JSON 文件”选择工作区。")
+	empty.Wrapping = fyne.TextWrapWord
+	empty.Hide()
+	if len(recent) == 0 {
+		empty.Show()
+		list.Hide()
+	}
+	openButton = widget.NewButton("打开所选工作区", func() {
+		if selected < 0 || selected >= len(recent) {
+			return
+		}
+		path := recent[selected]
+		d.Hide()
+		ws.openWorkspaceFile(path)
 	})
+	openButton.Disable()
+	browseButton := widget.NewButton("浏览 JSON 文件…", func() {
+		d.Hide()
+		showFileOpen(ws.win, "打开工作区（JSON）", []string{".json"}, func(rc fyne.URIReadCloser, err error) {
+			if err != nil || rc == nil {
+				return
+			}
+			ws.loadWorkspace(rc.URI().Path(), func() (io.ReadCloser, error) { return rc, nil }, nil)
+		})
+	})
+	header := container.NewVBox(widget.NewLabel("最近使用"), widget.NewLabel("选择一个工作区继续，或浏览其他 JSON 文件。"))
+	footer := container.NewHBox(browseButton, openButton)
+	content := container.NewBorder(header, footer, nil, nil, container.NewMax(list, empty))
+	d = dialog.NewCustom("打开工作区", "取消", content, ws.win)
+	d.Resize(fyne.NewSize(680, 440))
+	d.Show()
 }
 
 // saveWorkspace 已有文件时直接覆盖保存，否则弹出另存为。内容在界面线程取好，写盘在后台进行，

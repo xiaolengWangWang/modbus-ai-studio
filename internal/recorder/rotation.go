@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -194,11 +196,23 @@ func (r *Recorder) rotateLocked() error {
 	if err != nil {
 		return err
 	}
-	old := r.db
-	r.db, r.path = next, path
-	// Closing SQLite checkpoints the WAL when possible. Never rename/delete the
-	// archive: a management tool or another process may still have it open.
-	return old.Close()
+	nextRead, err := openReadPool(path, r.daily)
+	if err != nil {
+		_ = next.Close()
+		return fmt.Errorf("open read pool for rotated volume: %w", err)
+	}
+	// The caller holds dbMu to serialize writers. readMu independently waits
+	// for active queries, allowing WAL readers and the writer to run concurrently.
+	r.readMu.Lock()
+	defer r.readMu.Unlock()
+	old, oldRead := r.db, r.readDB
+	r.db, r.readDB, r.path = next, nextRead, path
+	var closeErr error
+	if oldRead != nil {
+		closeErr = errors.Join(closeErr, oldRead.Close())
+	}
+	closeErr = errors.Join(closeErr, old.Close())
+	return closeErr
 }
 
 func (r *Recorder) writeLocked(write func() error) error {
@@ -265,18 +279,56 @@ func (r *Recorder) ensureSessionLocked(id int64) error {
 	return fmt.Errorf("找不到报文会话 %d", id)
 }
 
+func openReadPool(path string, web bool) (*sql.DB, error) {
+	maxOpen, maxIdle, idleTimeout := 4, 2, 5*time.Minute
+	if web {
+		maxOpen, maxIdle, idleTimeout = 8, 4, 3*time.Minute
+	}
+	maxOpen = min(maxOpen, runtime.NumCPU())
+	maxIdle = min(maxIdle, maxOpen)
+	return openReadDatabase(path, maxOpen, maxIdle, idleTimeout)
+}
+
+func openReadDatabase(path string, maxOpen, maxIdle int, idleTimeout time.Duration) (*sql.DB, error) {
+	db, err := sql.Open(driverName, readDSN(path))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
+	if idleTimeout > 0 {
+		db.SetConnMaxIdleTime(idleTimeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err = db.PingContext(ctx)
+	cancel()
+	if err == nil {
+		var queryOnly int
+		err = db.QueryRow("PRAGMA query_only").Scan(&queryOnly)
+		if err == nil && queryOnly != 1 {
+			err = fmt.Errorf("SQLite reader requires query_only=1, got %d", queryOnly)
+		}
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
 func readDatabase(path string) (*sql.DB, error) {
-	return sql.Open(driverName, readDSN(path))
+	return openReadDatabase(path, 1, 1, 0)
 }
 
 // Snapshot copies the database at path, including rows still in its WAL, into a
 // new self-contained file dst (which must not exist). It is safe while writing.
 func Snapshot(path, dst string) error {
-	db, err := readDatabase(path)
+	db, err := sql.Open(driverName, snapshotDSN(path))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`VACUUM INTO ?`, dst)
 	return err
 }

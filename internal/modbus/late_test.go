@@ -142,16 +142,33 @@ func TestLateResponseBetweenRequests(t *testing.T) {
 	}
 }
 
-// 串口服务器 / DTU 转发、设备很慢：第 1 条请求 30 s 才回、第 2 条 10 s 才回，每 3 s 发一条（这里按 1/20 缩短）。
+// 串口服务器 / DTU 转发、设备很慢：第 1 条请求 34 s 才回、第 2 条 10 s 才回，每 4 s 发一条（这里按 1/20 缩短）。
+// 两个响应都安排在相邻请求之间的空档，避免测试调度刚好与请求发送/保护间隔重合；
 // 第 2 条的响应先到、第 1 条的后到，中间又发了好几条请求，仍按事务号各自对上自己的请求和用时。
 func TestLateResponsesOutOfOrder(t *testing.T) {
-	const interval = 150 * time.Millisecond
-	slow := map[uint16]time.Duration{1: 1500 * time.Millisecond, 2: 500 * time.Millisecond}
+	const interval = 200 * time.Millisecond
+	slow := map[uint16]time.Duration{1: 1700 * time.Millisecond, 2: 500 * time.Millisecond}
 	c, pkts := slowServer(t, Options{Timeout: 50 * time.Millisecond, Guard: 10 * time.Millisecond}, func(id uint16) time.Duration { return slow[id] })
 	start := time.Now()
 	for i := range 12 {
 		time.Sleep(time.Until(start.Add(time.Duration(i) * interval)))
 		c.Do(context.Background(), read1)
+	}
+	// The slowest response is scheduled 1.5 s after the first request. Do not
+	// snapshot observer events immediately after the request loop: on slower
+	// ARM64 runners the final response can still be in flight.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		count := 0
+		for _, p := range pkts() {
+			if p.Status == StatusLate {
+				count++
+			}
+		}
+		if count >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	var got []*LateError
 	for _, p := range pkts() {

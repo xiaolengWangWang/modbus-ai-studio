@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -44,4 +46,28 @@ func TestWorkspaceRoundTrip(t *testing.T) {
 	if err == nil {
 		t.Error("坏文件应报错")
 	}
+}
+
+func TestWorkspaceChooserEmptyAndRecent(t *testing.T) {
+	a := test.NewTempApp(t)
+	t.Run("empty", func(t *testing.T) {
+		ws := openWS(t, a, false)
+		locked(func() {
+			a.Preferences().SetStringList(recentKey, nil)
+			if got := ws.recent(); len(got) != 0 { t.Fatalf("recent=%v, want empty", got) }
+			ws.openWorkspace()
+		})
+		snapshotPNG(t, ws.win, "workspace-chooser-empty.png")
+	})
+	t.Run("recent", func(t *testing.T) {
+		ws := openWS(t, a, false)
+		path := filepath.Join(t.TempDir(), "station-workspace.json")
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil { t.Fatal(err) }
+		locked(func() {
+			a.Preferences().SetStringList(recentKey, []string{path})
+			if got := ws.recent(); len(got) != 1 || got[0] != path { t.Fatalf("recent=%v, want %q", got, path) }
+			ws.openWorkspace()
+		})
+		snapshotPNG(t, ws.win, "workspace-chooser-recent.png")
+	})
 }

@@ -18,7 +18,29 @@ func queryRecorder(t testing.TB) *Recorder {
 		t.Fatal(err)
 	}
 	r := &Recorder{db: db, root: path, path: path, sessions: make(map[int64]sessionRecord)}
-	t.Cleanup(func() { r.db.Close() })
+	t.Cleanup(func() {
+		// Match Recorder.Close: exclude concurrent queries and close readers
+		// before the writer so Windows can remove the rotated volume.
+		r.dbMu.Lock()
+		defer r.dbMu.Unlock()
+		r.readMu.Lock()
+		defer r.readMu.Unlock()
+		if r.readDB != nil {
+			// No query can still be active under readMu; drop idle OS handles
+			// explicitly before TempDir removes the rotated SQLite file on Windows.
+			r.readDB.SetMaxIdleConns(0)
+			if err := r.readDB.Close(); err != nil {
+				t.Errorf("close recorder read pool: %v", err)
+			}
+			r.readDB = nil
+		}
+		if r.db != nil {
+			if err := r.db.Close(); err != nil {
+				t.Errorf("close recorder writer: %v", err)
+			}
+			r.db = nil
+		}
+	})
 	return r
 }
 

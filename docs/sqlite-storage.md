@@ -161,9 +161,9 @@ LIMIT 100;
 
 ## 写入与文件可靠性
 
-后台每 200 ms 或 500 条报文写一次事务；同一批中的同一会话只检查一次。队列满时写入端等待腾出空间。写盘失败会记录受影响的会话和时间并计入 Dropped，关闭时等待全部缓冲处理完毕并返回后台写入错误。多个调用方同时关闭也等待同一次关闭完成。同步日志、创建会话和结束会话在关闭后返回 ErrClosed，跨天也不会重新打开数据库。
+默认队列容量 4,096 条，累计 100 条、事务估算载荷达到 16 MiB 或距上次刷新 150 毫秒时提交；同一批中的同一会话只检查一次。队列满时拒收新记录并增加独立计数，已接收记录不因队列容量被丢弃。写盘失败会保留失败批次、停止接收新数据并报告原因和条数；关闭时等待已接收记录处理完毕，并返回后台写入错误。记录器提供 `accepted`、`rejected_full`、`rejected_closed`、`rejected_write_failed`、`committed`、`uncommitted` 和 `outcome_unknown` 计数；正常关闭时验收 `accepted = committed`，故障关闭时分别报告未提交和结果待核对数量。多个调用方同时关闭也等待同一次关闭完成。同步日志、创建会话和结束会话在关闭后返回 ErrClosed，跨天也不会重新打开数据库。
 
-旧库升级在 BEGIN IMMEDIATE 写锁内检查并新增列，失败时整次回滚。两种驱动共用经过转义的文件 URI，特殊字符路径不会读到其他文件。
+旧库升级在 BEGIN IMMEDIATE 写锁内检查并新增列，失败时整次回滚。应用库与报文库统一使用 `modernc.org/sqlite` 纯 Go 驱动，共用经过转义的文件 URI，特殊字符路径不会读到其他文件。
 
 WAL 支持查询与写入并行；运行中的数据库可能还有 `-wal`、`-shm` 文件。导出使用 `recorder.Snapshot`（VACUUM INTO），生成包含已提交 WAL 数据的独立 SQLite3 文件，不覆盖已有目标。仍在异步队列中的记录需等写盘或正常关闭后才进入快照。[SQLite WAL 说明](https://sqlite.org/wal.html)
 
@@ -174,4 +174,10 @@ go test -count=1 ./internal/recorder
 go test -run '^$' -bench 'BenchmarkSessionsLargeArchive|BenchmarkInsertBatchSameSession|BenchmarkEncodeData|BenchmarkDecodeData' -benchmem -benchtime=3x ./internal/recorder
 ```
 
-CI 保留桌面 cgo 驱动测试，同时单独运行 `CGO_ENABLED=0` 的纯 Go 驱动回归。两种驱动都写标准 SQLite3 文件。
+CI 在桌面原生构建及 `CGO_ENABLED=0` 环境中验证同一套 `modernc.org/sqlite` 驱动；所有平台写入标准 SQLite3 文件。
+
+## 连接池与启动检查（v2.8.0 开发中）
+
+应用数据库（appstore）使用独立写读连接池：写池最多 1 个连接；读池只读打开，最大连接数为 min(4, CPU 数)，最大空闲连接数为 min(2, 最大连接数)，空闲连接 5 分钟回收。Get/List 通过只读池查询，Put/Append/PutIfAbsent/ImportLegacyLog 通过单写池提交。启动时对两池执行有 5 秒超时的 PingContext；写池验证 journal_mode=wal、foreign_keys=1、busy_timeout 不低于 5000 ms，读池验证 query_only=1。
+
+报文记录器写连接启动时同样执行 PingContext，并验证 WAL、外键和 busy_timeout；验证失败会关闭连接并终止打开数据库。报文记录器桌面读池按 min(4, CPU 数) 配置，最大空闲连接 min(2, 最大连接数)，空闲 5 分钟回收；Web 读池按 min(8, CPU 数) 配置，最大空闲连接 min(4, 最大连接数)，空闲 3 分钟回收。读池使用 mode=ro 与 query_only=1，打开时 PingContext 验证；读查询使用独立 readMu，避免读操作与写事务互斥；轮转时先打开并验证新读池，再在 readMu 独占区内切换并关闭旧读池。该实现仍需由跨平台 CI 与轮转测试验收。

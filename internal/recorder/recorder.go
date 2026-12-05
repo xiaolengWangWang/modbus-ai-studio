@@ -146,13 +146,20 @@ type item struct {
 }
 
 // ErrClosed indicates a synchronous write attempted after recording stopped.
-var ErrClosed = errors.New("报文记录已关闭")
+var (
+	ErrClosed = errors.New("报文记录已关闭")
+	ErrQueueFull = errors.New("报文记录队列已满，本条记录未接收")
+	ErrWriteFailed = errors.New("报文记录写入失败，已停止接收新记录")
+	ErrCommitOutcomeUnknown = errors.New("报文记录提交结果不确定")
+)
 
-// Recorder 写入是异步的：Record 只把记录放进缓冲，后台每 200 ms 或满 500 条批量写一次事务，
-// 写入队列满时调用方等待后台腾出空间。
+// Recorder 写入是异步的：队列默认 4096 条，后台每 150 ms 或满 100 条批量写一次事务。
+// 队列满时明确拒收新记录，调用方可区分队满与关闭。
 type Recorder struct {
 	db           *sql.DB
-	dbMu         sync.RWMutex // protects database rotation and synchronous queries/writes
+	readDB       *sql.DB // bounded read-only pool for the active volume
+	dbMu         sync.RWMutex // serializes writes and protects the active path during rotation
+	readMu       sync.RWMutex // protects the active read-only pool while queries run and rotation swaps it
 	root         string
 	path         string
 	daily        bool                    // 按天分文件，见 OpenDaily
@@ -165,7 +172,14 @@ type Recorder struct {
 	closeErr     error
 	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
 	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
-	Dropped      atomic.Int64          // 关闭后或写入失败而丢掉的记录数，状态栏会提示
+	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
+	Accepted     atomic.Int64          // 成功入队数
+	RejectedFull atomic.Int64          // 队列已满拒收数
+	RejectedClosed atomic.Int64        // 关闭后拒收数
+	RejectedWriteFailed atomic.Int64   // 写入故障后拒收数
+	Committed    atomic.Int64          // 已提交记录数
+	Uncommitted  atomic.Int64          // 关闭时确认未提交记录数
+	OutcomeUnknown atomic.Int64        // 提交结果不确定记录数
 	running      sync.Map              // 本进程里开始了、还没结束的会话 ID
 	sent         txFrames              // 最近的请求帧，异常行写入 anomalies 时配对
 }
@@ -186,7 +200,7 @@ func DefaultPath() (string, error) {
 }
 
 // Open 打开（不存在时创建）数据库。WAL 模式，多个进程可以同时写。
-func Open(path string) (*Recorder, error) { return open(path, false, 10000) }
+func Open(path string) (*Recorder, error) { return open(path, false, 4096) }
 
 // OpenDaily 在 dir 下按天记录：packets-YYYYMMDD-001.sqlite3，单个文件写满 50 MB 换下一个编号，
 // 过了零点换新日期的文件。表结构与 Open 相同，桌面版历史报文用“打开文件…”按路径只读查看这些文件。
@@ -194,11 +208,11 @@ func OpenDaily(dir string) (*Recorder, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return open(filepath.Join(dir, "packets.sqlite3"), true, 10000)
+	return open(filepath.Join(dir, "packets.sqlite3"), true, 4096)
 }
 
 func open(path string, daily bool, buffer int) (*Recorder, error) {
-	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, 64), done: make(chan struct{})}
+	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, buffer), done: make(chan struct{})}
 	files, err := r.Files()
 	if err != nil {
 		return nil, err
@@ -221,9 +235,14 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	}
 	if err != nil {
 		if r.db != nil {
-			r.db.Close()
+			_ = r.db.Close()
 		}
 		return nil, fmt.Errorf("打开报文数据库 %s 失败：%w", path, err)
+	}
+	r.readDB, err = openReadPool(r.path, daily)
+	if err != nil {
+		_ = r.db.Close()
+		return nil, fmt.Errorf("打开报文只读连接池 %s 失败：%w", r.path, err)
 	}
 	go r.loop()
 	return r, nil
@@ -236,11 +255,33 @@ func openDatabase(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// max_page_count is connection-local; keep the configured connection alive.
+	// The writer is deliberately single-connection. Verify its connection-local
+	// pragmas before schema changes or accepting records.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
+	pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err = db.PingContext(pingCtx)
+	cancel()
+	if err == nil {
+		var journal string
+		err = db.QueryRow("PRAGMA journal_mode").Scan(&journal)
+		if err == nil && journal != "wal" {
+			err = fmt.Errorf("SQLite writer requires WAL mode, got %q", journal)
+		}
+	}
+	if err == nil {
+		var foreignKeys, busyTimeout int
+		if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err == nil {
+			err = db.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout)
+		}
+		if err == nil && (foreignKeys != 1 || busyTimeout < 5000) {
+			err = fmt.Errorf("SQLite writer pragmas not applied: foreign_keys=%d busy_timeout=%d", foreignKeys, busyTimeout)
+		}
+	}
 	var size, pages, allowed, actual int64
-	err = db.QueryRow("PRAGMA page_size").Scan(&size)
+	if err == nil {
+		err = db.QueryRow("PRAGMA page_size").Scan(&size)
+	}
 	if err == nil {
 		err = db.QueryRow("PRAGMA page_count").Scan(&pages)
 	}
@@ -344,21 +385,34 @@ func queryColumns(query func(string, ...any) (*sql.Rows, error), table string) (
 	return have, rows.Err()
 }
 
-// Record records a decoded protocol packet. Under sustained load it waits for the writer.
-func (r *Recorder) Record(session int64, p modbus.Packet) {
+// Record queues a decoded protocol packet. It returns ErrQueueFull when the bounded queue cannot accept it.
+func (r *Recorder) Record(session int64, p modbus.Packet) error {
 	p.Raw = bytes.Clone(p.Raw)
-	r.enqueue(item{session: session, p: p})
+	return r.enqueue(item{session: session, p: p})
 }
 
 func (r *Recorder) enqueue(it item) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed.Load() {
+		r.RejectedClosed.Add(1)
 		r.Dropped.Add(1)
 		return ErrClosed
 	}
-	r.ch <- it
-	return nil
+	if r.writeErr.Load() != nil {
+		r.RejectedWriteFailed.Add(1)
+		r.Dropped.Add(1)
+		return ErrWriteFailed
+	}
+	select {
+	case r.ch <- it:
+		r.Accepted.Add(1)
+		return nil
+	default:
+		r.RejectedFull.Add(1)
+		r.Dropped.Add(1)
+		return ErrQueueFull
+	}
 }
 
 // LastWriteError reports the most recent failed batch, including affected sessions and times.
@@ -369,37 +423,87 @@ func (r *Recorder) LastWriteError() error {
 	return nil
 }
 
+// queuedItemBytes estimates payload bytes before compression. Keep one SQLite
+// transaction comfortably below the 50 MB volume limit even with large frames.
+func queuedItemBytes(it item) int {
+	if it.capture != nil {
+		p := it.capture.record
+		return len(p.Raw) + len(p.Detail) + len(p.Layer) + len(p.Direction) + len(it.capture.connection) + 64
+	}
+	if it.controlResult != nil {
+		v := it.controlResult
+		return len(v.connection) + len(v.group) + len(v.verdict) + len(v.detail) + 64
+	}
+	n := len(it.p.Raw) + len(it.p.ControlGroup) + 128
+	if it.p.Err != nil {
+		n += len(it.p.Err.Error())
+	}
+	return n
+}
+
+const maxBatchBytes = 16 << 20
+
 func (r *Recorder) loop() {
 	defer close(r.done)
-	tick := time.NewTicker(200 * time.Millisecond)
+	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	var batch []item
-	var captureBytes int
+	var batchBytes int
+	failed := false
+	unknownInBatch := int64(0)
 	flush := func() {
-		if len(batch) == 0 {
+		if len(batch) == 0 || failed {
 			return
 		}
-		if err := r.insert(batch); err != nil {
-			r.Dropped.Add(int64(len(batch)))
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			err = r.insert(batch)
+			if err == nil || !isBusy(err) {
+				break
+			}
+			// A BUSY/LOCKED error before COMMIT is a confirmed rollback; retry
+			// with bounded backoff. Commit errors are wrapped separately and
+			// are never automatically replayed.
+			time.Sleep(time.Duration(25<<attempt) * time.Millisecond)
+		}
+		if err != nil {
 			failure := batchFailure(batch, err)
 			r.writeErr.Store(&failure)
+			if errors.Is(err, ErrCommitOutcomeUnknown) {
+				unknownInBatch = int64(len(batch))
+				r.OutcomeUnknown.Add(unknownInBatch)
+			}
+			failed = true
+			return // Keep the failed batch in memory; never replay an uncertain commit.
 		}
-		clear(batch) // release queued payloads even while the recorder is idle
+		r.Committed.Add(int64(len(batch)))
+		clear(batch)
 		batch = batch[:0]
-		captureBytes = 0
+		batchBytes = 0
 	}
 	for {
 		select {
 		case it, ok := <-r.ch:
 			if !ok {
-				flush()
+				if !failed {
+					flush()
+				}
+				if failed && len(batch) > 0 {
+					uncommitted := int64(len(batch)) - unknownInBatch
+					if uncommitted > 0 {
+						r.Uncommitted.Add(uncommitted)
+					}
+					r.Dropped.Add(int64(len(batch)))
+					clear(batch)
+				}
 				return
 			}
 			if it.capture != nil {
 				<-r.captureSlots
-				captureBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
 			}
-			if batch = append(batch, it); len(batch) >= 500 || captureBytes >= 1<<20 {
+			batchBytes += queuedItemBytes(it)
+			batch = append(batch, it)
+			if !failed && (len(batch) >= 100 || batchBytes >= maxBatchBytes) {
 				flush()
 			}
 		case <-tick.C:
@@ -429,14 +533,9 @@ func (r *Recorder) insertLocked(batch []item) error {
 		}
 		return r.insertBatch(batch)
 	})
-	// Split oversized transactions only when SQLite reports the size limit.
-	if isFull(err) && len(batch) > 1 {
-		middle := len(batch) / 2
-		if err := r.insertLocked(batch[:middle]); err != nil {
-			return err
-		}
-		return r.insertLocked(batch[middle:])
-	}
+	// Keep the accepted batch atomic. writeLocked already rotates once on
+	// SQLITE_FULL; if the whole batch still cannot fit, retain it as uncommitted
+	// instead of committing only a prefix and making accounting ambiguous.
 	return err
 }
 
@@ -521,7 +620,10 @@ func (r *Recorder) insertBatch(batch []item) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%w: %v", ErrCommitOutcomeUnknown, err)
+	}
+	return nil
 }
 
 // Anomaly 是 anomalies 表的一行：一条异常收发和同一请求发出的请求帧。
@@ -533,16 +635,17 @@ type Anomaly struct {
 
 // Anomalies 返回会话最后 limit 条异常记录，按时间正序。1.4.0 之前的文件没有这张表，返回空。
 func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
+	db := r.queryDB()
 	var name string
-	switch err := r.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'anomalies'`).Scan(&name); {
+	switch err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'anomalies'`).Scan(&name); {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
 	case err != nil:
 		return nil, err
 	}
-	cols, err := databaseColumns(r.db, "anomalies")
+	cols, err := databaseColumns(db, "anomalies")
 	if err != nil {
 		return nil, err
 	}
@@ -550,7 +653,7 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 	if cols["is_control"] {
 		flag = "is_control"
 	}
-	rows, err := r.db.Query(`SELECT time, request_id, connection_id, direction, protocol, slave, tx_id, function, address, count,
+	rows, err := db.Query(`SELECT time, request_id, connection_id, direction, protocol, slave, tx_id, function, address, count,
 		status, error, rtt_us, tx_time, tx_raw, rx_raw, `+flag+` FROM anomalies WHERE session_id = ? ORDER BY id DESC LIMIT ?`, session, limit)
 	if err != nil {
 		return nil, err
@@ -582,7 +685,17 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 	return out, rows.Err()
 }
 
-// Close 写完缓冲里剩下的记录后关闭数据库。
+// queryDB returns the active read-only pool. Temporary archive readers fall back
+// to db because their Recorder value is constructed around one read-only handle.
+func (r *Recorder) queryDB() *sql.DB {
+	if r.readDB != nil {
+		return r.readDB
+	}
+	return r.db
+}
+
+// Close drains accepted records, then closes readers before the writer so WAL
+// checkpoints are not held open by this process's read pool.
 func (r *Recorder) Close() error {
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
@@ -592,7 +705,13 @@ func (r *Recorder) Close() error {
 		<-r.done
 		r.dbMu.Lock()
 		defer r.dbMu.Unlock()
-		r.closeErr = errors.Join(r.LastWriteError(), r.db.Close())
+		r.readMu.Lock()
+		defer r.readMu.Unlock()
+		var readErr error
+		if r.readDB != nil {
+			readErr = r.readDB.Close()
+		}
+		r.closeErr = errors.Join(r.LastWriteError(), readErr, r.db.Close())
 	})
 	return r.closeErr
 }
@@ -705,9 +824,10 @@ func (r *Recorder) Log(session int64, e Event) error {
 
 // Events 按时间正序返回会话的日志。
 func (r *Recorder) Events(session int64) ([]Event, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
-	columns, err := databaseColumns(r.db, "events")
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
+	db := r.queryDB()
+	columns, err := databaseColumns(db, "events")
 	if err != nil {
 		return nil, err
 	}
@@ -715,7 +835,7 @@ func (r *Recorder) Events(session int64) ([]Event, error) {
 	if columns["data_codec"] {
 		codecColumn = "data_codec"
 	}
-	rows, err := r.db.Query(`SELECT time, kind, detail, window, analysis, tx, rx, `+codecColumn+` FROM events WHERE session_id = ? ORDER BY id`, session)
+	rows, err := db.Query(`SELECT time, kind, detail, window, analysis, tx, rx, `+codecColumn+` FROM events WHERE session_id = ? ORDER BY id`, session)
 	if err != nil {
 		return nil, err
 	}
@@ -754,12 +874,13 @@ type Session struct {
 
 // Sessions 按时间倒序返回最近的会话。
 func (r *Recorder) Sessions(limit int) ([]Session, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
+	db := r.queryDB()
 	// LIMIT first keeps summary work proportional to the selected sessions,
 	// instead of scanning every archived packet before selecting recent ones.
 	var hasControls bool
-	if err := r.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_packets')").Scan(&hasControls); err != nil {
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_packets')").Scan(&hasControls); err != nil {
 		return nil, err
 	}
 	counts := "(SELECT count(*) FROM packets p WHERE p.session_id=s.id)"
@@ -768,7 +889,7 @@ func (r *Recorder) Sessions(limit int) ([]Session, error) {
 		counts += " + (SELECT count(*) FROM control_packets p WHERE p.session_id=s.id)"
 		failures += " + (SELECT count(*) FROM control_packets p WHERE p.session_id=s.id AND p.status NOT IN ('SENT','SUCCESS'))"
 	}
-	rows, err := r.db.Query(`WITH recent AS (
+	rows, err := db.Query(`WITH recent AS (
 		SELECT id, started_at, ended_at, protocol, target, window FROM sessions
 		ORDER BY started_at DESC, id DESC LIMIT ?
 	)
@@ -803,9 +924,10 @@ func (r *Recorder) Packets(session int64, limit int) ([]modbus.Packet, error) {
 	return r.packets(session, limit, nil)
 }
 func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Packet, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
-	columns, err := databaseColumns(r.db, "packets")
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
+	db := r.queryDB()
+	columns, err := databaseColumns(db, "packets")
 	if err != nil {
 		return nil, err
 	}
@@ -817,7 +939,7 @@ func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Pa
 	if columns["raw_codec"] {
 		codecColumn = "raw_codec"
 	}
-	source, err := packetSource(r.db)
+	source, err := packetSource(db)
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +951,7 @@ func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Pa
 			predicate = " AND NOT (is_control OR function IN (5,6,15,16,21,22,23))"
 		}
 	}
-	rows, err := r.db.Query(`SELECT time, request_id, direction, protocol, slave, tx_id, function, address, count, raw,
+	rows, err := db.Query(`SELECT time, request_id, direction, protocol, slave, tx_id, function, address, count, raw,
 		status, rtt_us, error, `+connectionColumn+`, `+codecColumn+`,is_control FROM `+source+` WHERE session_id = ? `+predicate+` ORDER BY time DESC,id DESC,is_control DESC LIMIT ?`, session, limit)
 	if err != nil {
 		return nil, err

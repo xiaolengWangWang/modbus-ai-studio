@@ -67,9 +67,15 @@ func (r *recording) finish() (err error) {
 	return
 }
 func (r *recording) CaptureConnectionID() string  { return r.connection }
-func (r *recording) RecordPacket(p modbus.Packet) { r.Recorder.Record(r.ID, p) }
+func (r *recording) RecordPacket(p modbus.Packet) {
+	if err := r.Recorder.Record(r.ID, p); err != nil {
+		r.reported.Do(func() { log.Printf("设备报文会话 %d 入队失败：%v", r.ID, err) })
+	}
+}
 func (r *recording) RecordControlResult(conn, group, result, detail string) {
-	r.Recorder.RecordControlResult(r.ID, conn, group, result, detail)
+	if err := r.Recorder.RecordControlResult(r.ID, conn, group, result, detail); err != nil {
+		r.reported.Do(func() { log.Printf("设备控制记录会话 %d 入队失败：%v", r.ID, err) })
+	}
 }
 
 type recordedTCP struct {
