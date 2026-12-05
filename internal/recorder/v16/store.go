@@ -89,18 +89,20 @@ func OpenUnifiedDB(ctx context.Context, path string, profile Profile) (*Store, e
 		return cleanupWriter(fmt.Errorf("ping SQLite writer: %w", err))
 	}
 
+	if err := verifyWriter(ctx, writer); err != nil {
+		return cleanupWriter(err)
+	}
+	// Migrate only after the read-only preflight; enable WAL only after the
+	// database has been positively identified as a supported v1.6 store.
+	if err := migrate(ctx, writer); err != nil {
+		return cleanupWriter(err)
+	}
 	var journalMode string
 	if err := writer.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journalMode); err != nil {
 		return cleanupWriter(fmt.Errorf("enable SQLite WAL: %w", err))
 	}
 	if journalMode != "wal" {
 		return cleanupWriter(fmt.Errorf("SQLite WAL unavailable: journal_mode=%q", journalMode))
-	}
-	if err := verifyWriter(ctx, writer); err != nil {
-		return cleanupWriter(err)
-	}
-	if err := migrate(ctx, writer); err != nil {
-		return cleanupWriter(err)
 	}
 
 	reader, err := sql.Open(driverName, readDSN(absolute))
