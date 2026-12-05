@@ -7,6 +7,9 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
+// StrictPragmas 在进程内所有连接打开前启用，拒绝多语句 _pragma DSN。
+func init() { sqlite.StrictPragmas(true) }
+
 // 全平台统一使用 modernc.org/sqlite：纯 Go，无 CGO；桌面、Web 和 CLI 使用同一驱动与数据库格式。
 const driverName = "sqlite"
 
