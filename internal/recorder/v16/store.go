@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
+
+var openMu sync.Mutex
 
 const (
 	pingTimeout = 5 * time.Second
@@ -55,6 +58,10 @@ type Store struct {
 }
 
 func OpenUnifiedDB(ctx context.Context, path string, profile Profile) (*Store, error) {
+	// Serialize process-local initialization to avoid racing BEGIN IMMEDIATE
+	// and journal_mode transitions for the same or different database paths.
+	openMu.Lock()
+	defer openMu.Unlock()
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("SQLite database path is empty")
 	}
