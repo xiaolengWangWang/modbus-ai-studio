@@ -157,6 +157,7 @@ var (
 // 队列满时明确拒收新记录，调用方可区分队满与关闭。
 type Recorder struct {
 	db           *sql.DB
+	readDB       *sql.DB // bounded read-only pool for the active volume
 	dbMu         sync.RWMutex // protects database rotation and synchronous queries/writes
 	root         string
 	path         string
@@ -233,9 +234,14 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	}
 	if err != nil {
 		if r.db != nil {
-			r.db.Close()
+			_ = r.db.Close()
 		}
 		return nil, fmt.Errorf("打开报文数据库 %s 失败：%w", path, err)
+	}
+	r.readDB, err = openReadPool(r.path, daily)
+	if err != nil {
+		_ = r.db.Close()
+		return nil, fmt.Errorf("打开报文只读连接池 %s 失败：%w", r.path, err)
 	}
 	go r.loop()
 	return r, nil
@@ -630,8 +636,9 @@ type Anomaly struct {
 func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 	r.dbMu.RLock()
 	defer r.dbMu.RUnlock()
+	db := r.queryDB()
 	var name string
-	switch err := r.db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'anomalies'`).Scan(&name); {
+	switch err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'anomalies'`).Scan(&name); {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
 	case err != nil:
@@ -645,7 +652,7 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 	if cols["is_control"] {
 		flag = "is_control"
 	}
-	rows, err := r.db.Query(`SELECT time, request_id, connection_id, direction, protocol, slave, tx_id, function, address, count,
+	rows, err := db.Query(`SELECT time, request_id, connection_id, direction, protocol, slave, tx_id, function, address, count,
 		status, error, rtt_us, tx_time, tx_raw, rx_raw, `+flag+` FROM anomalies WHERE session_id = ? ORDER BY id DESC LIMIT ?`, session, limit)
 	if err != nil {
 		return nil, err
@@ -677,7 +684,17 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 	return out, rows.Err()
 }
 
-// Close 写完缓冲里剩下的记录后关闭数据库。
+// queryDB returns the active read-only pool. Temporary archive readers fall back
+// to db because their Recorder value is constructed around one read-only handle.
+func (r *Recorder) queryDB() *sql.DB {
+	if r.readDB != nil {
+		return r.readDB
+	}
+	return r.db
+}
+
+// Close drains accepted records, then closes readers before the writer so WAL
+// checkpoints are not held open by this process's read pool.
 func (r *Recorder) Close() error {
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
@@ -687,7 +704,11 @@ func (r *Recorder) Close() error {
 		<-r.done
 		r.dbMu.Lock()
 		defer r.dbMu.Unlock()
-		r.closeErr = errors.Join(r.LastWriteError(), r.db.Close())
+		var readErr error
+		if r.readDB != nil {
+			readErr = r.readDB.Close()
+		}
+		r.closeErr = errors.Join(r.LastWriteError(), readErr, r.db.Close())
 	})
 	return r.closeErr
 }
@@ -802,6 +823,7 @@ func (r *Recorder) Log(session int64, e Event) error {
 func (r *Recorder) Events(session int64) ([]Event, error) {
 	r.dbMu.RLock()
 	defer r.dbMu.RUnlock()
+	db := r.queryDB()
 	columns, err := databaseColumns(r.db, "events")
 	if err != nil {
 		return nil, err
@@ -810,7 +832,7 @@ func (r *Recorder) Events(session int64) ([]Event, error) {
 	if columns["data_codec"] {
 		codecColumn = "data_codec"
 	}
-	rows, err := r.db.Query(`SELECT time, kind, detail, window, analysis, tx, rx, `+codecColumn+` FROM events WHERE session_id = ? ORDER BY id`, session)
+	rows, err := db.Query(`SELECT time, kind, detail, window, analysis, tx, rx, `+codecColumn+` FROM events WHERE session_id = ? ORDER BY id`, session)
 	if err != nil {
 		return nil, err
 	}
@@ -851,10 +873,11 @@ type Session struct {
 func (r *Recorder) Sessions(limit int) ([]Session, error) {
 	r.dbMu.RLock()
 	defer r.dbMu.RUnlock()
+	db := r.queryDB()
 	// LIMIT first keeps summary work proportional to the selected sessions,
 	// instead of scanning every archived packet before selecting recent ones.
 	var hasControls bool
-	if err := r.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_packets')").Scan(&hasControls); err != nil {
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_packets')").Scan(&hasControls); err != nil {
 		return nil, err
 	}
 	counts := "(SELECT count(*) FROM packets p WHERE p.session_id=s.id)"
@@ -863,7 +886,7 @@ func (r *Recorder) Sessions(limit int) ([]Session, error) {
 		counts += " + (SELECT count(*) FROM control_packets p WHERE p.session_id=s.id)"
 		failures += " + (SELECT count(*) FROM control_packets p WHERE p.session_id=s.id AND p.status NOT IN ('SENT','SUCCESS'))"
 	}
-	rows, err := r.db.Query(`WITH recent AS (
+	rows, err := db.Query(`WITH recent AS (
 		SELECT id, started_at, ended_at, protocol, target, window FROM sessions
 		ORDER BY started_at DESC, id DESC LIMIT ?
 	)
@@ -900,6 +923,7 @@ func (r *Recorder) Packets(session int64, limit int) ([]modbus.Packet, error) {
 func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Packet, error) {
 	r.dbMu.RLock()
 	defer r.dbMu.RUnlock()
+	db := r.queryDB()
 	columns, err := databaseColumns(r.db, "packets")
 	if err != nil {
 		return nil, err
@@ -924,7 +948,7 @@ func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Pa
 			predicate = " AND NOT (is_control OR function IN (5,6,15,16,21,22,23))"
 		}
 	}
-	rows, err := r.db.Query(`SELECT time, request_id, direction, protocol, slave, tx_id, function, address, count, raw,
+	rows, err := db.Query(`SELECT time, request_id, direction, protocol, slave, tx_id, function, address, count, raw,
 		status, rtt_us, error, `+connectionColumn+`, `+codecColumn+`,is_control FROM `+source+` WHERE session_id = ? `+predicate+` ORDER BY time DESC,id DESC,is_control DESC LIMIT ?`, session, limit)
 	if err != nil {
 		return nil, err

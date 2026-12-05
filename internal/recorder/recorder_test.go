@@ -346,3 +346,64 @@ func TestRunningSessions(t *testing.T) {
 		t.Errorf("结束后不应再是进行中：%v %v", r.Running(id), err)
 	}
 }
+
+func TestRecorderReadPoolProfilesAndRotation(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "packets.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.db == r.readDB {
+		t.Fatal("writer and reader must use separate database handles")
+	}
+	if maxOpen := r.readDB.Stats().MaxOpenConnections; maxOpen < 1 || maxOpen > 4 {
+		t.Fatalf("desktop reader max connections = %d, want 1..4", maxOpen)
+	}
+	var queryOnly int
+	if err := r.readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("desktop reader query_only = %d, err=%v", queryOnly, err)
+	}
+	if _, err := r.readDB.Exec("INSERT INTO sessions(id,started_at,protocol,target,window) VALUES(999,0,'MODBUS_TCP','readonly',1)"); err == nil {
+		t.Fatal("read-only recorder pool unexpectedly accepted a write")
+	}
+	id, err := r.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Log(id, Event{Kind: EventReadFail, Detail: "read pool visibility"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := r.Events(id)
+	if err != nil || len(events) != 1 || events[0].Detail != "read pool visibility" {
+		t.Fatalf("read pool did not observe committed event: %+v, %v", events, err)
+	}
+
+	oldPath := r.Path()
+	r.dbMu.Lock()
+	err = r.rotateLocked()
+	newPath := r.path
+	r.dbMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newPath == oldPath {
+		t.Fatal("rotation did not switch the active volume")
+	}
+	if err := r.readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("rotated reader query_only = %d, err=%v", queryOnly, err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	web, err := OpenDaily(filepath.Join(t.TempDir(), "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer web.Close()
+	if maxOpen := web.readDB.Stats().MaxOpenConnections; maxOpen < 1 || maxOpen > 8 {
+		t.Fatalf("web reader max connections = %d, want 1..8", maxOpen)
+	}
+	if err := web.readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("web reader query_only = %d, err=%v", queryOnly, err)
+	}
+}

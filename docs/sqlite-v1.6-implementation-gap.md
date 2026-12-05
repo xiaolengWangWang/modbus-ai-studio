@@ -20,7 +20,7 @@
 
 | 规范项 | 当前状态 | 后续要求 |
 | --- | --- | --- |
-| 桌面/Web 分档连接池 | 部分完成 | appstore 已分离单写池与只读读池（min(4, CPU)、空闲 min(2)、空闲回收 5 分钟）；报文记录器已验证写连接 WAL、外键和 busy_timeout。报文记录器独立读池及 Web min(8, CPU) 尚未完成 |
+| 桌面/Web 分档连接池 | 部分完成 | appstore 已分离单写池与只读读池；报文记录器写池单连接，桌面读池 min(4, CPU)、空闲 min(2)、5 分钟回收，Web 读池 min(8, CPU)、空闲 min(4)、3 分钟回收；读池只读并经 PingContext/query_only 验证 |
 | 统一事件模型 | 未完成 | 新库采用 schema_migrations、sessions、events、event_payloads；session_uid 跨卷稳定，卷内整数 ID |
 | RTT 精度 | 未完成 | 新模型使用 rtt_us INTEGER；未测量为 NULL，实测 0 保留；旧毫秒值按可证实范围迁移 |
 | 查询索引与 FTS5 | 未完成 | 建立规范索引、FTS5 外部内容表、维护触发器和导入后 rebuild |
@@ -61,4 +61,4 @@
 - 报文记录器启动时增加写连接 PingContext，并核对 WAL、foreign_keys 和 busy_timeout；失败则关闭连接并中止启动。
 - 新增只读池隔离测试，覆盖写入拒绝、WAL 模式及提交后读可见性。
 
-**验收边界：** 以上是连接初始化与 appstore 读写隔离的第一步；报文记录器的桌面/Web 分档读池、统一事件模型和迁移仍未完成。代码提交后须等待对应 Push/PR CI 全部通过，不能仅凭提交认定通过。
+**验收边界：** 连接池与启动验证已进入代码实现并等待 CI；统一事件模型、旧库迁移、FTS5、归档恢复和性能验收仍未完成。代码提交后须等待对应 Push/PR CI 全部通过，不能仅凭提交认定通过。
