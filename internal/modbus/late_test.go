@@ -153,6 +153,22 @@ func TestLateResponsesOutOfOrder(t *testing.T) {
 		time.Sleep(time.Until(start.Add(time.Duration(i) * interval)))
 		c.Do(context.Background(), read1)
 	}
+	// The slowest response is scheduled 1.5 s after the first request. Do not
+	// snapshot observer events immediately after the request loop: on slower
+	// ARM64 runners the final response can still be in flight.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		count := 0
+		for _, p := range pkts() {
+			if p.Status == StatusLate {
+				count++
+			}
+		}
+		if count >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	var got []*LateError
 	for _, p := range pkts() {
 		var le *LateError
