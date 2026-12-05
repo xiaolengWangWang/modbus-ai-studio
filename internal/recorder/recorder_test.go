@@ -213,28 +213,31 @@ func TestRecordAndRead(t *testing.T) {
 	}
 }
 
-// 队列满时 Record 等待写入端腾出空间，不丢失记录。
-func TestRecordBackpressure(t *testing.T) {
+// 队列满时明确拒收新记录，且计入独立拒收计数。
+func TestRecordQueueFull(t *testing.T) {
 	r := &Recorder{ch: make(chan item, 1)}
 	if err := r.Record(1, modbus.Packet{}); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- r.Record(1, modbus.Packet{}) }()
-	select {
-	case err := <-done:
-		t.Fatalf("队列满时不应立即返回：%v", err)
-	case <-time.After(20 * time.Millisecond):
+	if err := r.Record(1, modbus.Packet{}); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("queue full error = %v", err)
 	}
-	<-r.ch
-	select {
-	case err := <-done:
-		if err != nil { t.Fatal(err) }
-	case <-time.After(time.Second):
-		t.Fatal("队列腾出空间后 Record 未恢复")
+	if r.Accepted.Load() != 1 || r.RejectedFull.Load() != 1 || r.Dropped.Load() != 1 {
+		t.Fatalf("queue counters accepted=%d rejected=%d dropped=%d", r.Accepted.Load(), r.RejectedFull.Load(), r.Dropped.Load())
 	}
-	if got := r.Dropped.Load(); got != 0 {
-		t.Fatalf("不应丢弃记录，Dropped=%d", got)
+}
+
+func TestCaptureQueueFull(t *testing.T) {
+	r := &Recorder{ch: make(chan item, 1), captureSlots: make(chan struct{}, 1)}
+	p := transport.CaptureRecord{Raw: []byte{1, 2, 3}}
+	if err := r.Capture(1, "test", p); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Capture(1, "test", p); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("capture queue full error = %v", err)
+	}
+	if r.Accepted.Load() != 1 || r.RejectedFull.Load() != 1 {
+		t.Fatalf("capture counters accepted=%d rejected=%d", r.Accepted.Load(), r.RejectedFull.Load())
 	}
 }
 
