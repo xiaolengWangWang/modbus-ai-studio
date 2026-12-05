@@ -18,7 +18,7 @@ func writeDSN(path string) string {
 }
 
 func readDSN(path string) string {
-	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)"
+	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"
 }
 
 func isFull(err error) bool {
