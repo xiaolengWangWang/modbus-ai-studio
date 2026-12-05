@@ -60,8 +60,11 @@ func TestDriverDSNsKeepPathSeparateFromOptions(t *testing.T) {
 			if u.Scheme != "file" || u.Path != wantPath || u.Fragment != "" {
 				t.Fatalf("%s DSN changed the database path: %q", name, dsn)
 			}
-			if (name == "read" || name == "snapshot") && u.Query().Get("mode") != "ro" {
+			if name == "read" && u.Query().Get("mode") != "ro" {
 				t.Fatalf("read DSN lost read-only mode: %q", dsn)
+			}
+			if name == "snapshot" && u.Query().Get("mode") != "rw" {
+				t.Fatalf("snapshot DSN must open an existing writable source: %q", dsn)
 			}
 			if name == "read" && !strings.Contains(dsn, "_pragma=query_only(1)") {
 				t.Fatalf("read DSN must enable query_only: %q", dsn)
