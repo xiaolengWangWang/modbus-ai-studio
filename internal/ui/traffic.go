@@ -39,6 +39,7 @@ type trafficPanel struct {
 	pendingTotal int // 包括界面刷新前因缓冲上限而移出的报文。
 
 	searchCache []string
+	results map[trafficRequestKey]modbus.Packet // retained terminal results, UI thread only
 	criteria    packetCriteria
 	selected    *modbus.Packet
 	all         []modbus.Packet // 以下只在 UI 线程读写
@@ -79,7 +80,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 				l.SetText("")
 				return
 			}
-			text, imp := trafficLine(t.all[t.view[i]], t.showTS.Checked)
+			text, imp := t.line(t.all[t.view[i]], t.showTS.Checked)
 			l.Importance = imp
 			l.SetText(text)
 		},
@@ -164,6 +165,76 @@ func (t *trafficPanel) setLiveClass(control bool) {
 	t.liveClass = &control
 	t.category.Hide()
 	t.rebuild()
+}
+
+type trafficRequestKey struct {
+	connection string
+	id uint64
+}
+
+// A TX row can refer to a measured response time only when a terminal result
+// belongs to the same exchange. Never infer RTT from wall-clock timestamps,
+// unmatched frames, ambiguous late data, or legacy records without identity.
+func (t *trafficPanel) rebuildResults() {
+	clear(t.results)
+	for _, p := range t.all {
+		if p.Dir != modbus.DirRX || p.ConnectionID == "" || p.RequestID == 0 {
+			continue
+		}
+		switch p.Status {
+		case modbus.StatusSuccess, modbus.StatusException, modbus.StatusNonstandard,
+			modbus.StatusTimeout, modbus.StatusCancelled, modbus.StatusConnectionError:
+			if t.results == nil {
+				t.results = make(map[trafficRequestKey]modbus.Packet)
+			}
+			t.results[trafficRequestKey{p.ConnectionID, p.RequestID}] = p
+		}
+	}
+}
+
+func (t *trafficPanel) line(p modbus.Packet, ts bool) (string, widget.Importance) {
+	line, imp := trafficLine(p, ts)
+	if p.Dir != modbus.DirTX {
+		return line, imp
+	}
+	label := "未见结果"
+	switch {
+	case p.Status == modbus.StatusConnectionError:
+		label = "发送失败"
+	case p.Status == modbus.StatusSent && p.Slave == 0 &&
+		(p.Mode == modbus.ModeRTU || p.Mode == modbus.ModeRTUOverTCP ||
+			p.Mode == modbus.ModeASCII || p.Mode == modbus.ModeASCIIOverTCP):
+		label = "广播无应答"
+	default:
+		r, ok := t.results[trafficRequestKey{p.ConnectionID, p.RequestID}]
+		if ok && p.ConnectionID != "" && p.RequestID != 0 &&
+			r.Mode == p.Mode && r.Slave == p.Slave && r.Function == p.Function &&
+			r.Address == p.Address && r.Count == p.Count {
+			switch r.Status {
+			case modbus.StatusTimeout:
+				label = "超时"
+				if r.RTT > 0 {
+					label += " " + formatRTT(r.RTT)
+				}
+			case modbus.StatusCancelled:
+				label = "已取消"
+			case modbus.StatusConnectionError:
+				label = "连接错误"
+			default:
+				label = "响应耗时未知"
+				if r.RTT > 0 {
+					label = "对应响应 " + formatRTT(r.RTT)
+				}
+				if r.Status == modbus.StatusException {
+					label += " · 异常"
+				} else if r.Status == modbus.StatusNonstandard {
+					label += " · 非标准"
+				}
+			}
+		}
+	}
+	prefix := fmt.Sprintf("Tx:%06d", p.RequestID)
+	return strings.Replace(line, prefix+"-", prefix+" ["+label+"]-", 1), imp
 }
 
 // trafficLine 把一条记录排成 Modbus Poll 的格式，出错时附上原因。
@@ -319,6 +390,7 @@ func (t *trafficPanel) rebuild() {
 	if t.filter == nil || t.search == nil {
 		return
 	}
+	t.rebuildResults()
 	errOnly := t.filter.Selected == filterErrors
 	query := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(t.search.Text), " ", ""))
 	type requestKey struct {
@@ -402,6 +474,7 @@ func (t *trafficPanel) clear() {
 	t.mu.Unlock()
 	t.all, t.held, t.view, t.total = nil, nil, nil, 0
 	t.searchCache = nil
+	t.results = nil
 	t.list.UnselectAll()
 	t.updateCount()
 	t.list.Refresh()
@@ -411,7 +484,7 @@ func (t *trafficPanel) clear() {
 func (t *trafficPanel) text() string {
 	var b strings.Builder
 	for _, i := range t.view {
-		line, _ := trafficLine(t.all[i], true)
+		line, _ := t.line(t.all[i], true)
 		b.WriteString(line + "\n")
 	}
 	return b.String()
