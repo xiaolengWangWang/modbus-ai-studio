@@ -179,7 +179,7 @@ func TestCompactPacketCodecs(t *testing.T) {
 func TestPollingArchiveSize(t *testing.T) {
 	for _, connections := range []int{1, 20} {
 		dir := t.TempDir()
-		r, err := Open(filepath.Join(dir, "packets.sqlite3"))
+		r, err := open(filepath.Join(dir, "packets.sqlite3"), false, 10000)
 		if err != nil {
 			t.Fatal(err)
 		}
