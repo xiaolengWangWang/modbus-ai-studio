@@ -421,6 +421,7 @@ func (r *Recorder) loop() {
 	var batch []item
 	var batchBytes int
 	failed := false
+	unknownInBatch := int64(0)
 	flush := func() {
 		if len(batch) == 0 || failed {
 			return
@@ -440,7 +441,8 @@ func (r *Recorder) loop() {
 			failure := batchFailure(batch, err)
 			r.writeErr.Store(&failure)
 			if errors.Is(err, ErrCommitOutcomeUnknown) {
-				r.OutcomeUnknown.Add(int64(len(batch)))
+				unknownInBatch = int64(len(batch))
+				r.OutcomeUnknown.Add(unknownInBatch)
 			}
 			failed = true
 			return // Keep the failed batch in memory; never replay an uncertain commit.
@@ -458,7 +460,10 @@ func (r *Recorder) loop() {
 					flush()
 				}
 				if failed && len(batch) > 0 {
-					r.Uncommitted.Add(int64(len(batch)))
+					uncommitted := int64(len(batch)) - unknownInBatch
+					if uncommitted > 0 {
+						r.Uncommitted.Add(uncommitted)
+					}
 					r.Dropped.Add(int64(len(batch)))
 					clear(batch)
 				}
