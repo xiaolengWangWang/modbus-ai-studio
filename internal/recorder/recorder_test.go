@@ -213,26 +213,17 @@ func TestRecordAndRead(t *testing.T) {
 	}
 }
 
-// 即便缓冲只能容纳一条，通信高峰的全部记录也在 Close 返回前写出。
-func TestRecordBackpressure(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "p.db")
-	r, err := open(path, false, 1)
-	if err != nil {
+// 队列满时只拒收新记录，并显式累计拒收数，不阻塞采集线程。
+func TestRecordQueueFullRejectsNewRecord(t *testing.T) {
+	r := &Recorder{ch: make(chan item, 1)}
+	if err := r.enqueue(item{}); err != nil {
 		t.Fatal(err)
 	}
-	id, err := r.StartSession(modbus.ModeTCP, "x", 1)
-	if err != nil {
-		t.Fatal(err)
+	if err := r.enqueue(item{}); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("队列满应返回 ErrQueueFull，得到 %v", err)
 	}
-	for i := range 10000 {
-		r.Record(id, modbus.Packet{Time: time.Now(), RequestID: uint64(i + 1), Dir: modbus.DirTX, Mode: modbus.ModeTCP, Status: modbus.StatusSent})
-	}
-	if err := r.Close(); err != nil {
-		t.Fatal(err)
-	}
-	sessions, err := r.SessionsFile(path, 1)
-	if err != nil || len(sessions) != 1 || sessions[0].Packets != 10000 || r.Dropped.Load() != 0 {
-		t.Fatalf("incomplete batch: %+v dropped=%d err=%v", sessions, r.Dropped.Load(), err)
+	if got := r.Dropped.Load(); got != 1 {
+		t.Fatalf("拒收计数应为 1，得到 %d", got)
 	}
 }
 
