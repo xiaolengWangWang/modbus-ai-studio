@@ -95,10 +95,6 @@ type Workspace struct {
 	tcpBox        *fyne.Container
 	serBox        *fyne.Container
 	bar           *fyne.Container
-	controlPage   *controlWorkspace
-	acquireBtn    *widget.Button
-	controlBtn    *widget.Button
-	pageActions   []fyne.CanvasObject
 	pauseAllBtn   *widget.Button
 	readOnlyCheck *widget.Check
 
@@ -130,7 +126,9 @@ type Workspace struct {
 	tiles         *fyne.Container // 读取窗口区：没有窗口时是新建提示，有窗口时是多文档区域
 	mdi           *mdi            // 读取窗口的多文档区域（Modbus Poll 的 MDI，mdi.go）
 	winMenu       *fyne.Menu      // “窗口”菜单，列出读取窗口
-	traffic       *trafficPanel
+	traffic        *trafficPanel
+	controlTraffic *trafficPanel
+	controlTab     *container.TabItem
 	inspect       *inspector
 	log           *faultLog
 	tabs          *container.AppTabs // 通信报文 / 日志
@@ -174,7 +172,10 @@ func newWorkspace(app fyne.App, win fyne.Window, version string, no int) *Worksp
 	ws := &Workspace{Version: version, app: app, win: win, no: no, timeout: time.Second, done: make(chan struct{}), points: pointTable{}}
 	ws.traffic = newTrafficPanel(ws)
 	ws.traffic.setLiveClass(false)
-	ws.traffic.title.Hide() // 页签已经写了“采集报文”
+	ws.controlTraffic = newTrafficPanel(ws)
+	ws.controlTraffic.setLiveClass(true)
+	ws.traffic.title.Hide()
+	ws.controlTraffic.title.Hide()
 	ws.inspect = newInspector(ws)
 	ws.log = newFaultLog(app)
 	ws.log.onSelect = ws.inspect.showLog
@@ -232,12 +233,10 @@ func (ws *Workspace) tick() {
 			if ws.trayHidden {
 				return
 			}
-			if ws.controlPage.root.Visible() {
-				ws.controlPage.traffic.flush()
-			} else {
-				ws.refreshVisibleReads()
-				if ws.detailsSplit.Visible() && ws.tabs.Selected() != ws.logTab {
-					ws.traffic.flush()
+			ws.refreshVisibleReads()
+			if ws.detailsSplit.Visible() {
+				if p := ws.activeTraffic(); p != nil {
+					p.flush()
 				}
 			}
 			if !now.Before(nextPorts) {
@@ -387,23 +386,51 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.refreshReadActions()
 
 	parameters := ws.buildConnectionBar(simChoice)
-	newRead := widget.NewButtonWithIcon("新建读取窗口", theme.ContentAddIcon(), func() {
-		if !ws.dialogOpen() {
-			ws.addReadWindow()
+	actions := container.New(flowLayout{},
+		widget.NewButtonWithIcon("新建读取窗口", theme.ContentAddIcon(), func() {
+			if !ws.dialogOpen() {
+				ws.addReadWindow()
+			}
+		}),
+		ws.pauseAllBtn,
+		widget.NewButtonWithIcon("检测寄存器", theme.SearchIcon(), func() {
+			if !ws.dialogOpen() {
+				ws.registerProbeDialog()
+			}
+		}),
+		widget.NewButtonWithIcon("搜索站号", theme.SearchReplaceIcon(), func() {
+			if !ws.dialogOpen() {
+				ws.scanSlavesDialog()
+			}
+		}),
+		ws.readOnlyCheck, ws.moreToolsButton())
+	for _, o := range actions.Objects {
+		if b, ok := o.(*widget.Button); ok {
+			b.Importance = widget.LowImportance
 		}
-	})
-	ws.acquireBtn = widget.NewButton("数据采集", func() { ws.showControlPage(false) })
-	ws.controlBtn = widget.NewButton("设备控制", func() { ws.showControlPage(true) })
-	ws.acquireBtn.Importance = widget.HighImportance
-	ws.controlBtn.Importance = widget.LowImportance
-	newRead.Importance = widget.LowImportance
-	ws.pauseAllBtn.Importance = widget.LowImportance
-	ws.pageActions = []fyne.CanvasObject{newRead, ws.pauseAllBtn}
-	actions := container.New(flowLayout{}, container.NewHBox(ws.acquireBtn, ws.controlBtn), newRead, ws.pauseAllBtn, ws.readOnlyCheck)
+	}
+	actions.Objects[0].(*widget.Button).Importance = widget.HighImportance
 	ws.bar = container.New(toolbarLayout{}, parameters, widget.NewSeparator(), actions)
 
 	ws.logTab = container.NewTabItemWithIcon("日志", theme.InfoIcon(), ws.log.root)
-	ws.tabs = container.NewAppTabs(container.NewTabItemWithIcon("采集报文", theme.MailSendIcon(), ws.traffic.root), ws.logTab)
+	ws.controlTab = container.NewTabItemWithIcon("控制报文", theme.MailSendIcon(), ws.controlTraffic.root)
+	ws.tabs = container.NewAppTabs(
+		container.NewTabItemWithIcon("采集报文", theme.MailSendIcon(), ws.traffic.root),
+		ws.controlTab, ws.logTab)
+	ws.tabs.OnChanged = func(_ *container.TabItem) {
+		p := ws.activeTraffic()
+		if p != nil {
+			p.flush()
+			if p.selected != nil {
+				ws.inspect.showPacket(*p.selected)
+				return
+			}
+		}
+		// The shared inspector must not display a packet from the other tab.
+		if ws.inspect.packet != nil || ws.inspect.event != nil {
+			ws.inspect.clear()
+		}
+	}
 	ws.log.onChange = func(n int) {
 		ws.logTab.Text = "日志"
 		if n > 0 {
@@ -420,8 +447,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	main.Offset = 0.72
 	ws.mainSplit, ws.detailsSplit = main, bottom
 	ws.inspect.collapseIfEmpty()
-	ws.controlPage = ws.buildControlWorkspace()
-	return container.New(workspaceLayout{bar: ws.bar, details: bottom, control: ws.controlPage}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main, ws.controlPage.root)
+	return container.New(workspaceLayout{bar: ws.bar, details: bottom}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main)
 }
 
 // setMenu 设置菜单和快捷键（macOS 用 ⌘，Windows、Linux 用 Ctrl）。Fyne 先按主菜单匹配快捷键，
@@ -480,6 +506,7 @@ func (ws *Workspace) setMenu() {
 			key(item("新建读取窗口", modal(ws.addReadWindow)), fyne.KeyT, false),
 			key(item("读取定义…", modal(cur(ws.showDefinition))), fyne.KeyE, false),
 			item("设置寄存器数据类型…", modal(cur(func(w *readWindow) { w.showRegisterFormat() }))),
+			key(item("写入选中的值…", modal(cur(ws.showWrite))), fyne.KeyReturn, false),
 			key(item("暂停 / 继续", cur(func(w *readWindow) { w.setPaused(!w.paused) })), fyne.KeyP, false),
 			item("关闭读取窗口", cur(ws.removeWindow)),
 			fyne.NewMenuItemSeparator(),
@@ -490,12 +517,8 @@ func (ws *Workspace) setMenu() {
 			fyne.NewMenuItemSeparator(),
 			key(item("全部暂停", func() { ws.pauseAll(true) }), fyne.KeyP, true),
 			key(item("全部继续", func() { ws.pauseAll(false) }), fyne.KeyR, true)),
-		fyne.NewMenu("控制",
-			item("设备控制页面", func() { ws.showControlPage(true) }),
-			key(item("写入选中的值…", modal(cur(ws.showWrite))), fyne.KeyReturn, false),
-			item("自定义控制请求…", modal(ws.openRequestTool))),
 		fyne.NewMenu("调试",
-			item("AI 诊断助手…", ws.openActiveInspectorAI),
+			item("AI 诊断助手…", ws.inspect.openAI),
 			key(item("自定义请求…", ws.openRequestTool), fyne.KeyR, false),
 			key(item("功能码 / 数据类型 / 字节序调试…", func() { ws.openTypeTool(ws.current()) }), fyne.KeyB, false),
 			item("搜索站号…", modal(ws.scanSlavesDialog)), item("读取诊断计数器…", modal(ws.diagCountersDialog)),
@@ -507,7 +530,11 @@ func (ws *Workspace) setMenu() {
 			key(item("历史报文…", modal(ws.openHistory)), fyne.KeyH, true),
 			item("打开报文数据库", modal(func() { ws.openDatabase(ws.win, false) })),
 			item("报文数据库所在文件夹", modal(func() { ws.openDatabase(ws.win, true) })),
-			key(item("清空通信报文", ws.clearActiveTraffic), fyne.KeyL, false)),
+			key(item("清空通信报文", func() {
+				if p := ws.activeTraffic(); p != nil {
+					p.clear()
+				}
+			}), fyne.KeyL, false)),
 		ws.winMenu,
 		ws.viewMenu(),
 		fyne.NewMenu("帮助",
@@ -545,6 +572,21 @@ func (ws *Workspace) openNew() *Workspace {
 
 // ---------- 连接 ----------
 
+// activeTraffic selects the currently visible live packet tab. Logs remain separate.
+func (ws *Workspace) activeTraffic() *trafficPanel {
+	if ws.tabs == nil {
+		return ws.traffic
+	}
+	switch ws.tabs.Selected() {
+	case ws.controlTab:
+		return ws.controlTraffic
+	case ws.logTab:
+		return nil
+	default:
+		return ws.traffic
+	}
+}
+
 // OnPacket 接收全部收发记录，分发给通信报文、状态栏和诊断证据（Packet Recorder 的界面一侧）。
 func (ws *Workspace) OnPacket(p modbus.Packet) {
 	if p.Dir == modbus.DirRX && p.Status == modbus.StatusSuccess {
@@ -553,7 +595,7 @@ func (ws *Workspace) OnPacket(p modbus.Packet) {
 	ws.evidence.Observe(p)
 	ws.ring.push(p)
 	if p.IsControl() {
-		ws.controlPage.traffic.push(p)
+		ws.controlTraffic.push(p)
 	} else {
 		ws.traffic.push(p)
 	}
@@ -585,9 +627,6 @@ func (ws *Workspace) refreshStatus() {
 	}
 	ws.mdi.refreshTabs() // 读取失败的窗口在标签上标红
 	state, importance := ws.connectionState()
-	if ws.controlPage != nil {
-		ws.controlPage.refresh(ws, state, importance)
-	}
 	if e := preferenceErrorText(); e != "" {
 		state += " · 设置保存或读取失败：" + e
 	}

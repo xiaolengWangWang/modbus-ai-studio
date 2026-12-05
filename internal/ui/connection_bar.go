@@ -34,7 +34,7 @@ func (ws *Workspace) buildConnectionBar(simulator fyne.CanvasObject) *fyne.Conta
 	b.options.Importance, b.editTimeout.Importance = widget.LowImportance, widget.LowImportance
 	ws.connBar = b
 	ws.refreshConnectionBar()
-	return container.New(flowLayout{}, b.protocol, ws.tcpBox, ws.serBox, b.simulator, b.timeout,
+	return container.New(flowLayout{}, b.protocol, ws.tcpBox, ws.serBox, b.simulator, ws.detectBn, b.timeout,
 		container.NewHBox(ws.connBtn, ws.connState), b.summaryBox, b.editTimeout, b.options)
 }
 
@@ -57,7 +57,7 @@ func (ws *Workspace) refreshConnectionBar() {
 		visible bool
 	}{
 		{b.protocol, expanded}, {b.timeout, expanded}, {ws.serBox, expanded && serial}, {ws.tcpBox, expanded && !serial},
-		{b.simulator, expanded && !serial}, {b.options, s != nil},
+		{b.simulator, expanded && !serial}, {ws.detectBn, expanded && !serial}, {b.options, s != nil},
 		{b.summaryBox, !expanded}, {b.editTimeout, !expanded},
 	} {
 		if field.visible != field.obj.Visible() {
@@ -90,4 +90,21 @@ func refreshConnectionParameterThemes(obj fyne.CanvasObject) {
 			refreshConnectionParameterThemes(child)
 		}
 	}
+}
+
+func (ws *Workspace) moreToolsButton() *widget.Button {
+	button := widget.NewButton("更多工具", nil)
+	button.OnTapped = func() {
+		if ws.dialogOpen() {
+			return
+		}
+		menu := fyne.NewMenu("更多工具",
+			fyne.NewMenuItem("导入点表…", ws.importPoints),
+			fyne.NewMenuItem("自定义请求…", ws.openRequestTool),
+			fyne.NewMenuItem("历史记录…", ws.openHistory),
+		)
+		pos := ws.app.Driver().AbsolutePositionForObject(button)
+		widget.ShowPopUpMenuAtPosition(menu, ws.win.Canvas(), fyne.NewPos(pos.X, pos.Y+button.Size().Height))
+	}
+	return button
 }

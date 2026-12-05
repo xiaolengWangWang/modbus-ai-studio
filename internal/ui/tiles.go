@@ -222,12 +222,7 @@ func (ws *Workspace) relayout() {
 			title.SetText("配置读取窗口")
 			hint.SetText("新建读取窗口，设置站号、功能码和地址。")
 		}
-		guide := widget.NewLabel("① 选择连接参数   ② 连接设备   ③ 配置读取窗口")
-		guide.Alignment = fyne.TextAlignCenter
-		if ws.session != nil {
-			guide.SetText("① 选择站号   ② 设置地址与功能码   ③ 开始轮询")
-		}
-		box := container.NewVBox(container.NewCenter(brand), title, hint, guide, container.NewCenter(actions))
+		box := container.NewVBox(container.NewCenter(brand), title, hint, container.NewCenter(actions))
 		if recent := ws.recent(); len(recent) > 0 {
 			box.Add(widget.NewLabelWithStyle("最近打开的工作区", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 			for _, p := range recent {

@@ -197,7 +197,6 @@ func (toolbarLayout) MinSize(rows []fyne.CanvasObject) fyne.Size {
 type workspaceLayout struct {
 	bar     *fyne.Container
 	details *container.Split
-	control *controlWorkspace
 }
 
 func orientDetailSplit(split *container.Split, width float32) {
@@ -211,6 +210,7 @@ func orientDetailSplit(split *container.Split, width float32) {
 func (l workspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	pad := theme.Padding()
 	width := max(0, size.Width-2*pad)
+	orientDetailSplit(l.details, width)
 	top := toolbarHeight(l.bar.Objects, width)
 	status := objects[1].MinSize().Height
 	objects[0].Move(fyne.NewPos(pad, pad))
@@ -218,22 +218,13 @@ func (l workspaceLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	objects[1].Move(fyne.NewPos(pad, max(top+pad, size.Height-status)))
 	objects[1].Resize(fyne.NewSize(width, status))
 	main := objects[2]
-	bodyY := top + 2*pad
-	bodyHeight := max(0, size.Height-top-status-3*pad)
-	if l.control != nil && l.control.root.Visible() {
-		orientDetailSplit(l.control.details, width)
-		l.control.root.Move(fyne.NewPos(pad, bodyY))
-		l.control.root.Resize(fyne.NewSize(width, bodyHeight))
-		return
-	}
-	orientDetailSplit(l.details, width)
 	recheckDetails := main.Size().Width != width && l.details.Visible()
 	var previousMinHeight float32
 	if recheckDetails {
 		previousMinHeight = l.details.MinSize().Height
 	}
-	main.Move(fyne.NewPos(pad, bodyY))
-	main.Resize(fyne.NewSize(width, bodyHeight))
+	main.Move(fyne.NewPos(pad, top+2*pad))
+	main.Resize(fyne.NewSize(width, max(0, size.Height-top-status-3*pad)))
 	// The split measures its children before resizing them. Recheck if the packet
 	// toolbar gained or lost wrapped rows at the new width.
 	if recheckDetails && previousMinHeight != l.details.MinSize().Height {

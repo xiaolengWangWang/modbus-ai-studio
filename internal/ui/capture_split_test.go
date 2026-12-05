@@ -59,14 +59,14 @@ func TestCaptureAndControlAcrossReconnects(t *testing.T) {
 				}
 				locked(func() {
 					ws.traffic.flush()
-					ws.controlPage.traffic.flush()
-					for _, p := range []*trafficPanel{ws.traffic, ws.controlPage.traffic} {
+					ws.controlTraffic.flush()
+					for _, p := range []*trafficPanel{ws.traffic, ws.controlTraffic} {
 						if len(p.view) == 0 {
-							t.Error("empty live page")
+							t.Error("empty live packet tab")
 						}
 						for _, i := range p.view {
-							if p.all[i].IsControl() != (p == ws.controlPage.traffic) {
-								t.Error("mixed live view")
+							if p.all[i].IsControl() != (p == ws.controlTraffic) {
+								t.Error("mixed live packet tab")
 							}
 						}
 					}

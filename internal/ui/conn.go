@@ -286,10 +286,7 @@ func (ws *Workspace) connect() {
 				ws.relayout()
 			}
 			ws.traffic.clear()
-			ws.controlPage.traffic.clear()
-			ws.controlPage.inspect.clear()
-			ws.controlPage.result.SetText("尚未执行控制验证")
-			ws.controlPage.result.Importance = widget.MediumImportance
+			ws.controlTraffic.clear()
 			ws.stats.reset()
 			ws.evidence.Reset()
 			for _, w := range ws.windows {

@@ -71,8 +71,8 @@ func TestReadOnlyMode(t *testing.T) {
 	countFC := func(fc modbus.FunctionCode) int {
 		n := 0
 		ws.traffic.flush()
-		ws.controlPage.traffic.flush()
-		for _, p := range append(append([]modbus.Packet(nil), ws.traffic.all...), ws.controlPage.traffic.all...) {
+		ws.controlTraffic.flush()
+		for _, p := range append(append([]modbus.Packet(nil), ws.traffic.all...), ws.controlTraffic.all...) {
 			if p.Dir == modbus.DirTX && p.Function == fc {
 				n++
 			}
