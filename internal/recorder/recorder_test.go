@@ -228,6 +228,14 @@ func TestRecordQueueFull(t *testing.T) {
 	}
 }
 
+func TestRecordControlResultReturnsQueueFull(t *testing.T) {
+	r := &Recorder{ch: make(chan item)}
+	if err := r.RecordControlResult(1, "connection", "group", "failed", "queue full"); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("control result queue full error = %v", err)
+	}
+	if r.RejectedFull.Load() != 1 { t.Fatalf("rejected_full=%d", r.RejectedFull.Load()) }
+}
+
 func TestCaptureQueueFull(t *testing.T) {
 	r := &Recorder{ch: make(chan item, 1), captureSlots: make(chan struct{}, 1)}
 	p := transport.CaptureRecord{Raw: []byte{1, 2, 3}}
