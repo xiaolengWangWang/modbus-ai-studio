@@ -676,7 +676,9 @@ func (ws *Workspace) refreshStatus() {
 		text += fmt.Sprintf(" · 别的主站的响应 %d", n)
 	}
 	if r := currentRecorder(); r != nil && r.Dropped.Load() > 0 {
-		text += fmt.Sprintf(" · 报文记录丢了 %d 条", r.Dropped.Load())
+		text += fmt.Sprintf(" · 报文记录异常 %d 条（队满 %d、关闭 %d、写入故障 %d、未提交 %d、结果待核对 %d）",
+			r.Dropped.Load(), r.RejectedFull.Load(), r.RejectedClosed.Load(), r.RejectedWriteFailed.Load(),
+			r.Uncommitted.Load(), r.OutcomeUnknown.Load())
 		if err := r.LastWriteError(); err != nil {
 			text += " · " + err.Error()
 		}
