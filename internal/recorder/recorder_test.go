@@ -268,6 +268,23 @@ func TestWriteFailureStopsAcceptanceAndReportsUncommitted(t *testing.T) {
 	}
 }
 
+func TestCloseDrainAccountsForEveryAcceptedRecord(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "drain.sqlite3"))
+	if err != nil { t.Fatal(err) }
+	id, err := r.StartSession(modbus.ModeTCP, "drain-test", 1)
+	if err != nil { t.Fatal(err) }
+	const count = 250
+	for i := range count {
+		if err := r.Record(id, modbus.Packet{Time: time.Now(), RequestID: uint64(i+1), Mode: modbus.ModeTCP, Status: modbus.StatusSent}); err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+	}
+	if err := r.Close(); err != nil { t.Fatal(err) }
+	if got := r.Accepted.Load(); got != count { t.Fatalf("accepted=%d want=%d", got, count) }
+	if got := r.Committed.Load(); got != count { t.Fatalf("committed=%d want=%d", got, count) }
+	if got := r.Uncommitted.Load(); got != 0 { t.Fatalf("uncommitted=%d want=0", got) }
+}
+
 func TestOpenError(t *testing.T) {
 	if _, err := Open(filepath.Join(t.TempDir(), "no", "such", "dir", "p.db")); err == nil {
 		t.Error("目录不存在应报错")
