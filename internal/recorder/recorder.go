@@ -348,9 +348,9 @@ func queryColumns(query func(string, ...any) (*sql.Rows, error), table string) (
 }
 
 // Record records a decoded protocol packet. Under sustained load it waits for the writer.
-func (r *Recorder) Record(session int64, p modbus.Packet) {
+func (r *Recorder) Record(session int64, p modbus.Packet) error {
 	p.Raw = bytes.Clone(p.Raw)
-	r.enqueue(item{session: session, p: p})
+	return r.enqueue(item{session: session, p: p})
 }
 
 func (r *Recorder) enqueue(it item) error {
