@@ -146,10 +146,13 @@ type item struct {
 }
 
 // ErrClosed indicates a synchronous write attempted after recording stopped.
-var ErrClosed = errors.New("报文记录已关闭")
+var (
+	ErrClosed = errors.New("报文记录已关闭")
+	ErrQueueFull = errors.New("报文记录队列已满，本条记录未接收")
+)
 
-// Recorder 写入是异步的：Record 只把记录放进缓冲，后台每 200 ms 或满 500 条批量写一次事务，
-// 写入队列满时调用方等待后台腾出空间。
+// Recorder 写入是异步的：队列默认 4096 条，后台每 150 ms 或满 100 条批量写一次事务。
+// 队列满时明确拒收新记录，调用方可区分队满与关闭。
 type Recorder struct {
 	db           *sql.DB
 	dbMu         sync.RWMutex // protects database rotation and synchronous queries/writes
@@ -165,7 +168,13 @@ type Recorder struct {
 	closeErr     error
 	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
 	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
-	Dropped      atomic.Int64          // 关闭后或写入失败而丢掉的记录数，状态栏会提示
+	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
+	Accepted     atomic.Int64          // 成功入队数
+	RejectedFull atomic.Int64          // 队列已满拒收数
+	RejectedClosed atomic.Int64        // 关闭后拒收数
+	Committed    atomic.Int64          // 已提交记录数
+	Uncommitted  atomic.Int64          // 关闭时确认未提交记录数
+	OutcomeUnknown atomic.Int64        // 提交结果不确定记录数
 	running      sync.Map              // 本进程里开始了、还没结束的会话 ID
 	sent         txFrames              // 最近的请求帧，异常行写入 anomalies 时配对
 }
@@ -186,7 +195,7 @@ func DefaultPath() (string, error) {
 }
 
 // Open 打开（不存在时创建）数据库。WAL 模式，多个进程可以同时写。
-func Open(path string) (*Recorder, error) { return open(path, false, 10000) }
+func Open(path string) (*Recorder, error) { return open(path, false, 4096) }
 
 // OpenDaily 在 dir 下按天记录：packets-YYYYMMDD-001.sqlite3，单个文件写满 50 MB 换下一个编号，
 // 过了零点换新日期的文件。表结构与 Open 相同，桌面版历史报文用“打开文件…”按路径只读查看这些文件。
@@ -194,11 +203,11 @@ func OpenDaily(dir string) (*Recorder, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return open(filepath.Join(dir, "packets.sqlite3"), true, 10000)
+	return open(filepath.Join(dir, "packets.sqlite3"), true, 4096)
 }
 
 func open(path string, daily bool, buffer int) (*Recorder, error) {
-	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, 64), done: make(chan struct{})}
+	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, buffer), done: make(chan struct{})}
 	files, err := r.Files()
 	if err != nil {
 		return nil, err
@@ -354,11 +363,19 @@ func (r *Recorder) enqueue(it item) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed.Load() {
+		r.RejectedClosed.Add(1)
 		r.Dropped.Add(1)
 		return ErrClosed
 	}
-	r.ch <- it
-	return nil
+	select {
+	case r.ch <- it:
+		r.Accepted.Add(1)
+		return nil
+	default:
+		r.RejectedFull.Add(1)
+		r.Dropped.Add(1)
+		return ErrQueueFull
+	}
 }
 
 // LastWriteError reports the most recent failed batch, including affected sessions and times.
@@ -371,7 +388,7 @@ func (r *Recorder) LastWriteError() error {
 
 func (r *Recorder) loop() {
 	defer close(r.done)
-	tick := time.NewTicker(200 * time.Millisecond)
+	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	var batch []item
 	var captureBytes int
@@ -399,7 +416,7 @@ func (r *Recorder) loop() {
 				<-r.captureSlots
 				captureBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
 			}
-			if batch = append(batch, it); len(batch) >= 500 || captureBytes >= 1<<20 {
+			if batch = append(batch, it); len(batch) >= 100 || captureBytes >= 1<<20 {
 				flush()
 			}
 		case <-tick.C:
