@@ -323,9 +323,11 @@ func (ws *Workspace) stop() {
 
 func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.targetIP = widget.NewEntry()
+	ws.targetIP.TextStyle = fyne.TextStyle{Monospace: true}
 	ws.targetIP.SetPlaceHolder("192.168.1.10")
 	ws.targetIP.SetText("127.0.0.1")
 	ws.targetPort = widget.NewEntry()
+	ws.targetPort.TextStyle = fyne.TextStyle{Monospace: true}
 	ws.targetPort.SetPlaceHolder("502")
 	ws.targetPort.SetText("502")
 	ws.useSim = widget.NewCheck("内置模拟器", func(on bool) {
@@ -338,6 +340,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.port = widget.NewSelect(nil, nil)
 	ws.port.PlaceHolder = "选择串口"
 	ws.baud = widget.NewSelectEntry([]string{"1200", "2400", "4800", "9600", "19200", "38400", "57600", "115200"})
+	ws.baud.TextStyle = fyne.TextStyle{Monospace: true}
 	ws.baud.SetText("9600")
 	ws.frameFmt = widget.NewSelect(rtuFormats, nil)
 	ws.frameFmt.SetSelected("8N1")
@@ -369,6 +372,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.proto.SetSelected(protoRTUTCP)
 
 	ws.timeoutE = widget.NewEntry()
+	ws.timeoutE.TextStyle = fyne.TextStyle{Monospace: true}
 	ws.timeoutE.SetPlaceHolder("1000")
 	ws.timeoutE.SetText("1000")
 	ws.timeoutE.OnSubmitted = func(string) { ws.applyTimeoutEntry() }

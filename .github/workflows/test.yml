@@ -45,11 +45,9 @@ jobs:
         if: runner.os != 'Windows' && !matrix.nocgo-only
         shell: bash
         run: |
-          # macOS 的界面截图存下来，查浅色主题输入框在软件渲染下没画出字的问题（connection_visibility_test.go）
-          if [ "$RUNNER_OS" = macOS ]; then
-            mkdir -p "$RUNNER_TEMP/snapshots"
-            export MODBUS_AI_SNAPSHOT="$RUNNER_TEMP/snapshots"
-          fi
+          # 保留 Linux 和 macOS 截图，定位软件渲染下输入框文字的问题。
+          mkdir -p "$RUNNER_TEMP/snapshots"
+          export MODBUS_AI_SNAPSHOT="$RUNNER_TEMP/snapshots"
           if [ "$RUNNER_OS" = macOS ] && [ "$RUNNER_ARCH" = X64 ]; then
             # Intel 软件渲染下整套界面测试加 race 会超过 25 分钟；ARM 和 Linux 继续覆盖界面 race。
             pkgs=$(go list ./... | grep -v '^modbus-ai-studio/internal/ui$')
@@ -63,6 +61,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-snapshots-${{ runner.arch }}
+          path: ${{ runner.temp }}/snapshots
+          if-no-files-found: ignore
+      - name: 上传 Linux x64 界面截图
+        if: always() && runner.os == 'Linux' && !matrix.nocgo-only
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-snapshots
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
       - name: 测试（Windows），界面截图存下来检查中文字体和布局

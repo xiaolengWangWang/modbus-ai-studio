@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"math"
 	"modbus-ai-studio/internal/devicecapture"
 	"net"
 	"slices"
@@ -406,10 +407,42 @@ func (ws *Workspace) setInputsEnabled(on bool) {
 type connectionParameterTheme struct{ fyne.Theme }
 
 func (th connectionParameterTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	if name == theme.ColorNameDisabled {
-		name = theme.ColorNameForeground
+	// Keep input text and its background opaque and explicitly contrasting,
+	// including when the controls are locked. Do not use the dim disabled
+	// foreground for values that the operator still needs to read.
+	bg := color.NRGBAModel.Convert(th.Theme.Color(theme.ColorNameInputBackground, variant)).(color.NRGBA)
+	if bg.A < 255 {
+		base := color.NRGBAModel.Convert(th.Theme.Color(theme.ColorNameBackground, variant)).(color.NRGBA)
+		a := uint32(bg.A)
+		blend := func(v, b uint8) uint8 { return uint8((uint32(v)*a + uint32(b)*(255-a))/255) }
+		bg.R, bg.G, bg.B = blend(bg.R, base.R), blend(bg.G, base.G), blend(bg.B, base.B)
+		bg.A = 255
 	}
-	return th.Theme.Color(name, variant)
+	switch name {
+	case theme.ColorNameInputBackground:
+		return bg
+	case theme.ColorNameForeground, theme.ColorNameDisabled:
+		// Choose the stronger of black and white using relative luminance.
+		// This also preserves legibility in custom light/dark themes.
+		return contrastForeground(bg)
+	default:
+		return th.Theme.Color(name, variant)
+	}
+}
+
+func contrastForeground(bg color.NRGBA) color.Color {
+	linear := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	y := 0.2126*linear(bg.R) + 0.7152*linear(bg.G) + 0.0722*linear(bg.B)
+	if y >= 0.1791287847 {
+		return color.NRGBA{A: 255}
+	}
+	return color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 }
 
 func connectionParameter(control fyne.CanvasObject) *container.ThemeOverride {

@@ -212,7 +212,7 @@ func assertReadableConnectionText(t *testing.T, img image.Image, control fyne.Ca
 		if runtime.GOOS == "darwin" && os.Getenv("GITHUB_ACTIONS") == "true" {
 			report = t.Logf
 		}
-		report("%s becomes unreadable when locked: only %d text pixels reach 4.5:1 contrast", name, readablePixels)
+		report("%s becomes unreadable when locked: only %d text pixels reach 4.5:1 contrast (bounds=%v, background=%v, distinct colors=%d)", name, readablePixels, bounds, background, len(counts))
 	}
 }
 
@@ -229,4 +229,22 @@ func connectionTextContrast(a, b color.NRGBA) float64 {
 	}
 	x, y := luminance(a), luminance(b)
 	return (max(x, y) + .05) / (min(x, y) + .05)
+}
+
+
+// The connection-field palette must meet the same contrast requirement for
+// both enabled and locked values, including against translucent input fills.
+func TestConnectionParameterPaletteContrast(t *testing.T) {
+	a := test.NewTempApp(t)
+	a.Settings().SetTheme(theme.DefaultTheme())
+	th := connectionParameterTheme{a.Settings().Theme()}
+	for _, variant := range []fyne.ThemeVariant{theme.VariantLight, theme.VariantDark} {
+		bg := color.NRGBAModel.Convert(th.Color(theme.ColorNameInputBackground, variant)).(color.NRGBA)
+		for _, name := range []fyne.ThemeColorName{theme.ColorNameForeground, theme.ColorNameDisabled} {
+			fg := color.NRGBAModel.Convert(th.Color(name, variant)).(color.NRGBA)
+			if bg.A != 255 || fg.A != 255 || connectionTextContrast(fg, bg) < 4.5 {
+				t.Errorf("variant %d, %s: foreground %v background %v", variant, name, fg, bg)
+			}
+		}
+	}
 }
