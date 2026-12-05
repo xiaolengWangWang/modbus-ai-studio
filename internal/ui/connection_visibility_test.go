@@ -72,7 +72,7 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 					t.Error("connection changed the displayed configuration")
 				}
 				b := ws.connBar
-				if b.protocol.Visible() || ws.tcpBox.Visible() || !b.summaryBox.Visible() || !strings.Contains(b.summary.Text, target) || b.editTimeout.Text != "响应 1500 ms" {
+				if b.protocol.Visible() || ws.tcpBox.Visible() || !b.summaryBox.Visible() || !strings.Contains(b.summary.Text, target) || !b.timeout.Visible() || !ws.timeoutE.Visible() {
 					t.Error("connected compact bar must show the active target and editable timeout")
 				}
 				if len(findButtons(ws.tiles, "打开换热站示例")) != 0 {
@@ -81,21 +81,15 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				compactHeight := ws.bar.Size().Height
 				img := captureConnectionBar(t, ws, "connection-"+tc.name+"-compact")
 				assertReadableConnectionText(t, img, b.summary, "connection summary")
-				b.editTimeout.OnTapped()
-				if !strings.Contains(overlayText(ws), "响应超时（ms）") {
-					t.Error("compact bar must keep the response timeout editor reachable")
-				}
-				cancel := findButtons(ws.win.Canvas().Overlays().Top(), "取消")
-				if len(cancel) != 1 {
-					t.Fatal("response timeout editor must have a cancel button")
-				}
-				test.Tap(cancel[0])
-				ws.setTimeout(1750 * time.Millisecond)
-				if b.editTimeout.Text != "响应 1750 ms" || ws.session.client.Timeout() != 1750*time.Millisecond {
-					t.Error("timeout update must reach the compact summary and client")
+				assertReadableConnectionText(t, img, ws.timeoutE, "always-visible timeout")
+				owner := ws.session
+				ws.timeoutE.SetText("1750")
+				ws.timeoutE.OnSubmitted(ws.timeoutE.Text)
+				if ws.session != owner || ws.timeoutE.Text != "1750" || ws.session.client.Timeout() != 1750*time.Millisecond {
+					t.Error("timeout edit must update the existing client without reconnecting")
 				}
 				b.options.OnTapped()
-				if !b.protocol.Visible() || b.summaryBox.Visible() || ws.bar.Size().Height < compactHeight {
+				if !b.protocol.Visible() || b.summaryBox.Visible() || !b.timeout.Visible() || ws.bar.Size().Height < compactHeight {
 					t.Error("expanding the connection bar must restore the parameter fields")
 				}
 				img = captureConnectionBar(t, ws, "connection-"+tc.name+"-connected")
@@ -104,7 +98,7 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				assertReadableConnectionText(t, img, ws.targetPort, "network port")
 				assertReadableConnectionText(t, img, ws.timeoutE, "timeout")
 				ws.disconnect()
-				if ws.proto.Disabled() || ws.targetIP.Disabled() || ws.targetPort.Disabled() || !b.protocol.Visible() || b.options.Visible() {
+				if ws.proto.Disabled() || ws.targetIP.Disabled() || ws.targetPort.Disabled() || !b.protocol.Visible() || b.options.Visible() || !b.timeout.Visible() || ws.timeoutE.Disabled() {
 					t.Error("disconnect must restore editable connection parameters")
 				}
 				if len(findButtons(ws.tiles, "打开换热站示例")) != 1 {
@@ -131,7 +125,7 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 				}
 				ws.session = &session{mode: modbus.ModeRTU, desc: "COM7 19200 8E1"}
 				ws.refreshConnectionBar()
-				if ws.serBox.Visible() || !b.summaryBox.Visible() || !strings.Contains(b.summary.Text, "COM7 19200 8E1") {
+				if ws.serBox.Visible() || !b.summaryBox.Visible() || !b.timeout.Visible() || !strings.Contains(b.summary.Text, "COM7 19200 8E1") {
 					t.Error("collapsed serial session must summarize the port and framing")
 				}
 				b.options.OnTapped()

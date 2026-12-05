@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"fmt"
-
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
@@ -11,14 +9,14 @@ import (
 type connectionBar struct {
 	protocol, timeout, simulator, summaryBox fyne.CanvasObject
 	summary                                  *widget.Label
-	options, editTimeout                     *widget.Button
+	options                                  *widget.Button
 	expanded                                 bool
 }
 
 func (ws *Workspace) buildConnectionBar(simulator fyne.CanvasObject) *fyne.Container {
 	b := &connectionBar{simulator: simulator}
 	b.protocol = container.NewHBox(widget.NewLabel("协议"), fixed(140, connectionParameter(ws.proto)))
-	b.timeout = container.NewHBox(widget.NewLabel("响应(ms)"), fixed(72, connectionParameter(ws.timeoutE)))
+	b.timeout = container.NewHBox(widget.NewLabel("超时(ms)"), fixed(72, connectionParameter(ws.timeoutE)))
 	b.summary = widget.NewLabel("")
 	b.summary.Truncation = fyne.TextTruncateEllipsis
 	b.summaryBox = fixed(250, b.summary)
@@ -26,16 +24,13 @@ func (ws *Workspace) buildConnectionBar(simulator fyne.CanvasObject) *fyne.Conta
 		b.expanded = !b.expanded
 		ws.refreshConnectionBar()
 	})
-	b.editTimeout = widget.NewButton("", func() {
-		if !ws.dialogOpen() {
-			ws.showResponseTimeout()
-		}
-	})
-	b.options.Importance, b.editTimeout.Importance = widget.LowImportance, widget.LowImportance
+	b.options.Importance = widget.LowImportance
 	ws.connBar = b
 	ws.refreshConnectionBar()
-	return container.New(flowLayout{}, b.protocol, ws.tcpBox, ws.serBox, b.simulator, ws.detectBn, b.timeout,
-		container.NewHBox(ws.connBtn, ws.connState), b.summaryBox, b.editTimeout, b.options)
+	// Response timeout is a frequently adjusted setting and must remain an
+	// editable field even when the connected endpoint is summarized.
+	return container.New(flowLayout{}, b.protocol, ws.tcpBox, ws.serBox, b.simulator, ws.detectBn, b.summaryBox, b.timeout,
+		container.NewHBox(ws.connBtn, ws.connState), b.options)
 }
 
 func (ws *Workspace) refreshConnectionBar() {
@@ -48,7 +43,6 @@ func (ws *Workspace) refreshConnectionBar() {
 		b.expanded = false
 	} else {
 		b.summary.SetText(modeName[s.mode] + " · " + s.desc)
-		b.editTimeout.SetText(fmt.Sprintf("响应 %d ms", ws.timeout.Milliseconds()))
 	}
 	expanded := s == nil || b.expanded
 	serial := ws.serialMode()
@@ -56,9 +50,9 @@ func (ws *Workspace) refreshConnectionBar() {
 		obj     fyne.CanvasObject
 		visible bool
 	}{
-		{b.protocol, expanded}, {b.timeout, expanded}, {ws.serBox, expanded && serial}, {ws.tcpBox, expanded && !serial},
+		{b.protocol, expanded}, {b.timeout, true}, {ws.serBox, expanded && serial}, {ws.tcpBox, expanded && !serial},
 		{b.simulator, expanded && !serial}, {ws.detectBn, expanded && !serial}, {b.options, s != nil},
-		{b.summaryBox, !expanded}, {b.editTimeout, !expanded},
+		{b.summaryBox, !expanded},
 	} {
 		if field.visible != field.obj.Visible() {
 			if field.visible {
