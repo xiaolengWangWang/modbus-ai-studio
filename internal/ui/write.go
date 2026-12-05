@@ -19,6 +19,7 @@ import (
 
 // writeSpec 是一次写入验证：目标、要写入的寄存器，以及结果里怎么显示数值。
 type writeSpec struct {
+	owner   *session // 实际执行验证的会话；恢复原值必须绑定同一会话
 	title   string
 	target  control.Target
 	regs    []uint16 // 按写入字节序编码好的寄存器
@@ -81,6 +82,7 @@ func (ws *Workspace) showWrite(w *readWindow) {
 // build 根据当前输入返回写入规格；返回错误时显示在“检查”里，确认按钮仍可点，点了只提示错误。
 // 返回的 update 由调用方挂到输入框的 OnChanged 上。
 func (ws *Workspace) writeForm(title string, fields []*widget.FormItem, build func() (writeSpec, []string, error)) (update func()) {
+	owner := ws.session // 确认框绑定打开时的设备会话，不允许跨连接写入
 	preview := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
 	preview.Wrapping = fyne.TextWrapBreak
 	checks := widget.NewLabel("")
@@ -121,6 +123,10 @@ func (ws *Workspace) writeForm(title string, fields []*widget.FormItem, build fu
 		widget.NewLabel("确认后写入，并在 0 / 200 / 1000 ms 回读验证。"))
 	d := dialog.NewCustomConfirm(title, "确认写入", "取消", content, func(ok bool) {
 		if !ok {
+			return
+		}
+		if err := ws.writeSessionError(owner); err != nil {
+			dialog.ShowError(err, ws.win)
 			return
 		}
 		spec, _, err := build()
@@ -432,11 +438,25 @@ var resultTitle = map[control.Result]string{
 	control.ResultProtocolError: "控制验证 FAILED：协议拒绝",
 }
 
+// writeSessionError is called on the UI thread before each write/restore.
+// Pointer identity distinguishes two connections even to the same endpoint.
+func (ws *Workspace) writeSessionError(owner *session) error {
+	if ws.closed || owner == nil || ws.session != owner || owner.ctx == nil || owner.ctx.Err() != nil {
+		return errors.New("原设备连接已关闭或切换，请重新打开控制窗口")
+	}
+	if ws.readOnly {
+		return errors.New("当前为只读模式，禁止写入或恢复原值")
+	}
+	return nil
+}
+
 func (ws *Workspace) runVerify(spec writeSpec) {
 	s := ws.session
-	if s == nil {
+	if err := ws.writeSessionError(s); err != nil {
+		dialog.ShowError(err, ws.win)
 		return
 	}
+	spec.owner = s
 	progress := dialog.NewCustomWithoutButtons("控制验证", container.NewVBox(widget.NewLabel("写入并回读中…"), widget.NewProgressBarInfinite()), ws.win)
 	progress.Show()
 	go func() {
@@ -492,22 +512,29 @@ func (ws *Workspace) showReport(spec writeSpec, rep control.Report) {
 		last := rep.Readbacks[len(rep.Readbacks)-1]
 		changed = last.Err != nil || spec.showRegs(last.Registers, t.ReadOrder, last.Value) != original
 	}
-	if rep.Result == control.ResultPass || !changed {
+	if rep.Result == control.ResultPass || !changed || ws.writeSessionError(spec.owner) != nil {
 		d := dialog.NewCustom("控制验证 · "+spec.title, "关闭", content, ws.win)
 		d.Resize(fyne.NewSize(520, 0))
 		d.Show()
 		return
 	}
 	d := dialog.NewCustomConfirm("控制验证 · "+spec.title, "恢复原值", "关闭", content, func(restore bool) {
-		if !restore || ws.session == nil {
+		if !restore {
 			return
 		}
-		c := ws.session.client
+		if err := ws.writeSessionError(spec.owner); err != nil {
+			dialog.ShowError(err, ws.win)
+			return
+		}
+		owner := spec.owner
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(owner.ctx, 5*time.Second)
 			defer cancel()
-			err := control.Restore(ctx, c, spec.target, rep.OriginalRegs)
+			err := control.Restore(ctx, owner.client, spec.target, rep.OriginalRegs)
 			uiDo(func() {
+				if ws.closed {
+					return
+				}
 				if err != nil {
 					dialog.ShowError(fmt.Errorf("恢复原值失败，请人工处理：%w", err), ws.win)
 					return

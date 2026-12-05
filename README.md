@@ -12,6 +12,7 @@
 - **DeepSeek AI 诊断**：在“调试 → AI 诊断助手”、读取故障行“AI分析”或报文 / 日志 / 寄存器解析面板的“AI解释”打开。填写 API Key 后可实时获取模型列表或手动填写模型 ID，再测试连接。预览冻结证据后获得带证据编号的事实、可能原因与人工检查步骤；明确显示分析对象，可取消、复制或导出包含证据的 Markdown 报告。默认不发送寄存器值、原始报文和日志自由文本；Windows API Key 使用当前用户加密保存。
 - **寄存器检测**：“调试 → 检测寄存器”按指定站号、功能码和地址范围检测，可自动定位（正常区段批量验证，失败区段定位到单个地址）、逐个寄存器读、按点表分段读、逐点独立验证（整段读与每个点单独读对照，找出整段有返回、单独却读不通的点），或快速排查（批量读后从全 0 段抽查，加控制点和边界对照，验证请求最多 16 次）；区分单独读取可读、批量有返回（未单独验证）、非法地址（异常 02）、非标准响应（如 89 回显请求）、无法判断和未检测，支持停止、复制结果和导出报告（Markdown 摘要、JSONL 请求与原始报文、CSV 失败清单）。默认沿用当前读取窗口的参数，也可在没有读取窗口时独立检测。Web 版和命令行 `modbus-cli probe` 用同一套检测。
 - **写入验证**：写入后多次回读，判断是生效、未生效、被 PLC 改回，还是值不符；可以一键恢复原值。只读模式防止在生产设备上误写。
+- **Windows 主题（v2.7.0 开发中）**：跟随系统及九套低眩光配色，保留原字体和连接参数可读性。当前选择下次启动生效，实时切换仍待开发。
 - **紧凑桌面界面**：协议、IP、Port、响应超时常驻；连接后仍可在线修改超时，低频工具移至菜单。采集区优先显示，报文区可拖动、折叠，采集与控制报文各自独立显示、筛选、清空。请求与响应按连接及请求编号关联显示耗时，超时显示实测等待时间与限时；日志按毫秒时间、级别、事件、摘要分列。
 - **报文与日志**：逐字段解析每条报文，自定义请求可以发任意功能码，FC08 诊断计数器。日志页记录连接建立（本机端口 → 设备地址）、连接失败、读取失败与恢复、断开和重连，附原因分析、出错时的原始报文和出错前最近的收发；断开时分清设备关闭（FIN）、被复位（RST）还是网络中断；收发和日志存进标准 SQLite 文件，异常收发连同请求帧另存一张 anomalies 表，单个文件上限 50 MB，写满自动切换新文件，旧文件保留。程序内可选择文件查看历史和异常报文，也可用数据库管理工具打开。打开、保存工作区和读历史记录都在后台进行，大文件不卡界面。
 - **多开与后台采集**：支持同时运行多个程序实例，也可在一个程序内新建多个主窗口，各自连接不同设备。关闭按钮默认隐藏到系统托盘，继续采集；托盘菜单可恢复窗口、再开窗口或退出本实例的所有窗口。连接、读取窗口和点表可以存成工作区文件。
@@ -27,20 +28,22 @@
 
 ## 下载
 
+**开发状态：v2.7.0 尚未发布，当前正式安装包为 v2.6.0。** 下一版统一开发计划见 [v2.7.0 开发与验收](docs/v2.7.0-roadmap.md)。
+
 下表为当前源码版本对应的安装包名称；实际已发布版本及可用文件以 Releases 页面为准。
 
 各平台安装包在 [GitHub Releases](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) 和 [Gitee 下载](https://gitee.com/xiaolengwangwang/modbus_ai_studio/releases) 提供。
 
 | 文件 | 适用 |
 | --- | --- |
-| `ModbusAIStudio-2.6.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
-| `ModbusAIStudio-2.6.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
-| `ModbusAIStudio-2.6.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-2.6.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-Web-2.6.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
-| `ModbusAIStudio-Web-2.6.0-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
-| `ModbusAIStudio-Web-2.6.0-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
-| `modbus-cli-2.6.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
+| `ModbusAIStudio-2.7.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
+| `ModbusAIStudio-2.7.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
+| `ModbusAIStudio-2.7.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-2.7.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-Web-2.7.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
+| `ModbusAIStudio-Web-2.7.0-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
+| `ModbusAIStudio-Web-2.7.0-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
+| `modbus-cli-2.7.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
 
 Linux 桌面版没有安装包，可以 [从源码编译](docs/development.md#从源码编译)；网关、服务器上用 Web 版，见 [Linux Web 版](docs/guide.md#linux-web-版)。Windows 远程桌面、虚拟机里打不开时用兼容版；macOS 提示无法打开，见 [常见问题](docs/faq.md#安装与运行)。
 
