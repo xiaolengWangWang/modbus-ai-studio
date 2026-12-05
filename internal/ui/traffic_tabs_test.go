@@ -3,6 +3,7 @@ package ui
 import (
 	"testing"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"modbus-ai-studio/internal/modbus"
 )
@@ -48,4 +49,43 @@ func TestIndependentLiveTrafficTabs(t *testing.T) {
 			t.Fatal("acquisition tab did not restore")
 		}
 	})
+}
+
+func TestPacketPanelCollapseToggle(t *testing.T) {
+	a := test.NewTempApp(t)
+	ws := openWS(t, a, false)
+	locked(func() {
+		ws.win.Resize(fyne.NewSize(1040, 680))
+		ws.setDetailsShown(true)
+		ws.tabs.Select(ws.controlTab)
+		before := ws.tiles.Size().Height
+		ws.detailsToggle.OnTapped()
+		if ws.detailsSplit.Visible() || ws.detailsItem.Checked || ws.detailsToggle.Text != "展开报文" {
+			t.Fatal("collapse control and View menu must agree")
+		}
+		if ws.tiles.Size().Height <= before {
+			t.Fatal("collapsed packet panel must return its space to registers")
+		}
+		ws.OnPacket(modbus.Packet{Function: modbus.FuncReadHoldingRegisters, Dir: modbus.DirTX})
+		ws.OnPacket(modbus.Packet{Function: modbus.FuncWriteSingleRegister, Dir: modbus.DirTX})
+		ws.detailsToggle.OnTapped()
+		if !ws.detailsSplit.Visible() || !ws.detailsItem.Checked || ws.detailsToggle.Text != "收起报文" {
+			t.Fatal("expand control and View menu must agree")
+		}
+		if ws.tabs.Selected() != ws.controlTab || len(ws.controlTraffic.all) != 1 {
+			t.Fatal("control packets or selected tab lost while collapsed")
+		}
+		ws.tabs.SelectIndex(0)
+		ws.traffic.flush()
+		if len(ws.traffic.all) != 1 {
+			t.Fatal("acquisition packets lost while collapsed")
+		}
+		ws.detailsItem.Action()
+		if ws.detailsToggle.Text != "展开报文" {
+			t.Fatal("menu change must update footer command")
+		}
+	})
+	snapshotPNG(t, ws.win, "workspace-packets-collapsed.png")
+	locked(func() { ws.detailsToggle.OnTapped() })
+	snapshotPNG(t, ws.win, "workspace-packets-expanded.png")
 }

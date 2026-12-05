@@ -31,20 +31,6 @@ func (t windowsTheme) Font(style fyne.TextStyle) fyne.Resource {
 	return t.regular
 }
 
-func (t windowsTheme) Size(name fyne.ThemeSizeName) float32 {
-	switch name {
-	case theme.SizeNameText:
-		return 13
-	case theme.SizeNameHeadingText:
-		return 22
-	case theme.SizeNameSubHeadingText:
-		return 17
-	case theme.SizeNameCaptionText:
-		return 10
-	}
-	return t.Theme.Size(name)
-}
-
 // cjkFonts 是界面用的中文字体，按顺序找第一个有的：微软雅黑 UI（Win8 起在 msyh.ttc 里）、
 // 微软雅黑（Win7 是 msyh.ttf）、等线（Win10 起）、黑体、宋体。bold 为空时粗体也用常规字体。
 // face 是字体集合（.ttc）里要的字族名开头，小写；单个字体文件不用写。
@@ -71,10 +57,11 @@ func ConfigureApp(app fyne.App) {
 				log.Printf("startup font %s bold: %v", f.name, err)
 			}
 		}
-		app.Settings().SetTheme(windowsTheme{Theme: theme.DefaultTheme(), regular: regular, bold: bold})
+		applyCompactDesktopTheme(app, windowsTheme{Theme: theme.DefaultTheme(), regular: regular, bold: bold})
 		log.Printf("startup font: %s", f.name)
 		return
 	}
+	applyCompactDesktopTheme(app, theme.DefaultTheme())
 }
 
 // fontResource 读一个字体文件。字体集合（.ttc）里取字族名以 face 开头的那个，重排成单个字体。

@@ -16,4 +16,4 @@ func SetLogOutput(w io.Writer)        { log.SetOutput(w) }
 func ShowStorageError(message string) { fmt.Fprintln(os.Stderr, message) }
 
 func WorkArea() (int, int)  { return 0, 0 }
-func ConfigureApp(fyne.App) {}
+func ConfigureApp(app fyne.App) { applyCompactDesktopTheme(app, app.Settings().Theme()) }

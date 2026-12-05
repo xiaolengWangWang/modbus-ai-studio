@@ -87,7 +87,7 @@ func (r *cellRenderer) Layout(size fyne.Size) {
 func (r *cellRenderer) Refresh() { r.WidgetRenderer.Refresh(); r.bg.Refresh() }
 
 // compactTheme 缩小内边距和行距，让通信报文和解析面板一屏显示更多行（接近 Modbus Poll 的密度）。
-// 包的是应用当前的主题，Windows 上的微软雅黑和 13 号字照样生效。
+// 包的是应用当前的主题，保留系统中文字体及统一的紧凑字号。
 type compactTheme struct{ fyne.Theme }
 
 func (t compactTheme) Size(n fyne.ThemeSizeName) float32 {
@@ -114,7 +114,7 @@ func compact(obj fyne.CanvasObject) *container.ThemeOverride {
 }
 
 // gridPadding 是数据表单元格的内边距：Fyne 默认 8，行太高，一屏放不下 Modbus Poll 那么多行。
-const gridPadding = 3
+const gridPadding = 2
 
 // gridTheme 是读取窗口和调试窗口数据表的主题：行距收紧；地址、原始值、过期值用的“灰色”从 Fyne 的
 // 禁用色（浅色主题下接近背景，几乎看不清）换成占位文字的颜色，浅色、深色主题下都看得清又有区别。

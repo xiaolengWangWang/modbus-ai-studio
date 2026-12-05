@@ -118,6 +118,7 @@ type Workspace struct {
 	autoUpdItem   *fyne.MenuItem // “帮助 → 自动检查更新”，勾选状态随设置变化
 	updates       updateState
 	detailsItem   *fyne.MenuItem // “视图 → 通信报文与解析面板”
+	detailsToggle *widget.Button // always accessible, including when collapsed
 	path          string         // 工作区文件，未保存时为空
 	timeout       time.Duration
 	windows       []*readWindow
@@ -410,7 +411,7 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 		}
 	}
 	actions.Objects[0].(*widget.Button).Importance = widget.HighImportance
-	ws.bar = container.New(toolbarLayout{}, parameters, widget.NewSeparator(), actions)
+	ws.bar = container.New(toolbarLayout{}, parameters, actions)
 
 	ws.logTab = container.NewTabItemWithIcon("日志", theme.InfoIcon(), ws.log.root)
 	ws.controlTab = container.NewTabItemWithIcon("控制报文", theme.MailSendIcon(), ws.controlTraffic.root)
@@ -444,10 +445,16 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 		bottom.Hide()
 	}
 	main := container.NewVSplit(ws.tiles, bottom)
-	main.Offset = 0.72
+	main.Offset = defaultReadShare
 	ws.mainSplit, ws.detailsSplit = main, bottom
 	ws.inspect.collapseIfEmpty()
-	return container.New(workspaceLayout{bar: ws.bar, details: bottom}, ws.bar, container.NewVBox(widget.NewSeparator(), ws.status), main)
+	ws.detailsToggle = widget.NewButton("", func() {
+		ws.setDetailsShown(!ws.detailsSplit.Visible())
+	})
+	ws.detailsToggle.Importance = widget.LowImportance
+	ws.refreshDetailsToggle()
+	footer := container.NewBorder(nil, nil, nil, ws.detailsToggle, ws.status)
+	return container.New(workspaceLayout{bar: ws.bar, details: bottom}, ws.bar, footer, main)
 }
 
 // setMenu 设置菜单和快捷键（macOS 用 ⌘，Windows、Linux 用 Ctrl）。Fyne 先按主菜单匹配快捷键，

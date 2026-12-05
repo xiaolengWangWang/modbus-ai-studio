@@ -10,6 +10,7 @@ import (
 )
 
 const prefShowDetails = "view.showDetails"
+const defaultReadShare = 0.76
 const prefWorkspaceSize240 = "window.size240"
 
 var defaultWorkspaceSize = fyne.NewSize(1152, 648)
@@ -121,10 +122,22 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 			ws.initialSize = ws.win.Canvas().Size()
 			storeWindowSize(ws.app.Preferences(), defaultWorkspaceSize)
 			ws.setDetailsShown(true)
-			ws.mainSplit.SetOffset(0.72)
+			ws.mainSplit.SetOffset(defaultReadShare)
 			ws.detailsSplit.SetOffset(0.58)
 			ws.win.CenterOnScreen()
 		}))
+}
+
+// refreshDetailsToggle synchronizes the always-visible footer command.
+func (ws *Workspace) refreshDetailsToggle() {
+	if ws.detailsToggle == nil {
+		return
+	}
+	if ws.detailsSplit.Visible() {
+		ws.detailsToggle.SetText("收起报文")
+	} else {
+		ws.detailsToggle.SetText("展开报文")
+	}
 }
 
 // setDetailsShown 显示或隐藏下方的通信报文与解析面板。读取区是主体，隐藏后占满主窗口，能多显示几行寄存器；
@@ -135,7 +148,13 @@ func (ws *Workspace) setDetailsShown(on bool) {
 	} else {
 		ws.detailsSplit.Hide()
 	}
+	ws.refreshDetailsToggle()
 	ws.mainSplit.Refresh()
+	if on {
+		if p := ws.activeTraffic(); p != nil {
+			p.flush()
+		}
+	}
 	ws.app.Preferences().SetBool(prefShowDetails, on)
 	if ws.detailsItem != nil {
 		ws.detailsItem.Checked = on
