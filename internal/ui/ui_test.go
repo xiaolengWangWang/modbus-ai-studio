@@ -154,6 +154,11 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 		ws.setCurrent(w3)
 		ws.mdi.box.Refresh()
 	})
+	// 诊断区位于可滚动标题区。Intel 软件渲染下字体度量可能使一键操作落在视口下方；
+	// 先把诊断行滚入可见区域，再通过真实 UI 点击验证。
+	locked(func() {
+		w3.headScroll.ScrollToOffset(fyne.NewPos(0, w3.diagBox.Position().Y))
+	})
 	snapshotPNG(t, ws.win, "modbus-ai-ui.png")
 	tap(w3.actionBtn)
 	// Fyne 的测试驱动会把点击回调投递到 UI 队列；Intel 软件渲染较慢，
