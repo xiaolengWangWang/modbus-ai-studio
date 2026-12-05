@@ -645,7 +645,7 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 	case err != nil:
 		return nil, err
 	}
-	cols, err := databaseColumns(r.db, "anomalies")
+	cols, err := databaseColumns(db, "anomalies")
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +827,7 @@ func (r *Recorder) Events(session int64) ([]Event, error) {
 	r.readMu.RLock()
 	defer r.readMu.RUnlock()
 	db := r.queryDB()
-	columns, err := databaseColumns(r.db, "events")
+	columns, err := databaseColumns(db, "events")
 	if err != nil {
 		return nil, err
 	}
@@ -927,7 +927,7 @@ func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Pa
 	r.readMu.RLock()
 	defer r.readMu.RUnlock()
 	db := r.queryDB()
-	columns, err := databaseColumns(r.db, "packets")
+	columns, err := databaseColumns(db, "packets")
 	if err != nil {
 		return nil, err
 	}
