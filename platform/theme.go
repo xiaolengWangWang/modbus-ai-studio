@@ -34,5 +34,9 @@ func applyCompactDesktopTheme(app fyne.App, base fyne.Theme) {
 	if base == nil {
 		base = theme.DefaultTheme()
 	}
-	app.Settings().SetTheme(compactDesktopTheme{base})
+	var applied fyne.Theme = compactDesktopTheme{base}
+	if size := DesktopTextSize(app); size != defaultDesktopTextSize {
+		applied = desktopTextTheme{Theme: applied, size: size}
+	}
+	app.Settings().SetTheme(applied)
 }

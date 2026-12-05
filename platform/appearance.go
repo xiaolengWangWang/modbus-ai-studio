@@ -184,6 +184,9 @@ func appearanceRGB(v uint32) color.NRGBA {
 // HasWindowsAppearance reports whether the applied theme is our Windows
 // palette. A saved next-start preference is deliberately not consulted here.
 func HasWindowsAppearance(th fyne.Theme) bool {
+	if text, ok := th.(desktopTextTheme); ok {
+		th = text.Theme
+	}
 	if compact, ok := th.(compactDesktopTheme); ok {
 		th = compact.Theme
 	}

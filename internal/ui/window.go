@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 
@@ -128,10 +129,40 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 			ws.detailsSplit.SetOffset(0.58)
 			ws.win.CenterOnScreen()
 		})}
+	items = append([]*fyne.MenuItem{ws.desktopTextSizeMenu(), fyne.NewMenuItemSeparator()}, items...)
 	if runtime.GOOS == "windows" {
-		items = append([]*fyne.MenuItem{ws.windowsAppearanceMenu(), fyne.NewMenuItemSeparator()}, items...)
+		items = append([]*fyne.MenuItem{ws.windowsAppearanceMenu()}, items...)
 	}
 	return fyne.NewMenu("视图", items...)
+}
+
+// desktopTextSizeMenu changes the saved preference only; the current
+// acquisition and control sessions remain untouched.
+func (ws *Workspace) desktopTextSizeMenu() *fyne.MenuItem {
+	selected := platform.DesktopTextSize(ws.app)
+	items := make([]*fyne.MenuItem, 0, len(platform.DesktopTextSizes()))
+	labels := map[int]string{12: "紧凑（默认）", 13: "标准", 14: "舒适"}
+	for _, size := range platform.DesktopTextSizes() {
+		item := fyne.NewMenuItem(fmt.Sprintf("%s · %d", labels[size], size), func() {
+			if platform.DesktopTextSize(ws.app) == size {
+				return
+			}
+			platform.SaveDesktopTextSize(ws.app, size)
+			if ws.desktop != nil {
+				for _, w := range ws.desktop.workspaces {
+					w.setMenu()
+				}
+			} else {
+				ws.setMenu()
+			}
+			dialog.ShowInformation("字号已保存", "下次启动程序时生效。当前采集和控制连接不会中断。", ws.win)
+		})
+		item.Checked = selected == size
+		items = append(items, item)
+	}
+	menu := fyne.NewMenuItem("界面字号（下次启动生效）", nil)
+	menu.ChildMenu = fyne.NewMenu("界面字号", items...)
+	return menu
 }
 
 func (ws *Workspace) windowsAppearanceMenu() *fyne.MenuItem {
