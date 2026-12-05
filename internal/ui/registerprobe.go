@@ -307,6 +307,11 @@ func (ws *Workspace) runRegisterProbeMode(w *readWindow, d readDef, mode probeMo
 		if cfg.mode.Serial() {
 			client = &sessionProbeClient{ws: ws, session: s, waiting: waiting}
 		} else {
+			if s != nil {
+				// Give a single-client device time to release the main socket.
+				// A cancelled context prevents the probe from issuing any request.
+				_ = waitProbeHandoff(ctx)
+			}
 			network = newNetworkProbeClient(cfg, ws, waiting)
 			defer network.Close()
 			client = network

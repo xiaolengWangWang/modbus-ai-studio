@@ -14,6 +14,21 @@ import (
 
 var errProbeUnstable = probe.ErrUnstable
 
+// Closing a local TCP socket does not mean the remote device has already
+// released its one-client slot. Allow a short, cancellable handoff interval.
+const probeHandoffDelay = 100 * time.Millisecond
+
+func waitProbeHandoff(ctx context.Context) error {
+	timer := time.NewTimer(probeHandoffDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
 // newNetworkProbeClient 是网络设备的独立检测连接（probe.NetClient）：独占连接，自行重连；
 // 每次连上先看设备是不是马上关闭连接（连接数已满、IP 白名单），是就当没连上。
 func newNetworkProbeClient(cfg connConfig, observer modbus.Observer, waiting func(bool)) *probe.NetClient {
@@ -73,7 +88,22 @@ func (ws *Workspace) restoreProbeSession(s *session) {
 				return
 			}
 		}
+		if waitProbeHandoff(ctx) != nil {
+			return
+		}
 		t, err := (devicecapture.Session{Recorder: currentRecorder(), ID: s.recID, Mode: s.mode, Window: ws.no}).DialTCP(ctx, s.target, 3*time.Second)
+		if err == nil {
+			// Do not publish a newly rejected socket as a usable main link.
+			closed := make(chan struct{})
+			stop := context.AfterFunc(ctx, func() { t.Close(); close(closed) })
+			_, err = probeClosed(t, probeHandoffDelay)
+			if !stop() {
+				<-closed
+			}
+			if err != nil || ctx.Err() != nil {
+				t.Close()
+			}
+		}
 		applied := make(chan struct{})
 		uiDo(func() {
 			defer close(applied)
