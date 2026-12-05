@@ -175,9 +175,9 @@ func (d *device) connect(cfg ConnConfig) error {
 	d.mu.Unlock()
 	d.s.changed()
 
-	client, local, remote, err := d.dial(ctx)
+	client, local, remote, err := d.dial(ctx, ctx)
 	d.mu.Lock()
-	if ctx.Err() != nil { // 连接过程中被断开或换了连接
+	if d.ctx != ctx || ctx.Err() != nil { // 连接过程中被断开或换了连接
 		d.mu.Unlock()
 		if client != nil {
 			client.Close()
@@ -209,14 +209,20 @@ func (d *device) captureSession(mode modbus.Mode, id int64) devicecapture.Sessio
 
 func (d *device) endpoints(local, remote string) string {
 	if local == "" {
+		d.mu.Lock()
+		defer d.mu.Unlock()
 		return d.cfg.describe(d.target)
 	}
 	return fmt.Sprintf("本机 %s → 设备 %s", local, remote)
 }
 
 // dial 按当前参数打开连接并创建客户端。
-func (d *device) dial(ctx context.Context) (c *modbus.Client, local, remote string, err error) {
+func (d *device) dial(ctx, owner context.Context) (c *modbus.Client, local, remote string, err error) {
 	d.mu.Lock()
+	if d.ctx != owner || owner.Err() != nil || ctx.Err() != nil {
+		d.mu.Unlock()
+		return nil, "", "", context.Canceled
+	}
 	cfg, mode, target, session := d.cfg, d.mode, d.target, d.session
 	d.mu.Unlock()
 	timeout := time.Duration(cfg.TimeoutMs) * time.Millisecond
@@ -239,7 +245,9 @@ func (d *device) dial(ctx context.Context) (c *modbus.Client, local, remote stri
 	opts.Observer = modbus.ObserverFunc(func(p modbus.Packet) {
 		if p.Status == modbus.StatusConnectionError && p.Err != nil {
 			d.mu.Lock()
-			d.netErr = p.Err
+			if d.ctx == owner && owner.Err() == nil {
+				d.netErr = p.Err
+			}
 			d.mu.Unlock()
 		}
 		d.evidence.Observe(p)
@@ -266,7 +274,7 @@ func (d *device) linkDown(c *modbus.Client, cause error) {
 	d.mu.Unlock()
 	c.Close()
 	d.log(session, recorder.EventDisconnect, detail, 0)
-	go d.reconnect(ctx, reconnectEvery)
+	d.s.wg.Go(func() { d.reconnect(ctx, reconnectEvery) })
 }
 
 // dialText 是连接失败的原因：TCP 连接被拒绝、超时说成中文；串口的错误 transport 已经说明白了。
@@ -285,36 +293,43 @@ func (d *device) reconnect(parent context.Context, wait time.Duration) {
 			return
 		case <-time.After(wait):
 		}
+		if d.reconnectOnce(parent) {
+			return
+		}
 		wait = reconnectEvery
-		d.mu.Lock()
-		if d.state != stateReconnecting {
-			d.mu.Unlock()
-			return
-		}
-		d.mu.Unlock()
-		ctx, stop := context.WithTimeout(parent, 10*time.Second)
-		client, local, remote, err := d.dial(ctx)
-		stop()
-		d.mu.Lock()
-		if d.state != stateReconnecting { // 期间用户断开了
-			d.mu.Unlock()
-			if client != nil {
-				client.Close()
-			}
-			return
-		}
-		if err != nil {
-			d.err = dialText(d.mode, err)
-			d.mu.Unlock()
-			d.s.changed()
-			continue
-		}
-		d.client, d.local, d.remote, d.state, d.err, d.since = client, local, remote, stateConnected, "", time.Now()
-		session := d.session
-		d.mu.Unlock()
-		d.log(session, recorder.EventReconnect, "重连成功："+d.endpoints(local, remote), 0)
-		return
 	}
+}
+
+// reconnectOnce 尝试一次恢复连接。返回 true 表示成功或原连接已失效，不再重试。
+func (d *device) reconnectOnce(parent context.Context) bool {
+	d.mu.Lock()
+	if d.state != stateReconnecting || d.ctx != parent || parent.Err() != nil {
+		d.mu.Unlock()
+		return true
+	}
+	d.mu.Unlock()
+	ctx, stop := context.WithTimeout(parent, 10*time.Second)
+	client, local, remote, err := d.dial(ctx, parent)
+	stop()
+	d.mu.Lock()
+	if d.state != stateReconnecting || d.ctx != parent || parent.Err() != nil {
+		d.mu.Unlock()
+		if client != nil {
+			client.Close()
+		}
+		return true
+	}
+	if err != nil {
+		d.err = dialText(d.mode, err)
+		d.mu.Unlock()
+		d.s.changed()
+		return false
+	}
+	d.client, d.local, d.remote, d.state, d.err, d.since = client, local, remote, stateConnected, "", time.Now()
+	session := d.session
+	d.mu.Unlock()
+	d.log(session, recorder.EventReconnect, "重连成功："+d.endpoints(local, remote), 0)
+	return true
 }
 
 // disconnect 断开连接、停止重连和内置模拟器，结束这次记录会话；正在检测寄存器就停止检测。

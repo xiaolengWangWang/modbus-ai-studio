@@ -93,6 +93,10 @@ type probeJob struct {
 func (j *probeJob) brief() probeBrief {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.briefLocked()
+}
+
+func (j *probeJob) briefLocked() probeBrief {
 	if j.finished {
 		return j.result.probeBrief
 	}
@@ -207,9 +211,16 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	s.wg.Go(func() {
 		defer cancel()
 		s.runProbe(ctx, j, client, pts, segs)
-		release()
+		// Stop collecting probe frames before the regular connection resumes.
 		s.probeLog.CompareAndSwap(j.run.Log, nil)
-		s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "PROBE", Detail: j.result.Title + "：" + firstNonEmpty(j.result.Error, j.result.Summary)})
+		s.changed()
+		release()
+		// A completed result must not be visible before the connection handoff.
+		j.mu.Lock()
+		j.finished = true
+		detail := j.result.Title + "：" + firstNonEmpty(j.result.Error, j.result.Summary)
+		j.mu.Unlock()
+		s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "PROBE", Detail: detail})
 		s.changed()
 	})
 	writeJSON(w, http.StatusAccepted, j.brief())
@@ -292,7 +303,8 @@ func (s *Server) runProbe(ctx context.Context, j *probeJob, c probe.Client, pts 
 		v.Readable = &probeSpan{Address: modbus.Reference(modbus.AreaOf(d.Function), d.Start+uint16(bestStart)), Count: bestN}
 	}
 	j.mu.Lock()
-	j.finished, j.out, j.result = true, out, v
+	j.out, j.result = out, v
+	j.note = "检测完成，正在恢复常规连接…"
 	j.mu.Unlock()
 }
 
@@ -330,11 +342,11 @@ func (s *Server) handleProbeResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j.mu.Lock()
-	finished, v := j.finished, j.result
-	j.mu.Unlock()
-	if !finished {
-		v = probeView{probeBrief: j.brief(), Columns: []string{}, Rows: [][]string{}}
+	v := j.result
+	if !j.finished {
+		v = probeView{probeBrief: j.briefLocked(), Columns: []string{}, Rows: [][]string{}}
 	}
+	j.mu.Unlock()
 	writeJSON(w, http.StatusOK, v)
 }
 
@@ -424,7 +436,7 @@ func (d *device) probeClient(observe func(modbus.Packet)) (probe.Client, func(),
 		d.mu.Unlock()
 		return nil, nil, errors.New("先连接设备，再检测寄存器")
 	}
-	mode, target, session := d.mode, d.target, d.session
+	mode, target, session, owner := d.mode, d.target, d.session, d.ctx
 	timeout := time.Duration(d.cfg.TimeoutMs) * time.Millisecond
 	if mode.Serial() {
 		d.mu.Unlock()
@@ -446,22 +458,25 @@ func (d *device) probeClient(observe func(modbus.Packet)) (probe.Client, func(),
 	}}
 	return c, func() {
 		c.Close()
-		d.resume()
+		d.resume(owner)
 	}, nil
 }
 
 // resume 检测结束后恢复常规连接：马上重连。期间用户断开或换了连接就不管。
-func (d *device) resume() {
+func (d *device) resume(owner context.Context) {
 	d.mu.Lock()
-	if d.state != stateProbing {
+	if d.state != stateProbing || d.ctx != owner || owner.Err() != nil {
 		d.mu.Unlock()
 		return
 	}
 	d.state, d.since = stateReconnecting, time.Now()
-	ctx := d.ctx
 	d.mu.Unlock()
 	d.s.changed()
-	go d.reconnect(ctx, 0)
+	// Try once before publishing completion; if the device is offline,
+	// keep automatic reconnect running without blocking the probe result.
+	if !d.reconnectOnce(owner) {
+		d.s.wg.Go(func() { d.reconnect(owner, reconnectEvery) })
+	}
 }
 
 // desc 是检测报告里写的连接入口。

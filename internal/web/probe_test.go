@@ -121,6 +121,13 @@ func TestProbePointsStopAndErrors(t *testing.T) {
 		t.Errorf("只有“越界”读不通：%+v", v)
 	}
 
+	// 检测完成对外可见时，正常在线设备应已恢复常规连接；
+	// 不增加等待或重试，直接开始下一次检测，覆盖完成状态与连接交接的竞态。
+	var st stateView
+	e.call("GET", "/api/state", nil, &st)
+	if st.Conn.State != stateConnected {
+		t.Fatalf("检测完成但常规连接未恢复：%s", st.Conn.State)
+	}
 	// 停止：慢慢逐个读一大段，开始后马上停，保留已完成的结果
 	if code := e.call("POST", "/api/probe", probeRequest{How: "single", Slave: 1, Function: 3, Address: "40001", Count: 2000}, &b); code != 202 {
 		t.Fatalf("逐个寄存器 %d", code)
