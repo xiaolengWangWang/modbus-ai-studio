@@ -216,10 +216,10 @@ func TestRecordAndRead(t *testing.T) {
 // 队列满时只拒收新记录，并显式累计拒收数，不阻塞采集线程。
 func TestRecordQueueFullRejectsNewRecord(t *testing.T) {
 	r := &Recorder{ch: make(chan item, 1)}
-	if err := r.enqueue(item{}); err != nil {
+	if err := r.Record(1, modbus.Packet{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.enqueue(item{}); !errors.Is(err, ErrQueueFull) {
+	if err := r.Record(1, modbus.Packet{}); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("队列满应返回 ErrQueueFull，得到 %v", err)
 	}
 	if got := r.Dropped.Load(); got != 1 {
