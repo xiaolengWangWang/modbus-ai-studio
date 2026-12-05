@@ -163,7 +163,7 @@ LIMIT 100;
 
 后台每 200 ms 或 500 条报文写一次事务；同一批中的同一会话只检查一次。队列满时写入端等待腾出空间。写盘失败会记录受影响的会话和时间并计入 Dropped，关闭时等待全部缓冲处理完毕并返回后台写入错误。多个调用方同时关闭也等待同一次关闭完成。同步日志、创建会话和结束会话在关闭后返回 ErrClosed，跨天也不会重新打开数据库。
 
-旧库升级在 BEGIN IMMEDIATE 写锁内检查并新增列，失败时整次回滚。两种驱动共用经过转义的文件 URI，特殊字符路径不会读到其他文件。
+旧库升级在 BEGIN IMMEDIATE 写锁内检查并新增列，失败时整次回滚。应用库与报文库统一使用 `modernc.org/sqlite` 纯 Go 驱动，共用经过转义的文件 URI，特殊字符路径不会读到其他文件。
 
 WAL 支持查询与写入并行；运行中的数据库可能还有 `-wal`、`-shm` 文件。导出使用 `recorder.Snapshot`（VACUUM INTO），生成包含已提交 WAL 数据的独立 SQLite3 文件，不覆盖已有目标。仍在异步队列中的记录需等写盘或正常关闭后才进入快照。[SQLite WAL 说明](https://sqlite.org/wal.html)
 
@@ -174,4 +174,4 @@ go test -count=1 ./internal/recorder
 go test -run '^$' -bench 'BenchmarkSessionsLargeArchive|BenchmarkInsertBatchSameSession|BenchmarkEncodeData|BenchmarkDecodeData' -benchmem -benchtime=3x ./internal/recorder
 ```
 
-CI 保留桌面 cgo 驱动测试，同时单独运行 `CGO_ENABLED=0` 的纯 Go 驱动回归。两种驱动都写标准 SQLite3 文件。
+CI 在桌面原生构建及 `CGO_ENABLED=0` 环境中验证同一套 `modernc.org/sqlite` 驱动；所有平台写入标准 SQLite3 文件。
