@@ -2,7 +2,7 @@
 
 ## 从源码编译
 
-需要 Go 1.26 以上和 C 编译器（界面库 Fyne 和 SQLite 驱动都要 cgo）：
+需要 Go 1.26 以上和 C 编译器（Fyne 桌面图形界面需要 cgo；SQLite 数据库驱动已统一为纯 Go，无需 cgo）：
 
 | 系统 | 准备 |
 | --- | --- |
@@ -138,14 +138,14 @@ macOS 与 Linux Web 的差异源文件在 `docs/platform-parity/`。每次优化
 
 - 安全：访问口令首次启动时随机生成，存在数据目录的 `web-password`；同一来源 5 分钟内输错 5 次暂时拒绝；写操作只接受 JSON 且 Origin 必须是本站，页面带 CSP。跨网访问用 `-cert` / `-key` 开 HTTPS。
 - 记录：收发报文按天写入数据目录的 `records/packets-YYYYMMDD-NNN.sqlite3`，表结构与桌面版相同，页面上可下载，桌面版历史报文用“打开文件…”只读查看（文件名不是桌面版的编号格式，不出现在它的文件列表里）。
-- 编译：不需要 cgo，SQLite 用纯 Go 的 `modernc.org/sqlite`（`internal/recorder/driver_purego.go`），一份静态程序可在任何 Linux 发行版上运行；CI 在 Linux 上用 `CGO_ENABLED=0` 跑 `internal/web` 的测试，与发出去的程序一致。
+- 编译：Linux Web 版不需要 cgo；应用库与报文库统一使用纯 Go 的 `modernc.org/sqlite`，驱动实现分别位于 `internal/appstore/driver.go` 和 `internal/recorder/driver.go`。
 - 断线原因判断与桌面版共用 `internal/transport/netcause.go`。
 
 ## SQLite3 存储
 
 应用直接读写标准 SQLite3 文件，不编译或附带 `sqlite3.exe`。会话、报文、日志的字段、压缩标记、索引及兼容规则见 [SQLite3 数据文件与表结构](sqlite-storage.md)。大字段采用无损 zlib 压缩，查询条件保留原样；历史列表先选择最近的会话，再只统计这些会话。数据库迁移和压缩的公共逻辑集中在 `internal/recorder/`，建表定义只保留在 `schema` 一处。
 
-CI 在原有 cgo 测试之外单独验证纯 Go SQLite 驱动：`CGO_ENABLED=0 go test ./internal/recorder ./internal/web`。本机缺少 C 编译器时可用 `go test -tags ci ./...` 运行 Fyne 软件渲染回归；桌面安装包的原生构建仍由三个平台的 CI 检查。
+CI 在桌面平台验证 Fyne 原生界面，在 `CGO_ENABLED=0` 下验证 Web、CLI 与两套 SQLite 存储实现；SQLite 驱动本身不再区分 cgo / 纯 Go 构建。
 
 ## 协议引擎的约定
 
