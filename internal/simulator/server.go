@@ -78,6 +78,7 @@ type Server struct {
 	rnd    *rand.Rand
 	ln     net.Listener
 	conns  map[net.Conn]struct{}
+	closed bool // guarded by mu; prevents Wait racing with a late wg.Add in Serve
 	wg     sync.WaitGroup
 	diag   diagCounters
 }
@@ -116,6 +117,11 @@ func (s *Server) chance(p float64) bool {
 // Serve 在 ln 上接受连接，直到 Close。
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return net.ErrClosed
+	}
 	s.ln = ln
 	s.mu.Unlock()
 	for {
@@ -126,14 +132,22 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 			return err
 		}
-		if s.snapshot().DisconnectOnAccept {
-			conn.Close()
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			_ = conn.Close()
+			return nil
+		}
+		if s.faults.DisconnectOnAccept {
+			s.mu.Unlock()
+			_ = conn.Close()
 			continue
 		}
-		s.mu.Lock()
 		s.conns[conn] = struct{}{}
-		s.mu.Unlock()
+		// Add while holding mu: Close marks closed under the same lock before
+		// Wait, so no accepted connection can increment the group afterwards.
 		s.wg.Add(1)
+		s.mu.Unlock()
 		go func() {
 			defer s.wg.Done()
 			s.handle(conn)
@@ -147,6 +161,7 @@ func (s *Server) Serve(ln net.Listener) error {
 // Close 停止监听并断开全部连接。
 func (s *Server) Close() error {
 	s.mu.Lock()
+	s.closed = true
 	if s.ln != nil {
 		s.ln.Close()
 	}
