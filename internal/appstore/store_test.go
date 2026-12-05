@@ -109,3 +109,37 @@ func TestConcurrentInstancesAndClose(t *testing.T) {
 		t.Fatal("write after close succeeded")
 	}
 }
+
+func TestSeparateReadOnlyPool(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.sqlite3")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if s.writeDB == s.readDB {
+		t.Fatal("writer and reader must use separate database handles")
+	}
+	if got := s.readDB.Stats().MaxOpenConnections; got < 1 || got > 4 {
+		t.Fatalf("reader pool max connections = %d, want 1..4", got)
+	}
+	var journal string
+	if err := s.writeDB.QueryRow("PRAGMA journal_mode").Scan(&journal); err != nil || journal != "wal" {
+		t.Fatalf("writer journal_mode = %q, err=%v", journal, err)
+	}
+	var queryOnly int
+	if err := s.readDB.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("reader query_only = %d, err=%v", queryOnly, err)
+	}
+	if _, err := s.readDB.Exec("INSERT INTO settings(key,value) VALUES('must-not-write',x'01')"); err == nil {
+		t.Fatal("read-only pool unexpectedly accepted a write")
+	}
+	if err := s.Put("visible-after-commit", []byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	value, err := s.Get("visible-after-commit")
+	if err != nil || string(value) != "ok" {
+		t.Fatalf("reader did not observe committed writer value: %q, %v", value, err)
+	}
+}
