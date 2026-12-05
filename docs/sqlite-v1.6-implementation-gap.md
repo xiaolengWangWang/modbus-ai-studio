@@ -20,7 +20,7 @@
 
 | 规范项 | 当前状态 | 后续要求 |
 | --- | --- | --- |
-| 桌面/Web 分档连接池 | 部分完成 | appstore 已分离单写池与只读读池；报文记录器写池单连接，桌面读池 min(4, CPU)、空闲 min(2)、5 分钟回收，Web 读池 min(8, CPU)、空闲 min(4)、3 分钟回收；读池只读并经 PingContext/query_only 验证 |
+| 桌面/Web 分档连接池 | 部分完成 | appstore 已分离单写池与只读读池；报文记录器写池单连接；独立 readMu 保护读池轮转，不阻塞 WAL 并发读写；桌面读池 min(4, CPU)、空闲 min(2)、5 分钟回收，Web 读池 min(8, CPU)、空闲 min(4)、3 分钟回收；读池只读并经 PingContext/query_only 验证 |
 | 统一事件模型 | 未完成 | 新库采用 schema_migrations、sessions、events、event_payloads；session_uid 跨卷稳定，卷内整数 ID |
 | RTT 精度 | 未完成 | 新模型使用 rtt_us INTEGER；未测量为 NULL，实测 0 保留；旧毫秒值按可证实范围迁移 |
 | 查询索引与 FTS5 | 未完成 | 建立规范索引、FTS5 外部内容表、维护触发器和导入后 rebuild |

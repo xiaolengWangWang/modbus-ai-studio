@@ -180,4 +180,4 @@ CI 在桌面原生构建及 `CGO_ENABLED=0` 环境中验证同一套 `modernc.or
 
 应用数据库（appstore）使用独立写读连接池：写池最多 1 个连接；读池只读打开，最大连接数为 min(4, CPU 数)，最大空闲连接数为 min(2, 最大连接数)，空闲连接 5 分钟回收。Get/List 通过只读池查询，Put/Append/PutIfAbsent/ImportLegacyLog 通过单写池提交。启动时对两池执行有 5 秒超时的 PingContext；写池验证 journal_mode=wal、foreign_keys=1、busy_timeout 不低于 5000 ms，读池验证 query_only=1。
 
-报文记录器写连接启动时同样执行 PingContext，并验证 WAL、外键和 busy_timeout；验证失败会关闭连接并终止打开数据库。报文记录器桌面读池按 min(4, CPU 数) 配置，最大空闲连接 min(2, 最大连接数)，空闲 5 分钟回收；Web 读池按 min(8, CPU 数) 配置，最大空闲连接 min(4, 最大连接数)，空闲 3 分钟回收。读池使用 mode=ro 与 query_only=1，打开时 PingContext 验证；轮转时先打开并验证新读池，再切换并关闭旧读池。该实现仍需由跨平台 CI 与轮转测试验收。
+报文记录器写连接启动时同样执行 PingContext，并验证 WAL、外键和 busy_timeout；验证失败会关闭连接并终止打开数据库。报文记录器桌面读池按 min(4, CPU 数) 配置，最大空闲连接 min(2, 最大连接数)，空闲 5 分钟回收；Web 读池按 min(8, CPU 数) 配置，最大空闲连接 min(4, 最大连接数)，空闲 3 分钟回收。读池使用 mode=ro 与 query_only=1，打开时 PingContext 验证；读查询使用独立 readMu，避免读操作与写事务互斥；轮转时先打开并验证新读池，再在 readMu 独占区内切换并关闭旧读池。该实现仍需由跨平台 CI 与轮转测试验收。

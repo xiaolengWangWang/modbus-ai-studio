@@ -407,3 +407,28 @@ func TestRecorderReadPoolProfilesAndRotation(t *testing.T) {
 		t.Fatalf("web reader query_only = %d, err=%v", queryOnly, err)
 	}
 }
+
+func TestRecorderReadPoolDoesNotBlockWrites(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "packets.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	r.readMu.RLock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		r.readMu.RUnlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		r.readMu.RUnlock()
+		t.Fatal("writer was blocked by a read-pool query lock")
+	}
+}

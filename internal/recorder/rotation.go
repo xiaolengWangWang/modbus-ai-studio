@@ -201,9 +201,11 @@ func (r *Recorder) rotateLocked() error {
 		_ = next.Close()
 		return fmt.Errorf("open read pool for rotated volume: %w", err)
 	}
+	// The caller holds dbMu to serialize writers. readMu independently waits
+	// for active queries, allowing WAL readers and the writer to run concurrently.
+	r.readMu.Lock()
+	defer r.readMu.Unlock()
 	old, oldRead := r.db, r.readDB
-	// dbMu is held by the caller, so no Recorder query can still be using the
-	// old pool. Swap first, then close old readers before the old writer.
 	r.db, r.readDB, r.path = next, nextRead, path
 	var closeErr error
 	if oldRead != nil {

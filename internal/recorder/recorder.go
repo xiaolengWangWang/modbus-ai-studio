@@ -158,7 +158,8 @@ var (
 type Recorder struct {
 	db           *sql.DB
 	readDB       *sql.DB // bounded read-only pool for the active volume
-	dbMu         sync.RWMutex // protects database rotation and synchronous queries/writes
+	dbMu         sync.RWMutex // serializes writes and protects the active path during rotation
+	readMu       sync.RWMutex // protects the active read-only pool while queries run and rotation swaps it
 	root         string
 	path         string
 	daily        bool                    // 按天分文件，见 OpenDaily
@@ -634,8 +635,8 @@ type Anomaly struct {
 
 // Anomalies 返回会话最后 limit 条异常记录，按时间正序。1.4.0 之前的文件没有这张表，返回空。
 func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
 	db := r.queryDB()
 	var name string
 	switch err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'anomalies'`).Scan(&name); {
@@ -704,6 +705,8 @@ func (r *Recorder) Close() error {
 		<-r.done
 		r.dbMu.Lock()
 		defer r.dbMu.Unlock()
+		r.readMu.Lock()
+		defer r.readMu.Unlock()
 		var readErr error
 		if r.readDB != nil {
 			readErr = r.readDB.Close()
@@ -821,8 +824,8 @@ func (r *Recorder) Log(session int64, e Event) error {
 
 // Events 按时间正序返回会话的日志。
 func (r *Recorder) Events(session int64) ([]Event, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
 	db := r.queryDB()
 	columns, err := databaseColumns(r.db, "events")
 	if err != nil {
@@ -871,8 +874,8 @@ type Session struct {
 
 // Sessions 按时间倒序返回最近的会话。
 func (r *Recorder) Sessions(limit int) ([]Session, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
 	db := r.queryDB()
 	// LIMIT first keeps summary work proportional to the selected sessions,
 	// instead of scanning every archived packet before selecting recent ones.
@@ -921,8 +924,8 @@ func (r *Recorder) Packets(session int64, limit int) ([]modbus.Packet, error) {
 	return r.packets(session, limit, nil)
 }
 func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Packet, error) {
-	r.dbMu.RLock()
-	defer r.dbMu.RUnlock()
+	r.readMu.RLock()
+	defer r.readMu.RUnlock()
 	db := r.queryDB()
 	columns, err := databaseColumns(r.db, "packets")
 	if err != nil {
