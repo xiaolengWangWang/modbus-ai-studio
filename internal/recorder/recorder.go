@@ -394,6 +394,26 @@ func (r *Recorder) LastWriteError() error {
 	return nil
 }
 
+// queuedItemBytes estimates payload bytes before compression. Keep one SQLite
+// transaction comfortably below the 50 MB volume limit even with large frames.
+func queuedItemBytes(it item) int {
+	if it.capture != nil {
+		p := it.capture.record
+		return len(p.Raw) + len(p.Detail) + len(p.Layer) + len(p.Direction) + 64
+	}
+	if it.controlResult != nil {
+		v := it.controlResult
+		return len(v.connection) + len(v.group) + len(v.verdict) + len(v.detail) + 64
+	}
+	n := len(it.p.Raw) + 128
+	if it.p.Err != nil {
+		n += len(it.p.Err.Error())
+	}
+	return n
+}
+
+const maxBatchBytes = 16 << 20
+
 func (r *Recorder) loop() {
 	defer close(r.done)
 	tick := time.NewTicker(150 * time.Millisecond)
