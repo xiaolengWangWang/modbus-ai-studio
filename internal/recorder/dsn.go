@@ -19,8 +19,9 @@ func fileURI(path string) string {
 	return (&url.URL{Scheme: "file", Path: path}).String()
 }
 
-// snapshotDSN keeps the source read-only while allowing VACUUM INTO to write
-// the independent destination file. query_only=ON would block VACUUM INTO.
+// snapshotDSN opens an existing source database read-write for VACUUM INTO.
+// A read-only source connection rejects VACUUM INTO with SQLITE_READONLY;
+// mode=rw also prevents accidentally creating a missing source database.
 func snapshotDSN(path string) string {
-	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)"
+	return fileURI(path) + "?mode=rw&_pragma=busy_timeout(5000)"
 }
