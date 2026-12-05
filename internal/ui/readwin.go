@@ -34,6 +34,7 @@ type readWindow struct {
 	stop     context.CancelFunc
 	diagDo   func()
 
+	trend                         *trendCapture // protected by mu; only selected points are sampled
 	mu                            sync.Mutex // 保护下面由轮询 goroutine 写入的字段
 	dirty                         bool       // 新采集值尚未显示，下一次界面刷新时读取最新值
 	gen                           int        // 每次开始轮询加 1，旧 goroutine 的结果直接丢弃
@@ -534,6 +535,7 @@ func (w *readWindow) snapshot() ([]uint16, time.Time, error) {
 
 func (w *readWindow) reset() {
 	w.mu.Lock()
+	w.trend = nil // a new definition/session must never append into the previous capture
 	w.regs, w.changed, w.tx, w.errN, w.err = nil, nil, 0, 0, nil
 	w.fault, w.faultN = "", 0
 	w.lastOK, w.faultAt, w.recoveredAt = time.Time{}, time.Time{}, time.Time{}
@@ -587,6 +589,7 @@ func (w *readWindow) halt() {
 	}
 	w.mu.Lock()
 	w.gen++
+	if w.trend != nil { w.trend.record(time.Now(), nil, context.Canceled) }
 	w.mu.Unlock()
 }
 
@@ -815,6 +818,7 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 				w.faultN++
 			}
 		}
+		if w.trend != nil { w.trend.record(time.Now(), vals, err) }
 		w.mu.Unlock()
 		w.ws.stats.poll(err == nil)
 		if logFail {

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"fyne.io/fyne/v2/test"
+	"modbus-ai-studio/internal/simulator"
 
 	"modbus-ai-studio/internal/modbus"
 )
@@ -71,17 +71,18 @@ func TestCommunicationQualityConcurrentAndSessionIsolation(t *testing.T) {
 }
 
 func TestCommunicationQualityUsesMainSessionTraffic(t *testing.T) {
-	ws := openWS(t, test.NewTempApp(t), false)
+	ws := independentProbeWorkspace(t, simulator.Faults{Slow: []simulator.SlowRange{{AddrRange: simulator.AddrRange{Start:0, Count:1}, Delay:20*time.Millisecond}}})
 	var w *readWindow
 	locked(func() {
 		ws.proto.SetSelected(protoTCP)
+		ws.timeoutE.SetText("1000")
 		d := defaultDef()
 		d.Start, d.Qty, d.Scan = 0, 1, 100*time.Millisecond
 		w = ws.addWindow(d)
 		ws.connect()
 	})
 	waitFor(t, 5*time.Second, "主连接通信质量样本", func() bool {
-		return ws.session != nil && hasData(w) && ws.session.quality.snapshot().success > 0
+		return ws.session != nil && hasData(w) && ws.session.quality.snapshot().samples > 0
 	})
 	locked(func() {
 		s := ws.session

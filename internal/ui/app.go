@@ -72,6 +72,7 @@ func uiDo(fn func()) {
 // Workspace 是一个主窗口：一条连接、若干读取窗口、通信报文和解析面板。
 type Workspace struct {
 	Version string
+	packetFontSize int // captured when the workspace opens
 
 	app           fyne.App
 	win           fyne.Window
@@ -141,6 +142,8 @@ type Workspace struct {
 	stats         stats
 	evidence      diagnose.Evidence
 	tools         []fyne.Window // 自定义请求等工具窗口，主窗口关闭时一起关闭
+	trendWin      fyne.Window // live or offline trend viewer, one per workspace
+	trendRefresh  func() // UI thread only
 	historyWin    fyne.Window   // 打开着的历史报文窗口，只开一个
 	requestWin    fyne.Window   // 打开着的自定义请求窗口，只开一个
 	typeTool      *typeTool     // 打开着的功能码 / 数据类型 / 字节序调试窗口，只开一个
@@ -170,7 +173,7 @@ func open(app fyne.App, version string, no int) *Workspace {
 }
 
 func newWorkspace(app fyne.App, win fyne.Window, version string, no int) *Workspace {
-	ws := &Workspace{Version: version, app: app, win: win, no: no, timeout: time.Second, done: make(chan struct{}), points: pointTable{}}
+	ws := &Workspace{Version: version, app: app, win: win, no: no, timeout: time.Second, done: make(chan struct{}), points: pointTable{}, packetFontSize: packetTextSize(app)}
 	ws.traffic = newTrafficPanel(ws)
 	ws.traffic.setLiveClass(false)
 	ws.controlTraffic = newTrafficPanel(ws)
@@ -229,6 +232,7 @@ func (ws *Workspace) tick() {
 				ws.pollUpdates(now)
 				if !ws.trayHidden {
 					ws.refreshStatus()
+					if ws.trendRefresh != nil { ws.trendRefresh() }
 				}
 			}
 			if ws.trayHidden {
@@ -512,6 +516,8 @@ func (ws *Workspace) setMenu() {
 			key(item("写入选中的值…", modal(cur(ws.showWrite))), fyne.KeyReturn, false),
 			key(item("暂停 / 继续", cur(func(w *readWindow) { w.setPaused(!w.paused) })), fyne.KeyP, false),
 			item("关闭读取窗口", cur(ws.removeWindow)),
+			item("选中测点实时趋势…", modal(cur(func(w *readWindow) { ws.openLiveTrend(w) }))),
+			item("打开趋势历史文件…", modal(ws.openTrendArchive)),
 			fyne.NewMenuItemSeparator(),
 			key(item("导入点表…", modal(ws.importPoints)), fyne.KeyI, false),
 			item("调整字节序…", modal(func() { ws.showPointOrderDialog(ws.current()) })),

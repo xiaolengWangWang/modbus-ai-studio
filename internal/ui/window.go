@@ -129,7 +129,7 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 			ws.detailsSplit.SetOffset(0.58)
 			ws.win.CenterOnScreen()
 		})}
-	items = append([]*fyne.MenuItem{ws.desktopTextSizeMenu(), fyne.NewMenuItemSeparator()}, items...)
+	items = append([]*fyne.MenuItem{ws.desktopTextSizeMenu(), ws.packetTextSizeMenu(), fyne.NewMenuItemSeparator()}, items...)
 	if runtime.GOOS == "windows" {
 		items = append([]*fyne.MenuItem{ws.windowsAppearanceMenu()}, items...)
 	}

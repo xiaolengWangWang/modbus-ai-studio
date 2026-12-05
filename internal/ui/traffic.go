@@ -156,7 +156,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 	t.empty.Alignment = fyne.TextAlignCenter
 	t.empty.Wrapping = fyne.TextWrapWord
 	head := container.New(toolbarLayout{}, controls)
-	body := container.NewStack(compact(t.list), container.New(centerTextLayout{}, t.empty))
+	body := container.NewStack(packetCompact(t.list, ws.packetFontSize), container.New(centerTextLayout{}, t.empty))
 	t.root = container.New(panelLayout{header: head, wrapped: true}, head, body)
 	return t
 }
