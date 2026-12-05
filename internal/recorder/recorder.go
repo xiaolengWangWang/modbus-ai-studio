@@ -479,14 +479,9 @@ func (r *Recorder) insertLocked(batch []item) error {
 		}
 		return r.insertBatch(batch)
 	})
-	// Split oversized transactions only when SQLite reports the size limit.
-	if isFull(err) && len(batch) > 1 {
-		middle := len(batch) / 2
-		if err := r.insertLocked(batch[:middle]); err != nil {
-			return err
-		}
-		return r.insertLocked(batch[middle:])
-	}
+	// Keep the accepted batch atomic. writeLocked already rotates once on
+	// SQLITE_FULL; if the whole batch still cannot fit, retain it as uncommitted
+	// instead of committing only a prefix and making accounting ambiguous.
 	return err
 }
 
