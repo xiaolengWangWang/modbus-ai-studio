@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -144,38 +143,23 @@ func TestConnectionParametersRemainReadableWhenLocked(t *testing.T) {
 	}
 }
 
-func TestMoreToolsMenuKeepsSecondaryActionsAccessible(t *testing.T) {
+func TestSecondaryActionsRemainInNativeMenus(t *testing.T) {
 	ws := openWS(t, test.NewTempApp(t), false)
 	locked(func() {
-		buttons := findButtons(ws.bar, "更多工具")
-		if len(buttons) != 1 {
-			t.Fatalf("expected one More tools button, got %d", len(buttons))
-		}
-		buttons[0].OnTapped()
-		popup := ws.win.Canvas().Overlays().Top()
-		if popup == nil {
-			t.Fatal("More tools did not open a menu")
-		}
-		var labels []string
-		var readText func(fyne.CanvasObject)
-		readText = func(o fyne.CanvasObject) {
-			switch x := o.(type) {
-			case *canvas.Text:
-				labels = append(labels, x.Text)
-			case *fyne.Container:
-				for _, child := range x.Objects {
-					readText(child)
-				}
-			case fyne.Widget:
-				for _, child := range test.WidgetRenderer(x).Objects() {
-					readText(child)
-				}
+		for _, label := range []string{"更多工具", "检测寄存器", "搜索站号", "识别"} {
+			if len(findButtons(ws.bar, label)) != 0 {
+				t.Errorf("secondary action %s should not occupy the main toolbar", label)
 			}
 		}
-		readText(popup)
-		for _, label := range []string{"导入点表…", "自定义请求…", "历史记录…"} {
-			if !strings.Contains(strings.Join(labels, "\n"), label) {
-				t.Errorf("More tools is missing %q: %v", label, labels)
+		labels := map[string]bool{}
+		for _, m := range ws.win.MainMenu().Items {
+			for _, i := range m.Items {
+				labels[i.Label] = true
+			}
+		}
+		for _, label := range []string{"打开工作区…", "保存工作区", "导入点表…", "自定义请求…", "历史报文…", "检测寄存器…", "搜索站号…", "识别协议", "AI 诊断助手…"} {
+			if !labels[label] {
+				t.Errorf("native menu missing %q", label)
 			}
 		}
 	})

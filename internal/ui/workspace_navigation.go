@@ -2,83 +2,120 @@ package ui
 
 import (
 	"fmt"
-	"time"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"modbus-ai-studio/internal/control"
+	"modbus-ai-studio/internal/modbus"
 )
 
-// workspaceNavigation is a secondary command surface, not another device
-// connection. All commands use the existing workspace handlers.
-type workspaceNavigation struct {
-	root *container.Scroll
-	connection, safety, polling, responses, failures, latency *widget.Label
+// Both live pages share one device connection; the control page has its own
+// bounded packet buffer, selection, filters, pause state and inspector.
+type controlWorkspace struct {
+	root    *fyne.Container
+	details *container.Split
+	traffic *trafficPanel
+	inspect *inspector
+	target, safety, result *widget.Label
+	write *widget.Button
 }
 
-func (ws *Workspace) buildWorkspaceNavigation() *workspaceNavigation {
-	n := &workspaceNavigation{}
-	heading := func(text string) *widget.Label {
-		return widget.NewLabelWithStyle(text, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	}
-	line := func(text string) *widget.Label {
-		l := widget.NewLabel(text)
-		l.Truncation = fyne.TextTruncateEllipsis
-		return l
-	}
-	action := func(text string, symbol fyne.Resource, fn func()) *widget.Button {
-		b := widget.NewButtonWithIcon(text, symbol, func() {
-			if !ws.closed && !ws.dialogOpen() {
-				fn()
+func (ws *Workspace) buildControlWorkspace() *controlWorkspace {
+	p := &controlWorkspace{}
+	p.inspect = newInspector(ws)
+	p.inspect.selectionOnly = true
+	p.inspect.placeholder = "选择控制报文，查看原值读取、控制请求、应答和回读的协议字段。"
+	p.inspect.clear()
+	p.traffic = newTrafficPanel(ws)
+	p.traffic.setLiveClass(true)
+	p.traffic.onSelect = p.inspect.showPacket
+	p.traffic.onUnselect = p.inspect.clear
+	p.target = widget.NewLabel("尚未选择控制测点")
+	p.target.Truncation = fyne.TextTruncateEllipsis
+	p.safety = widget.NewLabel("未连接")
+	p.safety.Truncation = fyne.TextTruncateEllipsis
+	p.result = widget.NewLabel("尚未执行控制验证")
+	p.result.Truncation = fyne.TextTruncateEllipsis
+	p.write = widget.NewButtonWithIcon("写入选中测点", theme.DocumentCreateIcon(), func() {
+		if !ws.dialogOpen() {
+			if w := ws.current(); w != nil && w.canWrite() {
+				ws.showWrite(w)
 			}
-		})
-		b.Alignment = widget.ButtonAlignLeading
-		b.Importance = widget.LowImportance
-		return b
-	}
-
-	n.connection = line("未连接")
-	n.safety = line("控制：允许写入")
-	n.polling = line("轮询：—")
-	n.responses = line("有效响应：—")
-	n.failures = line("错误：—")
-	n.latency = line("响应耗时：—")
-
-	body := container.NewVBox(
-		heading("Modbus AI Studio"),
-		line(ws.Version+" · 通信工作台"),
-		widget.NewSeparator(),
-		heading("工作区"),
-		action("打开工作区", theme.FolderOpenIcon(), ws.openWorkspace),
-		action("保存工作区", theme.DocumentSaveIcon(), ws.saveWorkspace),
-		action("导入点表", theme.FolderOpenIcon(), ws.importPoints),
-		widget.NewSeparator(),
-		heading("通信诊断"),
-		action("通信报文", theme.MailSendIcon(), func() { ws.showWorkspaceDetail(0) }),
-		action("运行日志", theme.InfoIcon(), func() { ws.showWorkspaceDetail(1) }),
-		action("历史报文", theme.FolderOpenIcon(), ws.openHistory),
-		action("自定义请求", theme.MailSendIcon(), ws.openRequestTool),
-		action("数据类型调试", theme.SettingsIcon(), func() { ws.openTypeTool(ws.current()) }),
-		action("AI 诊断助手", theme.InfoIcon(), ws.inspect.openAI),
-		widget.NewSeparator(),
-		heading("连接状态"),
-		n.connection, n.safety,
-		widget.NewSeparator(),
-		heading("通信统计"),
-		n.polling, n.responses, n.failures, n.latency,
+		}
+	})
+	p.write.Importance = widget.HighImportance
+	p.write.Disable()
+	choose := widget.NewButton("选择采集测点", func() { ws.showControlPage(false) })
+	choose.Importance = widget.LowImportance
+	header := container.NewVBox(
+		widget.NewLabelWithStyle("设备控制", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		p.safety,
+		container.NewBorder(nil, nil, nil, container.NewHBox(choose, p.write), p.target),
+		p.result, widget.NewSeparator(),
 	)
-	n.root = container.NewVScroll(body)
-	n.root.Hide()
-	return n
+	p.details = container.NewHSplit(p.traffic.root, p.inspect.root)
+	p.details.Offset = 0.64
+	p.root = container.NewBorder(header, nil, nil, nil, p.details)
+	p.root.Hide()
+	return p
 }
 
-func (ws *Workspace) showWorkspaceDetail(index int) {
-	ws.setDetailsShown(true)
-	ws.tabs.SelectIndex(index)
+func (ws *Workspace) showControlPage(on bool) {
+	if ws.controlPage == nil || ws.closed {
+		return
+	}
+	if on {
+		ws.mainSplit.Hide()
+		ws.controlPage.root.Show()
+		ws.controlPage.traffic.flush()
+		ws.acquireBtn.Importance, ws.controlBtn.Importance = widget.LowImportance, widget.HighImportance
+	} else {
+		ws.controlPage.root.Hide()
+		ws.mainSplit.Show()
+		ws.acquireBtn.Importance, ws.controlBtn.Importance = widget.HighImportance, widget.LowImportance
+	}
+	for _, action := range ws.pageActions {
+		if on {
+			action.Hide()
+		} else {
+			action.Show()
+		}
+	}
+	ws.acquireBtn.Refresh()
+	ws.controlBtn.Refresh()
+	ws.refreshStatus()
+	if ws.win.Content() != nil {
+		ws.win.Content().Refresh()
+	}
+	if !on {
+		ws.refreshVisibleReads()
+		ws.traffic.flush()
+	}
 }
 
-func navigationLabel(l *widget.Label, text string, importance widget.Importance) {
+func (ws *Workspace) openActiveInspectorAI() {
+	if ws.controlPage != nil && ws.controlPage.root.Visible() {
+		p := ws.controlPage
+		p.inspect.packetContext = append([]modbus.Packet(nil), p.traffic.all...)
+		p.inspect.openAI()
+		return
+	}
+	ws.inspect.openAI()
+}
+
+func (ws *Workspace) clearActiveTraffic() {
+	if ws.controlPage != nil && ws.controlPage.root.Visible() {
+		ws.controlPage.traffic.clear()
+		return
+	}
+	ws.traffic.clear()
+}
+
+func setPageLabel(l *widget.Label, text string, importance widget.Importance) {
 	if l.Importance == importance && l.Text == text {
 		return
 	}
@@ -87,31 +124,50 @@ func navigationLabel(l *widget.Label, text string, importance widget.Importance)
 	l.Refresh()
 }
 
-func (n *workspaceNavigation) refresh(ws *Workspace, state string, importance widget.Importance) {
-	navigationLabel(n.connection, state, importance)
+func (p *controlWorkspace) refresh(ws *Workspace, state string, importance widget.Importance) {
+	safety := " · 写入需确认"
 	if ws.readOnly {
-		navigationLabel(n.safety, "控制：只读保护", widget.SuccessImportance)
-	} else {
-		navigationLabel(n.safety, "控制：允许写入", widget.WarningImportance)
+		safety = " · 只读保护：禁止写入"
 	}
-	if ws.session == nil {
-		navigationLabel(n.polling, "轮询：—", widget.MediumImportance)
-		navigationLabel(n.responses, "有效响应：—", widget.MediumImportance)
-		navigationLabel(n.failures, "错误：—", widget.MediumImportance)
-		navigationLabel(n.latency, "响应耗时：—", widget.MediumImportance)
-		return
+	setPageLabel(p.safety, state+safety, importance)
+	w := ws.current()
+	target := "请先在数据采集页面选择一个可写测点"
+	allowed := false
+	if w != nil && w.sel >= 0 {
+		d := w.displayDef(w.sel)
+		target = fmt.Sprintf("目标：Slave %d · %s", d.Slave, modbus.Reference(d.area(), d.Start+uint16(w.sel)))
+		allowed = w.canWrite() && ws.session != nil && ws.session.lost == nil && !ws.probeRunning && !ws.scanRunning
+		if !allowed {
+			target += " · 当前不可写"
+		}
 	}
-	navigationLabel(n.polling, fmt.Sprintf("轮询：%d", ws.stats.polls.Load()), widget.MediumImportance)
-	navigationLabel(n.responses, fmt.Sprintf("有效响应：%d", ws.stats.ok.Load()), widget.MediumImportance)
-	errs := ws.stats.errs.Load()
-	errImportance := widget.MediumImportance
-	if errs > 0 {
-		errImportance = widget.WarningImportance
+	setPageLabel(p.target, target, widget.MediumImportance)
+	if allowed && p.write.Disabled() {
+		p.write.Enable()
+	} else if !allowed && !p.write.Disabled() {
+		p.write.Disable()
 	}
-	navigationLabel(n.failures, fmt.Sprintf("错误：%d", errs), errImportance)
-	rtt := "—"
-	if v := ws.stats.rtt.Load(); v > 0 {
-		rtt = formatRTT(time.Duration(v))
+}
+
+func (p *controlWorkspace) showResult(spec writeSpec, rep control.Report) {
+	importance := widget.DangerImportance
+	if rep.Result == control.ResultPass {
+		importance = widget.SuccessImportance
+	} else if rep.Result == control.ResultUnknown {
+		importance = widget.WarningImportance
 	}
-	navigationLabel(n.latency, "响应耗时："+rtt, widget.MediumImportance)
+	parts := []string{resultTitle[rep.Result], spec.title}
+	if rep.OriginalRegs != nil {
+		parts = append(parts, "原值 "+spec.showRegs(rep.OriginalRegs, spec.target.ReadOrder, rep.Original))
+	}
+	parts = append(parts, "目标 "+spec.showRegs(spec.regs, spec.target.EncodeOrder(), spec.value))
+	if n := len(rep.Readbacks); n > 0 {
+		last := rep.Readbacks[n-1]
+		if last.Err == nil {
+			parts = append(parts, "回读 "+spec.showRegs(last.Registers, spec.target.ReadOrder, last.Value))
+		} else {
+			parts = append(parts, "末次回读失败")
+		}
+	}
+	setPageLabel(p.result, strings.Join(parts, " · "), importance)
 }

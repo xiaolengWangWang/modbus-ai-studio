@@ -437,13 +437,23 @@ func (ws *Workspace) runVerify(spec writeSpec) {
 	if s == nil {
 		return
 	}
+	if ws.readOnly {
+		ws.showReadOnlyInfo()
+		return
+	}
+	client := s.client
+	ws.showControlPage(true)
+	ws.controlPage.result.SetText("正在写入并回读验证…")
+	ws.controlPage.result.Importance = widget.WarningImportance
 	progress := dialog.NewCustomWithoutButtons("控制验证", container.NewVBox(widget.NewLabel("写入并回读中…"), widget.NewProgressBarInfinite()), ws.win)
 	progress.Show()
 	go func() {
-		rep := control.Verify(s.ctx, s.client, spec.target, spec.regs, control.DefaultSchedule)
+		rep := control.Verify(s.ctx, client, spec.target, spec.regs, control.DefaultSchedule)
 		uiDo(func() {
 			progress.Hide()
-			if !ws.closed {
+			if !ws.closed && ws.session == s && s.client == client && s.ctx.Err() == nil {
+				ws.controlPage.traffic.flush()
+				ws.controlPage.showResult(spec, rep)
 				ws.showReport(spec, rep)
 			}
 		})
@@ -498,21 +508,32 @@ func (ws *Workspace) showReport(spec writeSpec, rep control.Report) {
 		d.Show()
 		return
 	}
+	owner := ws.session
+	if owner == nil {
+		return
+	}
+	c := owner.client
 	d := dialog.NewCustomConfirm("控制验证 · "+spec.title, "恢复原值", "关闭", content, func(restore bool) {
-		if !restore || ws.session == nil {
+		if !restore || ws.session != owner || owner.client != c || owner.ctx.Err() != nil {
 			return
 		}
-		c := ws.session.client
+		if ws.readOnly {
+			ws.showReadOnlyInfo()
+			return
+		}
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(owner.ctx, 5*time.Second)
 			defer cancel()
 			err := control.Restore(ctx, c, spec.target, rep.OriginalRegs)
 			uiDo(func() {
+				if ws.closed || ws.session != owner || owner.client != c {
+					return
+				}
 				if err != nil {
 					dialog.ShowError(fmt.Errorf("恢复原值失败，请人工处理：%w", err), ws.win)
 					return
 				}
-				dialog.ShowInformation("控制验证", "已恢复原值 "+original, ws.win)
+				dialog.ShowInformation("控制验证", "恢复写入已应答，请回读确认原值 "+original, ws.win)
 			})
 		}()
 	}, ws.win)

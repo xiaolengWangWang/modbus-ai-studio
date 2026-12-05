@@ -59,13 +59,13 @@ func TestCaptureAndControlAcrossReconnects(t *testing.T) {
 				}
 				locked(func() {
 					ws.traffic.flush()
-					for _, category := range []string{"控制报文", "采集报文"} {
-						ws.traffic.category.SetSelected(category)
-						if len(ws.traffic.view) == 0 {
-							t.Error("empty", category)
+					ws.controlPage.traffic.flush()
+					for _, p := range []*trafficPanel{ws.traffic, ws.controlPage.traffic} {
+						if len(p.view) == 0 {
+							t.Error("empty live page")
 						}
-						for _, i := range ws.traffic.view {
-							if ws.traffic.all[i].IsControl() != (category == "控制报文") {
+						for _, i := range p.view {
+							if p.all[i].IsControl() != (p == ws.controlPage.traffic) {
 								t.Error("mixed live view")
 							}
 						}

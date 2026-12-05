@@ -47,6 +47,7 @@ type trafficPanel struct {
 	total       int
 	paused      bool
 
+	liveClass       *bool // fixed category for live pages; nil for history
 	category        *widget.RadioGroup
 	categoryChanged func()
 	filter          *widget.Select
@@ -78,7 +79,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 				l.SetText("")
 				return
 			}
-			text, imp := trafficLine(t.all[t.view[i]], t.showTS.Checked)
+			text, imp := t.line(t.all[t.view[i]], t.showTS.Checked)
 			l.Importance = imp
 			l.SetText(text)
 		},
@@ -159,6 +160,35 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 	return t
 }
 
+func (t *trafficPanel) setLiveClass(control bool) {
+	t.liveClass = &control
+	t.category.Hide()
+	if control {
+		t.title.SetText("控制报文")
+	} else {
+		t.title.SetText("采集报文")
+	}
+	t.rebuild()
+}
+
+func controlPacketStage(p modbus.Packet) string {
+	if p.ControlBaseline {
+		return "原值"
+	}
+	if p.ControlGroup != "" && p.Function.IsRead() {
+		return "回读"
+	}
+	return "控制"
+}
+
+func (t *trafficPanel) line(p modbus.Packet, timestamp bool) (string, widget.Importance) {
+	text, imp := trafficLine(p, timestamp)
+	if t.liveClass != nil && *t.liveClass {
+		text = "[" + controlPacketStage(p) + "] " + text
+	}
+	return text, imp
+}
+
 // trafficLine 把一条记录排成 Modbus Poll 的格式，出错时附上原因。
 func trafficLine(p modbus.Packet, ts bool) (string, widget.Importance) {
 	tag, imp := "Rx", widget.MediumImportance
@@ -229,6 +259,9 @@ func isError(p modbus.Packet) bool {
 
 // push 可以在任意 goroutine 调用。
 func (t *trafficPanel) push(p modbus.Packet) {
+	if t.liveClass != nil && p.IsControl() != *t.liveClass {
+		return
+	}
 	t.mu.Lock()
 	t.pendingTotal++
 	t.pending = append(t.pending, p)
@@ -328,7 +361,8 @@ func (t *trafficPanel) rebuild() {
 	}
 	t.view = t.view[:0]
 	for i, p := range t.all {
-		if t.category != nil && t.category.Visible() && (t.category.Selected == "控制报文") != p.IsControl() {
+		if t.liveClass != nil && p.IsControl() != *t.liveClass ||
+			t.liveClass == nil && t.category != nil && t.category.Visible() && (t.category.Selected == "控制报文") != p.IsControl() {
 			continue
 		}
 		if t.filter.Selected == filterTX && p.Dir != modbus.DirTX || t.filter.Selected == filterRX && p.Dir != modbus.DirRX {
@@ -400,7 +434,7 @@ func (t *trafficPanel) clear() {
 func (t *trafficPanel) text() string {
 	var b strings.Builder
 	for _, i := range t.view {
-		line, _ := trafficLine(t.all[i], true)
+		line, _ := t.line(t.all[i], true)
 		b.WriteString(line + "\n")
 	}
 	return b.String()
