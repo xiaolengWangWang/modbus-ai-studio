@@ -163,7 +163,7 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 	tap(w3.actionBtn)
 	// Fyne 的测试驱动会把点击回调投递到 UI 队列；Intel 软件渲染较慢，
 	// 不应在 Tap 返回后立即读取状态，否则会把尚未执行的回调误判为功能失败。
-	waitFor(t, 2*time.Second, "一键调大超时生效", func() bool {
+	waitFor(t, 8*time.Second, "一键调大超时生效", func() bool {
 		return ws.timeout == 2*time.Second && ws.session != nil && ws.session.client.Timeout() == 2*time.Second
 	})
 	locked(func() {
