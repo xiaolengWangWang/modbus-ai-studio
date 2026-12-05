@@ -146,13 +146,10 @@ type item struct {
 }
 
 // ErrClosed indicates a synchronous write attempted after recording stopped.
-var (
-	ErrClosed = errors.New("报文记录已关闭")
-	ErrQueueFull = errors.New("报文记录队列已满，本条记录未接收")
-)
+var ErrClosed = errors.New("报文记录已关闭")
 
-// Recorder 写入是异步的：默认队列容量 4096 条，后台每 150 ms 或满 100 条批量提交一次事务。
-// 队列满时拒收新记录并增加 Dropped，不阻塞采集线程。
+// Recorder 写入是异步的：Record 只把记录放进缓冲，后台每 200 ms 或满 500 条批量写一次事务，
+// 写入队列满时调用方等待后台腾出空间。
 type Recorder struct {
 	db           *sql.DB
 	dbMu         sync.RWMutex // protects database rotation and synchronous queries/writes
@@ -189,7 +186,7 @@ func DefaultPath() (string, error) {
 }
 
 // Open 打开（不存在时创建）数据库。WAL 模式，多个进程可以同时写。
-func Open(path string) (*Recorder, error) { return open(path, false, 4096) }
+func Open(path string) (*Recorder, error) { return open(path, false, 10000) }
 
 // OpenDaily 在 dir 下按天记录：packets-YYYYMMDD-001.sqlite3，单个文件写满 50 MB 换下一个编号，
 // 过了零点换新日期的文件。表结构与 Open 相同，桌面版历史报文用“打开文件…”按路径只读查看这些文件。
@@ -197,7 +194,7 @@ func OpenDaily(dir string) (*Recorder, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return open(filepath.Join(dir, "packets.sqlite3"), true, 4096)
+	return open(filepath.Join(dir, "packets.sqlite3"), true, 10000)
 }
 
 func open(path string, daily bool, buffer int) (*Recorder, error) {
@@ -360,13 +357,8 @@ func (r *Recorder) enqueue(it item) error {
 		r.Dropped.Add(1)
 		return ErrClosed
 	}
-	select {
-	case r.ch <- it:
-		return nil
-	default:
-		r.Dropped.Add(1)
-		return ErrQueueFull
-	}
+	r.ch <- it
+	return nil
 }
 
 // LastWriteError reports the most recent failed batch, including affected sessions and times.
@@ -379,7 +371,7 @@ func (r *Recorder) LastWriteError() error {
 
 func (r *Recorder) loop() {
 	defer close(r.done)
-	tick := time.NewTicker(150 * time.Millisecond)
+	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	var batch []item
 	var captureBytes int
@@ -407,7 +399,7 @@ func (r *Recorder) loop() {
 				<-r.captureSlots
 				captureBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
 			}
-			if batch = append(batch, it); len(batch) >= 100 || captureBytes >= 1<<20 {
+			if batch = append(batch, it); len(batch) >= 500 || captureBytes >= 1<<20 {
 				flush()
 			}
 		case <-tick.C:
