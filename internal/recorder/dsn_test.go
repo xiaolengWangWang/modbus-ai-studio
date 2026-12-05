@@ -63,10 +63,28 @@ func TestDriverDSNsKeepPathSeparateFromOptions(t *testing.T) {
 			if name == "read" && u.Query().Get("mode") != "ro" {
 				t.Fatalf("read DSN lost read-only mode: %q", dsn)
 			}
+			if name == "read" && !strings.Contains(dsn, "_pragma=query_only(1)") {
+				t.Fatalf("read DSN must enable query_only: %q", dsn)
+			}
 			if u.RawQuery == "" {
 				t.Fatalf("%s DSN lost connection settings", name)
 			}
 		})
+	}
+}
+
+func TestReadDSNRejectsWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "readonly.sqlite3")
+	writer, err := sql.Open(driverName, writeDSN(path))
+	if err != nil { t.Fatal(err) }
+	if _, err := writer.Exec("CREATE TABLE sample (value TEXT)"); err != nil { t.Fatal(err) }
+	if err := writer.Close(); err != nil { t.Fatal(err) }
+	reader, err := sql.Open(driverName, readDSN(path))
+	if err != nil { t.Fatal(err) }
+	defer reader.Close()
+	if err := reader.Ping(); err != nil { t.Fatal(err) }
+	if _, err := reader.Exec("INSERT INTO sample(value) VALUES('blocked')"); err == nil {
+		t.Fatal("read-only connection accepted a write")
 	}
 }
 
