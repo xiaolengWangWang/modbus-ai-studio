@@ -123,6 +123,12 @@ func (ws *Workspace) aiSnapshotFor(target aiTarget, raw, values bool) ai.Snapsho
 		return s
 	}
 	add("workspace_state", map[string]any{"version": ws.Version, "protocol": string(protoModes[ws.proto.Selected]), "connected": ws.session != nil, "timeout_ms": ws.timeout.Milliseconds(), "read_only": ws.readOnly})
+	if ws.session != nil {
+		q:=ws.session.quality.snapshot()
+		data:=map[string]any{"scope":"当前主连接会话的请求尝试，含自动重连；非当前测点独占指标","completed":q.completed(),"success":q.success,"failed":q.failed(),"timeout":q.timeout,"checksum":q.checksum,"exception":q.exception,"connection_error":q.connection,"nonstandard":q.nonstandard,"cancelled":q.cancelled,"late_frames":q.late,"rtt_samples":q.samples}
+		if q.samples>0 {data["p95_ms"]=float64(q.p95RTT)/float64(time.Millisecond);data["mean_ms"]=float64(q.meanRTT)/float64(time.Millisecond)}
+		add("communication_quality",data)
+	}
 	w := target.read
 	if w != nil && slices.Contains(ws.windows, w) {
 		d := w.def

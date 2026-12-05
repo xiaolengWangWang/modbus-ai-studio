@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"fmt"
 	"math"
+	"runtime"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/dialog"
 
 	"modbus-ai-studio/platform"
 )
@@ -115,7 +118,7 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 	ws.detailsItem = fyne.NewMenuItem("通信报文与解析面板", func() { ws.setDetailsShown(!ws.detailsSplit.Visible()) })
 	ws.detailsItem.Checked = ws.detailsSplit.Visible()
 	ws.detailsItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyJ, Modifier: fyne.KeyModifierShortcutDefault}
-	return fyne.NewMenu("视图", ws.detailsItem, fyne.NewMenuItemSeparator(), closeToTray, fyne.NewMenuItemSeparator(),
+	items := []*fyne.MenuItem{ws.detailsItem, fyne.NewMenuItemSeparator(), closeToTray, fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("恢复默认窗口大小与布局", func() {
 			workW, workH := platform.WorkArea()
 			ws.win.Resize(fitWorkspaceSize(defaultWorkspaceSize, workW, workH, ws.win.Canvas().Scale()))
@@ -125,7 +128,84 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 			ws.mainSplit.SetOffset(defaultReadShare)
 			ws.detailsSplit.SetOffset(0.58)
 			ws.win.CenterOnScreen()
-		}))
+		})}
+	items = append([]*fyne.MenuItem{ws.desktopTextSizeMenu(), ws.packetTextSizeMenu(), fyne.NewMenuItemSeparator()}, items...)
+	if runtime.GOOS == "windows" {
+		items = append([]*fyne.MenuItem{ws.windowsAppearanceMenu()}, items...)
+	}
+	return fyne.NewMenu("视图", items...)
+}
+
+// desktopTextSizeMenu changes the saved preference only; the current
+// acquisition and control sessions remain untouched.
+func (ws *Workspace) desktopTextSizeMenu() *fyne.MenuItem {
+	selected := platform.DesktopTextSize(ws.app)
+	items := make([]*fyne.MenuItem, 0, len(platform.DesktopTextSizes()))
+	labels := map[int]string{12: "紧凑（默认）", 13: "标准", 14: "舒适"}
+	for _, size := range platform.DesktopTextSizes() {
+		item := fyne.NewMenuItem(fmt.Sprintf("%s · %d", labels[size], size), func() {
+			if platform.DesktopTextSize(ws.app) == size {
+				return
+			}
+			platform.SaveDesktopTextSize(ws.app, size)
+			if ws.desktop != nil {
+				for _, w := range ws.desktop.workspaces {
+					w.setMenu()
+				}
+			} else {
+				ws.setMenu()
+			}
+			dialog.ShowInformation("字号已保存", "下次启动程序时生效。当前采集和控制连接不会中断。", ws.win)
+		})
+		item.Checked = selected == size
+		items = append(items, item)
+	}
+	menu := fyne.NewMenuItem("界面字号（下次启动生效）", nil)
+	menu.ChildMenu = fyne.NewMenu("界面字号", items...)
+	return menu
+}
+
+func (ws *Workspace) windowsAppearanceMenu() *fyne.MenuItem {
+	selected := platform.WindowsAppearance(ws.app)
+	items := make([]*fyne.MenuItem, 0, len(platform.WindowsAppearanceOptions()))
+	for _, option := range platform.WindowsAppearanceOptions() {
+		item := fyne.NewMenuItem(option.Label, func() {
+			if platform.WindowsAppearance(ws.app) == option.ID {
+				return
+			}
+			if !platform.ChangeWindowsAppearance(ws.app, option.ID) {
+				platform.SaveWindowsAppearance(ws.app, option.ID)
+				dialog.ShowInformation("主题已保存", "当前主题不支持实时切换，下次启动生效。", ws.win)
+			}
+			if ws.desktop != nil {
+				for _, w := range ws.desktop.workspaces {
+					w.refreshAppearance()
+				}
+			} else {
+				ws.refreshAppearance()
+			}
+		})
+		item.Checked = selected == option.ID
+		items = append(items, item)
+	}
+	menu := fyne.NewMenuItem("主题（实时切换）", nil)
+	menu.ChildMenu = fyne.NewMenu("主题", items...)
+	return menu
+}
+
+// Refresh existing widgets only. Do not rebuild workspaces, sessions, or
+// dialog state when the palette changes.
+func (ws *Workspace) refreshAppearance() {
+	if ws.closed { return }
+	ws.setMenu()
+	if ws.bar != nil { refreshConnectionParameterThemes(ws.bar) }
+	ws.refreshAll()
+	ws.traffic.list.Refresh()
+	ws.controlTraffic.list.Refresh()
+	if content:=ws.win.Content();content!=nil {content.Refresh()}
+	for _,tool:=range ws.tools {
+		if content:=tool.Content();content!=nil {content.Refresh()}
+	}
 }
 
 // refreshDetailsToggle synchronizes the always-visible footer command.

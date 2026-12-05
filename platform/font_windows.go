@@ -57,11 +57,11 @@ func ConfigureApp(app fyne.App) {
 				log.Printf("startup font %s bold: %v", f.name, err)
 			}
 		}
-		applyCompactDesktopTheme(app, windowsTheme{Theme: theme.DefaultTheme(), regular: regular, bold: bold})
+		applyWindowsAppearance(app, windowsTheme{Theme: theme.DefaultTheme(), regular: regular, bold: bold})
 		log.Printf("startup font: %s", f.name)
 		return
 	}
-	applyCompactDesktopTheme(app, theme.DefaultTheme())
+	applyWindowsAppearance(app, theme.DefaultTheme())
 }
 
 // fontResource 读一个字体文件。字体集合（.ttc）里取字族名以 face 开头的那个，重排成单个字体。

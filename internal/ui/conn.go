@@ -27,6 +27,7 @@ import (
 	"modbus-ai-studio/internal/recorder"
 	"modbus-ai-studio/internal/simulator"
 	"modbus-ai-studio/internal/transport"
+	"modbus-ai-studio/platform"
 )
 
 const (
@@ -111,6 +112,7 @@ type session struct {
 	sim    *simulator.Server
 	simEnd context.CancelFunc
 	recID  int64 // 报文数据库里的会话 ID，0 表示没有记录
+	quality communicationQuality // each logical session owns its own counters
 
 	// 连接保持（link.go）。link 由收发回调读，其余只在界面线程读写
 	target          string // TCP 类的重连地址
@@ -423,13 +425,22 @@ func (th connectionParameterTheme) Color(name fyne.ThemeColorName, variant fyne.
 	// rounded border. A subtle tint retains strong text contrast.
 	fg := color.NRGBAModel.Convert(contrastForeground(bg)).(color.NRGBA)
 	tint := func(v, b uint8) uint8 { return uint8((uint32(v)*92 + uint32(b)*8)/100) }
-	bg.R, bg.G, bg.B = tint(bg.R, fg.R), tint(bg.G, fg.G), tint(bg.B, fg.B)
+	// Windows palettes already distinguish the toolbar and input surfaces.
+	// Keep their intended crisp input background; preserve the existing
+	// tint and renderer behavior on other platforms.
+	if !platform.HasWindowsAppearance(th.Theme) {
+		bg.R, bg.G, bg.B = tint(bg.R, fg.R), tint(bg.G, fg.G), tint(bg.B, fg.B)
+	}
 	switch name {
 	case theme.ColorNameInputBackground:
 		return bg
 	case theme.ColorNameForeground, theme.ColorNameDisabled:
-		// Choose the stronger of black and white using relative luminance.
-		// This also preserves legibility in custom light/dark themes.
+		// The Windows palette already verifies readable, low-glare ink
+		// against its input surface. Keep that ink for both locked and
+		// editable values instead of substituting pure black or white.
+		if platform.HasWindowsAppearance(th.Theme) {
+			return th.Theme.Color(theme.ColorNameForeground, variant)
+		}
 		return contrastForeground(bg)
 	default:
 		return th.Theme.Color(name, variant)
@@ -478,6 +489,9 @@ func (connectionFrameLayout) Layout(objects []fyne.CanvasObject, size fyne.Size)
 	fg := color.NRGBAModel.Convert(contrastForeground(fill)).(color.NRGBA)
 	mix := func(a, b uint8) uint8 { return uint8((uint32(a)*45 + uint32(b)*55)/100) }
 	bg.FillColor = color.NRGBA{R: mix(fill.R, fg.R), G: mix(fill.G, fg.G), B: mix(fill.B, fg.B), A: 255}
+	if platform.HasWindowsAppearance(th.Theme) {
+		bg.FillColor = th.Color(theme.ColorNameInputBorder, v)
+	}
 	bg.Move(fyne.NewPos(0, 0))
 	bg.Resize(size)
 	bg.Refresh()

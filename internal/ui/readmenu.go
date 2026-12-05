@@ -194,7 +194,9 @@ func (w *readWindow) cellMenu() *fyne.Menu {
 	debug := fyne.NewMenuItem("调试功能码 / 数据类型 / 字节序…", func() { ws.openTypeTool(w) })
 	probeItem := fyne.NewMenuItem("逐个探测可读地址…", func() { ws.probeRange(w) })
 	probeItem.Disabled = ws.session == nil
-	return fyne.NewMenu("", write, copyItem, fyne.NewMenuItemSeparator(),
+	trendItem := fyne.NewMenuItem("选中测点实时趋势…", func() { ws.openLiveTrend(w) })
+	trendItem.Disabled = w.sel < 0 || ws.session == nil
+	return fyne.NewMenu("", write, copyItem, trendItem, fyne.NewMenuItemSeparator(),
 		typeItem, kindItem, resetItem, orderItem, raw, fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("读取定义…", func() { ws.showDefinition(w) }), fyne.NewMenuItem("修改站号…", func() { ws.showSlaveDialog(w) }), debug, probeItem)
 }
