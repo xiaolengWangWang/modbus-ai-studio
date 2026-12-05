@@ -24,6 +24,13 @@ func readDSN(path string) string {
 }
 
 // isFull 表示文件已到 max_page_count 上限，需要换下一个文件。
+func isBusy(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) { return false }
+	code := e.Code() & 0xff
+	return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
+}
+
 func isFull(err error) bool {
 	var e *sqlite.Error
 	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_FULL
