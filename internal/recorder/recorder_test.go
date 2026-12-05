@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/transport"
 )
 
 func TestPacketConnectionIdentityAndLegacyDatabase(t *testing.T) {
