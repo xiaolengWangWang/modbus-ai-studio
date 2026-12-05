@@ -213,17 +213,28 @@ func TestRecordAndRead(t *testing.T) {
 	}
 }
 
-// 队列满时只拒收新记录，并显式累计拒收数，不阻塞采集线程。
-func TestRecordQueueFullRejectsNewRecord(t *testing.T) {
+// 队列满时 Record 等待写入端腾出空间，不丢失记录。
+func TestRecordBackpressure(t *testing.T) {
 	r := &Recorder{ch: make(chan item, 1)}
 	if err := r.Record(1, modbus.Packet{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Record(1, modbus.Packet{}); !errors.Is(err, ErrQueueFull) {
-		t.Fatalf("队列满应返回 ErrQueueFull，得到 %v", err)
+	done := make(chan error, 1)
+	go func() { done <- r.Record(1, modbus.Packet{}) }()
+	select {
+	case err := <-done:
+		t.Fatalf("队列满时不应立即返回：%v", err)
+	case <-time.After(20 * time.Millisecond):
 	}
-	if got := r.Dropped.Load(); got != 1 {
-		t.Fatalf("拒收计数应为 1，得到 %d", got)
+	<-r.ch
+	select {
+	case err := <-done:
+		if err != nil { t.Fatal(err) }
+	case <-time.After(time.Second):
+		t.Fatal("队列腾出空间后 Record 未恢复")
+	}
+	if got := r.Dropped.Load(); got != 0 {
+		t.Fatalf("不应丢弃记录，Dropped=%d", got)
 	}
 }
 
