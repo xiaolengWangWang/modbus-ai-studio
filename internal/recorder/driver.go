@@ -20,7 +20,7 @@ func writeDSN(path string) string {
 
 // readDSN 是只读连接，查询历史文件时不影响正在写的连接。
 func readDSN(path string) string {
-	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)"
+	return fileURI(path) + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"
 }
 
 // isFull 表示文件已到 max_page_count 上限，需要换下一个文件。
