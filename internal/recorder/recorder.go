@@ -248,11 +248,33 @@ func openDatabase(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// max_page_count is connection-local; keep the configured connection alive.
+	// The writer is deliberately single-connection. Verify its connection-local
+	// pragmas before schema changes or accepting records.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
+	pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err = db.PingContext(pingCtx)
+	cancel()
+	if err == nil {
+		var journal string
+		err = db.QueryRow("PRAGMA journal_mode").Scan(&journal)
+		if err == nil && journal != "wal" {
+			err = fmt.Errorf("SQLite writer requires WAL mode, got %q", journal)
+		}
+	}
+	if err == nil {
+		var foreignKeys, busyTimeout int
+		if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err == nil {
+			err = db.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout)
+		}
+		if err == nil && (foreignKeys != 1 || busyTimeout < 5000) {
+			err = fmt.Errorf("SQLite writer pragmas not applied: foreign_keys=%d busy_timeout=%d", foreignKeys, busyTimeout)
+		}
+	}
 	var size, pages, allowed, actual int64
-	err = db.QueryRow("PRAGMA page_size").Scan(&size)
+	if err == nil {
+		err = db.QueryRow("PRAGMA page_size").Scan(&size)
+	}
 	if err == nil {
 		err = db.QueryRow("PRAGMA page_count").Scan(&pages)
 	}
