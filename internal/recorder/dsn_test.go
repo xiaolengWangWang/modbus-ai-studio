@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"bytes"
+	"database/sql"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -120,5 +121,24 @@ func TestDatabasePathsWithURICharacters(t *testing.T) {
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "记录 #100% & +" || !entries[0].IsDir() {
 		t.Fatalf("SQLite created files outside the requested directory: %+v, %v", entries, err)
+	}
+}
+
+func TestStrictPragmasRejectsMultipleStatements(t *testing.T) {
+	if !sqlite.StrictPragmasEnabled() {
+		t.Fatal("StrictPragmas must be enabled before opening SQLite connections")
+	}
+	path := filepath.Join(t.TempDir(), "strict.sqlite3")
+	pragma := url.QueryEscape("foreign_keys(1);ATTACH 'unexpected.db' AS unexpected")
+	db, err := sql.Open(driverName, fileURI(path)+"?_pragma="+pragma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Ping(); err == nil {
+		t.Fatal("multi-statement _pragma DSN was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "unexpected.db")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected attached database was created: %v", err)
 	}
 }
