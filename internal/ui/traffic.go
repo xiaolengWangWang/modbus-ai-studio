@@ -212,10 +212,8 @@ func (t *trafficPanel) line(p modbus.Packet, ts bool) (string, widget.Importance
 			r.Address == p.Address && r.Count == p.Count {
 			switch r.Status {
 			case modbus.StatusTimeout:
-				label = "超时"
-				if r.RTT > 0 {
-					label += " " + formatRTT(r.RTT)
-				}
+				label = timeoutTimingLabel(r)
+				imp = widget.DangerImportance
 			case modbus.StatusCancelled:
 				label = "已取消"
 			case modbus.StatusConnectionError:
@@ -237,6 +235,18 @@ func (t *trafficPanel) line(p modbus.Packet, ts bool) (string, widget.Importance
 	return strings.Replace(line, prefix+"-", prefix+" ["+label+"]-", 1), imp
 }
 
+// timeoutTimingLabel never substitutes the configured limit for measured time.
+func timeoutTimingLabel(p modbus.Packet) string {
+	label := "超时 · 耗时未知"
+	if p.RTT > 0 {
+		label = "超时 " + formatRTT(p.RTT)
+	}
+	if p.ResponseTimeout > 0 {
+		label += "（限时 " + formatRTT(p.ResponseTimeout) + "）"
+	}
+	return label
+}
+
 // trafficLine 把一条记录排成 Modbus Poll 的格式，出错时附上原因。
 func trafficLine(p modbus.Packet, ts bool) (string, widget.Importance) {
 	tag, imp := "Rx", widget.MediumImportance
@@ -251,11 +261,11 @@ func trafficLine(p modbus.Packet, ts bool) (string, widget.Importance) {
 	if p.Dir == modbus.DirRX && p.Status == modbus.StatusLate && p.RequestID == 0 {
 		text = "Rx:未关联"
 	}
-	if p.Dir == modbus.DirRX && p.RTT > 0 {
+	if p.Dir == modbus.DirRX && p.Status == modbus.StatusTimeout {
+		text += " [" + timeoutTimingLabel(p) + "]"
+	} else if p.Dir == modbus.DirRX && p.RTT > 0 {
 		label := "响应"
 		switch p.Status {
-		case modbus.StatusTimeout:
-			label = "等待"
 		case modbus.StatusCRCError:
 			label = "收帧（归属未确认）"
 		case modbus.StatusLate:
@@ -269,12 +279,6 @@ func trafficLine(p modbus.Packet, ts bool) (string, widget.Importance) {
 	if s, ok := statusText[p.Status]; ok {
 		if p.Status == modbus.StatusTimeout {
 			s = "响应超时"
-			if p.ResponseTimeout > 0 {
-				s += "（限时 " + formatRTT(p.ResponseTimeout)
-			}
-			if p.ResponseTimeout > 0 {
-				s += "）"
-			}
 		}
 		if p.Status == modbus.StatusCRCError && p.Mode.IsASCII() {
 			s = "LRC 错误，已丢弃"

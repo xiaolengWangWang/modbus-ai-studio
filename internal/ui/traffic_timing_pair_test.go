@@ -36,10 +36,12 @@ func TestTrafficRequestRowsShowPairedResponseTiming(t *testing.T) {
 				strings.Contains(got, "90 ms") || strings.Contains(got, "95 ms") {
 				t.Fatalf("TX-only filter must retain the measured, correctly paired RTT: %s", got)
 			}
-			rx.Status, rx.RTT = modbus.StatusTimeout, time.Second
+			rx.Status, rx.RTT, rx.ResponseTimeout = modbus.StatusTimeout, 1003*time.Millisecond, time.Second
 			panel.setPackets([]modbus.Packet{tx, rx})
-			if got, _ := panel.line(tx, false); !strings.Contains(got, "超时") || strings.Contains(got, "对应响应") {
-				t.Fatal(got)
+			for _, p := range []modbus.Packet{tx, rx} {
+				if got, _ := panel.line(p, false); !strings.Contains(got, "超时 1003 ms（限时 1000 ms）") || strings.Contains(got, "对应响应") {
+					t.Fatal(got)
+				}
 			}
 			rx.Status, rx.RTT = modbus.StatusSuccess, 0
 			panel.setPackets([]modbus.Packet{tx, rx})

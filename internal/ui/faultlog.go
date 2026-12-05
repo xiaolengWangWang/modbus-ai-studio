@@ -91,22 +91,70 @@ func (e logEntry) withRecent(ps []modbus.Packet) logEntry {
 	return e
 }
 
-func (e logEntry) line() (string, widget.Importance) {
-	imp := widget.DangerImportance
-	switch e.Kind {
-	case recorder.EventReadOK, recorder.EventReconnect, recorder.EventConnect:
-		imp = widget.SuccessImportance
-	case recorder.EventDisconnect:
-		imp = widget.WarningImportance
+func (e logEntry) kindLabel() string {
+	if name := logKindName[e.Kind]; name != "" {
+		return name
 	}
-	return fmt.Sprintf("%s  %s  %s", e.Time.Format("15:04:05"), logKindName[e.Kind], e.Detail), imp
+	if e.Kind != "" {
+		return e.Kind
+	}
+	return "未知事件"
+}
+
+func (e logEntry) severity() (string, widget.Importance) {
+	switch e.Kind {
+	case recorder.EventConnectFail, recorder.EventReadFail:
+		return "ERROR", widget.DangerImportance
+	case recorder.EventDisconnect:
+		return "WARN", widget.WarningImportance
+	case recorder.EventReadOK, recorder.EventReconnect:
+		return "INFO", widget.SuccessImportance
+	default:
+		return "INFO", widget.MediumImportance
+	}
+}
+
+func (e logEntry) line() (string, widget.Importance) {
+	level, imp := e.severity()
+	return fmt.Sprintf("%s  %-5s  %s  %s", e.Time.Format("2006-01-02 15:04:05.000"), level, e.kindLabel(), e.Detail), imp
+}
+
+// A compact, aligned log row keeps timestamps and severity readable even
+// when the details are long. Full text remains available in the inspector.
+func newLogRow() *fyne.Container {
+	timestamp := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
+	level := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true, Bold: true})
+	kind := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	detail := widget.NewLabel("")
+	for _, lb := range []*widget.Label{timestamp, level, kind, detail} {
+		lb.Truncation = fyne.TextTruncateEllipsis
+	}
+	// Widths scale with the current theme rather than raw pixels.
+	unit := theme.TextSize()
+	return container.New(rowLayout{12*unit, 5*unit}, timestamp, level,
+		container.New(rowLayout{7*unit, 0}, kind, widget.NewLabel(""), detail))
+}
+
+func updateLogRow(row *fyne.Container, timestamp, level, kind, detail string, importance widget.Importance) {
+	timeLabel := row.Objects[0].(*widget.Label)
+	levelLabel := row.Objects[1].(*widget.Label)
+	tail := row.Objects[2].(*fyne.Container)
+	kindLabel := tail.Objects[0].(*widget.Label)
+	detailLabel := tail.Objects[2].(*widget.Label)
+	timeLabel.SetText(timestamp)
+	levelLabel.Importance = importance
+	levelLabel.SetText(level)
+	levelLabel.Refresh()
+	kindLabel.SetText(kind)
+	detailLabel.SetText(detail)
 }
 
 // detail 是选中一条日志时解析面板的内容。
 func (e logEntry) detail() []decodeRow {
 	rows := []decodeRow{
-		{Name: "时间", Meaning: e.Time.Format("2006-01-02 15:04:05")},
-		{Name: "类型", Meaning: logKindName[e.Kind]},
+		{Name: "时间", Meaning: e.Time.Format("2006-01-02 15:04:05.000")},
+		{Name: "级别", Meaning: func() string { level, _ := e.severity(); return level }()},
+		{Name: "类型", Meaning: e.kindLabel()},
 		{Name: "结论", Meaning: e.Detail},
 		{},
 	}
@@ -139,17 +187,15 @@ func newFaultLog(app fyne.App) *faultLog {
 	l.list = widget.NewList(
 		func() int { return len(l.entries) },
 		func() fyne.CanvasObject {
-			lb := widget.NewLabel("")
-			lb.Truncation = fyne.TextTruncateEllipsis
-			return lb
+			return newLogRow()
 		},
 		func(i widget.ListItemID, o fyne.CanvasObject) {
 			if i >= len(l.entries) {
 				return
 			}
-			lb := o.(*widget.Label)
-			lb.Text, lb.Importance = l.entries[i].line()
-			lb.Refresh()
+			e := l.entries[i]
+			level, imp := e.severity()
+			updateLogRow(o.(*fyne.Container), e.Time.Format("15:04:05.000"), level, e.kindLabel(), e.Detail, imp)
 		},
 	)
 	l.list.OnSelected = func(i widget.ListItemID) {
@@ -173,7 +219,9 @@ func newFaultLog(app fyne.App) *faultLog {
 	head := container.NewBorder(nil, nil,
 		container.NewHBox(btn("清空", theme.DeleteIcon(), func() { l.set(nil) }), btn("复制全部", theme.ContentCopyIcon(), copyAll)),
 		l.count)
-	l.root = container.NewBorder(head, nil, nil, nil, compact(l.list))
+	columns := newLogRow()
+	updateLogRow(columns, "时间", "级别", "事件", "摘要（选中查看完整原因与报文）", widget.MediumImportance)
+	l.root = container.NewBorder(container.NewVBox(head, columns, widget.NewSeparator()), nil, nil, nil, compact(l.list))
 	return l
 }
 
@@ -304,12 +352,7 @@ func (ws *Workspace) logReadFail(w *readWindow, d readDef, err error, tx, res mo
 	detail := windowText(w.no, d) + " · " + dg.Text
 	lines := diagnosisLines(dg)
 	if res.Status == modbus.StatusTimeout {
-		if res.ResponseTimeout > 0 {
-			detail += " · 响应限时 " + formatRTT(res.ResponseTimeout)
-		}
-		if res.RTT > 0 {
-			detail += " · 耗时 " + formatRTT(res.RTT)
-		}
+		detail += " · " + timeoutTimingLabel(res)
 		if res.ConnectionID != "" && res.RequestID != 0 {
 			lines = append(lines, fmt.Sprintf("本次请求：连接 %s，编号 %d。", res.ConnectionID, res.RequestID))
 		}

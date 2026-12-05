@@ -15,7 +15,7 @@ func TestResponseTimingDisplay(t *testing.T) {
 	}{
 		{modbus.StatusSuccess, "[响应", "响应时间"}, {modbus.StatusException, "[响应", "响应时间"},
 		{modbus.StatusNonstandard, "[响应", "响应时间"}, {modbus.StatusCRCError, "归属未确认", "归属未确认"},
-		{modbus.StatusLate, "[原请求", "原请求耗时"}, {modbus.StatusTimeout, "[等待", "等待耗时"},
+		{modbus.StatusLate, "[原请求", "原请求耗时"}, {modbus.StatusTimeout, "[超时", "等待耗时"},
 	} {
 		p := modbus.Packet{Dir: modbus.DirRX, Status: tc.status, RTT: 23 * time.Millisecond}
 		line, _ := trafficLine(p, false)

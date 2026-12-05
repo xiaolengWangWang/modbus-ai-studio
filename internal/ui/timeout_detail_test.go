@@ -13,12 +13,12 @@ import (
 func TestTimeoutTrafficUsesObservedMetadata(t *testing.T) {
 	p := modbus.Packet{Dir: modbus.DirRX, Status: modbus.StatusTimeout, ResponseTimeout: time.Second, RTT: 1100 * time.Millisecond}
 	line, _ := trafficLine(p, false)
-	if !strings.Contains(line, "响应超时") || !strings.Contains(line, "限时") || !strings.Contains(line, "等待") {
+	if !strings.Contains(line, "响应超时") || !strings.Contains(line, "超时 1100 ms（限时 1000 ms）") {
 		t.Fatal(line)
 	}
 	p.ResponseTimeout, p.RTT = 0, 0
 	line, _ = trafficLine(p, false)
-	if strings.Contains(line, "限时") || strings.Contains(line, "等待") {
+	if strings.Contains(line, "限时") || !strings.Contains(line, "耗时未知") {
 		t.Fatalf("must not invent historical metadata: %s", line)
 	}
 }
