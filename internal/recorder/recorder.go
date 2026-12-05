@@ -18,16 +18,7 @@ import (
 	"modbus-ai-studio/internal/modbus"
 )
 
-const schema = `
-CREATE TABLE IF NOT EXISTS sessions (
-	id         INTEGER PRIMARY KEY,
-	started_at INTEGER NOT NULL, -- Unix 毫秒
-	ended_at   INTEGER,          -- 断开时间；NULL 表示没有正常断开
-	protocol   TEXT    NOT NULL, -- MODBUS_TCP、RTU_OVER_TCP、ASCII_OVER_TCP、MODBUS_RTU、MODBUS_ASCII
-	target     TEXT    NOT NULL, -- IP:端口，或串口和参数
-	window     INTEGER NOT NULL  -- 主窗口编号
-);
-CREATE TABLE IF NOT EXISTS packets (
+const packetFields = `(
 	id         INTEGER PRIMARY KEY,
 	session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
 	time       INTEGER NOT NULL, -- Unix 微秒
@@ -44,8 +35,24 @@ CREATE TABLE IF NOT EXISTS packets (
 	status     TEXT    NOT NULL, -- SENT、SUCCESS、TIMEOUT、EXCEPTION、CRC_ERROR、LATE_RESPONSE ……
 	rtt_us     INTEGER NOT NULL, -- 仅结果行
 	connection_id TEXT NOT NULL DEFAULT '',
-	error      TEXT
+	error      TEXT`
+
+const schema = `
+CREATE TABLE IF NOT EXISTS sessions (
+	id         INTEGER PRIMARY KEY,
+	started_at INTEGER NOT NULL, -- Unix 毫秒
+	ended_at   INTEGER,          -- 断开时间；NULL 表示没有正常断开
+	protocol   TEXT    NOT NULL, -- MODBUS_TCP、RTU_OVER_TCP、ASCII_OVER_TCP、MODBUS_RTU、MODBUS_ASCII
+	target     TEXT    NOT NULL, -- IP:端口，或串口和参数
+	window     INTEGER NOT NULL  -- 主窗口编号
 );
+CREATE TABLE IF NOT EXISTS packets ` + packetFields + `
+);
+CREATE TABLE IF NOT EXISTS control_packets ` + packetFields + `,
+ control_group TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS control_packets_session ON control_packets(session_id,id);
+CREATE INDEX IF NOT EXISTS control_packets_time ON control_packets(time);
 CREATE TABLE IF NOT EXISTS events (
 	id         INTEGER PRIMARY KEY,
 	session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -76,15 +83,24 @@ CREATE TABLE IF NOT EXISTS anomalies (
 	rtt_us        INTEGER NOT NULL,
 	tx_time       INTEGER,          -- 同一请求发送的时间，Unix 微秒；没有记录到时为 NULL
 	tx_raw        BLOB,             -- 同一请求发出的原始请求帧
+	is_control    INTEGER NOT NULL DEFAULT 0,
 	rx_raw        BLOB              -- 异常那一行收到的原始字节；超时为空
 );
+CREATE TABLE IF NOT EXISTS capture_blocks (
+	id INTEGER PRIMARY KEY,
+	session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+	connection_id TEXT NOT NULL,
+	first_ns INTEGER NOT NULL, last_ns INTEGER NOT NULL,
+	record_count INTEGER NOT NULL, codec INTEGER NOT NULL, data BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS capture_blocks_session ON capture_blocks(session_id, id);
 CREATE INDEX IF NOT EXISTS sessions_recent ON sessions(started_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS packets_session ON packets(session_id, id);
 CREATE INDEX IF NOT EXISTS packets_time ON packets(time);
 CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
 CREATE INDEX IF NOT EXISTS anomalies_session ON anomalies(session_id, id);
 CREATE INDEX IF NOT EXISTS anomalies_time ON anomalies(time);
-`
+` + controlSchema
 
 // abnormal 表示这一行要另存进 anomalies：状态不是正常发送或正常响应。取消是断开或停止造成的，不算异常数据。
 func abnormal(s modbus.Status) bool {
@@ -123,32 +139,35 @@ func (t *txFrames) get(k txKey) (sentFrame, bool) {
 }
 
 type item struct {
-	session int64
-	p       modbus.Packet
+	session       int64
+	p             modbus.Packet
+	capture       *queuedCapture
+	controlResult *controlResult
 }
 
 // ErrClosed indicates a synchronous write attempted after recording stopped.
 var ErrClosed = errors.New("报文记录已关闭")
 
 // Recorder 写入是异步的：Record 只把记录放进缓冲，后台每 200 ms 或满 500 条批量写一次事务，
-// 磁盘再慢也不拖慢通信。缓冲满时丢弃并计数（Dropped）。
+// 写入队列满时调用方等待后台腾出空间。
 type Recorder struct {
-	db        *sql.DB
-	dbMu      sync.RWMutex // protects database rotation and synchronous queries/writes
-	root      string
-	path      string
-	daily     bool                    // 按天分文件，见 OpenDaily
-	sessions  map[int64]sessionRecord // metadata for queued packets across file boundaries
-	mu        sync.RWMutex            // 保护 closed，Close 之后的 Record 直接丢弃
-	closed    bool
-	ch        chan item
-	done      chan struct{}
-	closeOnce sync.Once
-	closeErr  error
-	writeErr  error        // only the writer sets this; Close reads it after done
-	Dropped   atomic.Int64 // 缓冲满或写入失败而丢掉的记录数，状态栏会提示
-	running   sync.Map     // 本进程里开始了、还没结束的会话 ID
-	sent      txFrames     // 最近的请求帧，异常行写入 anomalies 时配对
+	db           *sql.DB
+	dbMu         sync.RWMutex // protects database rotation and synchronous queries/writes
+	root         string
+	path         string
+	daily        bool                    // 按天分文件，见 OpenDaily
+	sessions     map[int64]sessionRecord // metadata for queued packets across file boundaries
+	mu           sync.RWMutex            // 保护 closed，Close 之后的 Record 直接丢弃
+	closed       atomic.Bool
+	ch           chan item
+	done         chan struct{}
+	closeOnce    sync.Once
+	closeErr     error
+	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
+	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
+	Dropped      atomic.Int64          // 关闭后或写入失败而丢掉的记录数，状态栏会提示
+	running      sync.Map              // 本进程里开始了、还没结束的会话 ID
+	sent         txFrames              // 最近的请求帧，异常行写入 anomalies 时配对
 }
 
 // DefaultPath 返回本机数据库位置：macOS 为 ~/Library/Application Support/ModbusAIStudio/packets.sqlite3，
@@ -179,7 +198,7 @@ func OpenDaily(dir string) (*Recorder, error) {
 }
 
 func open(path string, daily bool, buffer int) (*Recorder, error) {
-	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), done: make(chan struct{})}
+	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, 64), done: make(chan struct{})}
 	files, err := r.Files()
 	if err != nil {
 		return nil, err
@@ -276,6 +295,7 @@ func migrate(db *sql.DB) error {
 	}
 	have := make(map[string]map[string]bool)
 	for _, c := range []struct{ table, name, def string }{
+		{"anomalies", "is_control", "INTEGER NOT NULL DEFAULT 0"},
 		{"events", "window", "INTEGER NOT NULL DEFAULT 0"},
 		{"events", "analysis", "TEXT NOT NULL DEFAULT ''"},
 		{"events", "tx", "BLOB"}, {"events", "rx", "BLOB"},
@@ -324,20 +344,29 @@ func queryColumns(query func(string, ...any) (*sql.Rows, error), table string) (
 	return have, rows.Err()
 }
 
-// Record 记录一条收发。不阻塞，可以在收发回调里直接调用。
+// Record records a decoded protocol packet. Under sustained load it waits for the writer.
 func (r *Recorder) Record(session int64, p modbus.Packet) {
+	p.Raw = bytes.Clone(p.Raw)
+	r.enqueue(item{session: session, p: p})
+}
+
+func (r *Recorder) enqueue(it item) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.closed {
+	if r.closed.Load() {
 		r.Dropped.Add(1)
-		return
+		return ErrClosed
 	}
-	p.Raw = bytes.Clone(p.Raw) // the caller may reuse its receive buffer
-	select {
-	case r.ch <- item{session, p}:
-	default:
-		r.Dropped.Add(1)
+	r.ch <- it
+	return nil
+}
+
+// LastWriteError reports the most recent failed batch, including affected sessions and times.
+func (r *Recorder) LastWriteError() error {
+	if err := r.writeErr.Load(); err != nil {
+		return *err
 	}
+	return nil
 }
 
 func (r *Recorder) loop() {
@@ -345,18 +374,19 @@ func (r *Recorder) loop() {
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	var batch []item
+	var captureBytes int
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
 		if err := r.insert(batch); err != nil {
 			r.Dropped.Add(int64(len(batch)))
-			if r.writeErr == nil {
-				r.writeErr = fmt.Errorf("报文写入失败：%w", err)
-			}
+			failure := batchFailure(batch, err)
+			r.writeErr.Store(&failure)
 		}
 		clear(batch) // release queued payloads even while the recorder is idle
 		batch = batch[:0]
+		captureBytes = 0
 	}
 	for {
 		select {
@@ -365,7 +395,11 @@ func (r *Recorder) loop() {
 				flush()
 				return
 			}
-			if batch = append(batch, it); len(batch) >= 500 {
+			if it.capture != nil {
+				<-r.captureSlots
+				captureBytes += len(it.capture.record.Raw) + len(it.capture.record.Detail)
+			}
+			if batch = append(batch, it); len(batch) >= 500 || captureBytes >= 1<<20 {
 				flush()
 			}
 		case <-tick.C:
@@ -412,22 +446,40 @@ func (r *Recorder) insertBatch(batch []item) error {
 		return err
 	}
 	defer tx.Rollback()
-	st, err := tx.Prepare(`INSERT INTO packets (session_id, time, request_id, direction, protocol, slave, tx_id, function,
-		address, count, raw, status, rtt_us, error, connection_id, raw_codec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	const columns = "session_id,time,request_id,direction,protocol,slave,tx_id,function,address,count,raw,status,rtt_us,error,connection_id,raw_codec"
+	const params = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
+	st, err := tx.Prepare("INSERT INTO packets (" + columns + ") VALUES (" + params + ")")
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	controls, err := tx.Prepare("INSERT INTO control_packets (" + columns + ",control_group) VALUES (" + params + ",?)")
+	if err != nil {
+		return err
+	}
+	defer controls.Close()
 	// 异常行同时写进 anomalies，和 packets 在同一个事务里，不会只写了一边
 	ast, err := tx.Prepare(`INSERT INTO anomalies (session_id, time, request_id, connection_id, direction, protocol, slave, tx_id,
-		function, address, count, status, error, rtt_us, tx_time, tx_raw, rx_raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		function, address, count, status, error, rtt_us, tx_time, tx_raw, rx_raw,is_control) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)`)
 	if err != nil {
 		return err
 	}
 	defer ast.Close()
+	if err := insertCaptures(tx, batch); err != nil {
+		return err
+	}
 	for _, it := range batch {
+		if it.capture != nil {
+			continue
+		}
+		if it.controlResult != nil {
+			if err := it.controlResult.insert(tx, it.session); err != nil {
+				return err
+			}
+			continue
+		}
 		p := it.p
-		raw, codec, err := encodeData(p.Raw)
+		raw, codec, err := encodePacket(p)
 		if err != nil {
 			return err
 		}
@@ -435,11 +487,20 @@ func (r *Recorder) insertBatch(batch []item) error {
 		if p.Err != nil {
 			e = p.Err.Error()
 		}
-		if _, err := st.Exec(it.session, p.Time.UnixMicro(), p.RequestID, string(p.Dir), string(p.Mode), p.Slave, p.TxID,
-			byte(p.Function), p.Address, p.Count, raw, string(p.Status), p.RTT.Microseconds(), e, p.ConnectionID, codec); err != nil {
+		args := []any{it.session, p.Time.UnixMicro(), p.RequestID, string(p.Dir), string(p.Mode), p.Slave, p.TxID,
+			byte(p.Function), p.Address, p.Count, raw, string(p.Status), p.RTT.Microseconds(), e, p.ConnectionID, codec}
+		stmt := st
+		if p.IsControl() {
+			stmt = controls
+			args = append(args, p.ControlGroup)
+		}
+		if _, err := stmt.Exec(args...); err != nil {
 			return err
 		}
 		key := txKey{it.session, p.ConnectionID, p.RequestID}
+		if err := r.recordControl(tx, it.session, p, key); err != nil {
+			return err
+		}
 		if p.Dir == modbus.DirTX && p.Status == modbus.StatusSent {
 			r.sent.put(key, sentFrame{p.Time.UnixMicro(), p.Raw})
 		}
@@ -456,7 +517,7 @@ func (r *Recorder) insertBatch(batch []item) error {
 			}
 		}
 		if _, err := ast.Exec(it.session, p.Time.UnixMicro(), p.RequestID, p.ConnectionID, string(p.Dir), string(p.Mode), p.Slave, p.TxID,
-			byte(p.Function), p.Address, p.Count, string(p.Status), e, p.RTT.Microseconds(), txTime, txRaw, rxRaw); err != nil {
+			byte(p.Function), p.Address, p.Count, string(p.Status), e, p.RTT.Microseconds(), txTime, txRaw, rxRaw, p.IsControl()); err != nil {
 			return err
 		}
 	}
@@ -481,8 +542,16 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 	case err != nil:
 		return nil, err
 	}
+	cols, err := databaseColumns(r.db, "anomalies")
+	if err != nil {
+		return nil, err
+	}
+	flag := "0"
+	if cols["is_control"] {
+		flag = "is_control"
+	}
 	rows, err := r.db.Query(`SELECT time, request_id, connection_id, direction, protocol, slave, tx_id, function, address, count,
-		status, error, rtt_us, tx_time, tx_raw, rx_raw FROM anomalies WHERE session_id = ? ORDER BY id DESC LIMIT ?`, session, limit)
+		status, error, rtt_us, tx_time, tx_raw, rx_raw, `+flag+` FROM anomalies WHERE session_id = ? ORDER BY id DESC LIMIT ?`, session, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -496,10 +565,11 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 		var fn byte
 		var e sql.NullString
 		if err := rows.Scan(&t, &p.RequestID, &p.ConnectionID, &p.Dir, &p.Mode, &p.Slave, &p.TxID, &fn, &p.Address, &p.Count,
-			&p.Status, &e, &rtt, &txTime, &a.TX, &p.Raw); err != nil {
+			&p.Status, &e, &rtt, &txTime, &a.TX, &p.Raw, &p.ControlCommand); err != nil {
 			return nil, err
 		}
-		p.Time, p.Function, p.RTT = time.UnixMicro(t), modbus.FunctionCode(fn), time.Duration(rtt)*time.Microsecond
+		p.Function = modbus.FunctionCode(fn)
+		p.Time, p.RTT = time.UnixMicro(t), time.Duration(rtt)*time.Microsecond
 		if e.Valid {
 			p.Err = errors.New(e.String)
 		}
@@ -516,13 +586,13 @@ func (r *Recorder) Anomalies(session int64, limit int) ([]Anomaly, error) {
 func (r *Recorder) Close() error {
 	r.closeOnce.Do(func() {
 		r.mu.Lock()
-		r.closed = true
+		r.closed.Store(true)
 		close(r.ch)
 		r.mu.Unlock()
 		<-r.done
 		r.dbMu.Lock()
 		defer r.dbMu.Unlock()
-		r.closeErr = errors.Join(r.writeErr, r.db.Close())
+		r.closeErr = errors.Join(r.LastWriteError(), r.db.Close())
 	})
 	return r.closeErr
 }
@@ -530,9 +600,7 @@ func (r *Recorder) Close() error {
 // Check synchronous writes after taking dbMu. Queued packets deliberately do
 // not use this guard: Close must flush them after marking the recorder closed.
 func (r *Recorder) checkOpen() error {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if r.closed {
+	if r.closed.Load() {
 		return ErrClosed
 	}
 	return nil
@@ -690,13 +758,22 @@ func (r *Recorder) Sessions(limit int) ([]Session, error) {
 	defer r.dbMu.RUnlock()
 	// LIMIT first keeps summary work proportional to the selected sessions,
 	// instead of scanning every archived packet before selecting recent ones.
+	var hasControls bool
+	if err := r.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_packets')").Scan(&hasControls); err != nil {
+		return nil, err
+	}
+	counts := "(SELECT count(*) FROM packets p WHERE p.session_id=s.id)"
+	failures := "(SELECT count(*) FROM packets p WHERE p.session_id=s.id AND p.status NOT IN ('SENT','SUCCESS'))"
+	if hasControls {
+		counts += " + (SELECT count(*) FROM control_packets p WHERE p.session_id=s.id)"
+		failures += " + (SELECT count(*) FROM control_packets p WHERE p.session_id=s.id AND p.status NOT IN ('SENT','SUCCESS'))"
+	}
 	rows, err := r.db.Query(`WITH recent AS (
 		SELECT id, started_at, ended_at, protocol, target, window FROM sessions
 		ORDER BY started_at DESC, id DESC LIMIT ?
 	)
 		SELECT s.id, s.started_at, s.ended_at, s.protocol, s.target, s.window,
-		(SELECT COUNT(*) FROM packets p WHERE p.session_id = s.id),
-		(SELECT COUNT(*) FROM packets p WHERE p.session_id = s.id AND p.status NOT IN ('SENT', 'SUCCESS')),
+		`+counts+`, `+failures+`,
 		(SELECT COUNT(*) FROM events e WHERE e.session_id = s.id AND e.kind = 'DISCONNECT'),
 		(SELECT COUNT(*) FROM events e WHERE e.session_id = s.id AND e.kind IN ('CONNECT_FAIL', 'READ_FAIL'))
 		FROM recent s ORDER BY s.started_at DESC, s.id DESC`, limit)
@@ -723,6 +800,9 @@ func (r *Recorder) Sessions(limit int) ([]Session, error) {
 
 // Packets 返回会话最后 limit 条收发记录，按时间正序。
 func (r *Recorder) Packets(session int64, limit int) ([]modbus.Packet, error) {
+	return r.packets(session, limit, nil)
+}
+func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Packet, error) {
 	r.dbMu.RLock()
 	defer r.dbMu.RUnlock()
 	columns, err := databaseColumns(r.db, "packets")
@@ -737,8 +817,20 @@ func (r *Recorder) Packets(session int64, limit int) ([]modbus.Packet, error) {
 	if columns["raw_codec"] {
 		codecColumn = "raw_codec"
 	}
+	source, err := packetSource(r.db)
+	if err != nil {
+		return nil, err
+	}
+	predicate := ""
+	if control != nil {
+		// Historical files have no workflow tag. Known write functions can still be identified.
+		predicate = " AND (is_control OR function IN (5,6,15,16,21,22,23))"
+		if !*control {
+			predicate = " AND NOT (is_control OR function IN (5,6,15,16,21,22,23))"
+		}
+	}
 	rows, err := r.db.Query(`SELECT time, request_id, direction, protocol, slave, tx_id, function, address, count, raw,
-		status, rtt_us, error, `+connectionColumn+`, `+codecColumn+` FROM packets WHERE session_id = ? ORDER BY id DESC LIMIT ?`, session, limit)
+		status, rtt_us, error, `+connectionColumn+`, `+codecColumn+`,is_control FROM `+source+` WHERE session_id = ? `+predicate+` ORDER BY time DESC,id DESC,is_control DESC LIMIT ?`, session, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -751,13 +843,14 @@ func (r *Recorder) Packets(session int64, limit int) ([]modbus.Packet, error) {
 		var codec int
 		var e sql.NullString
 		if err := rows.Scan(&t, &p.RequestID, &p.Dir, &p.Mode, &p.Slave, &p.TxID, &fn, &p.Address, &p.Count, &p.Raw,
-			&p.Status, &rtt, &e, &p.ConnectionID, &codec); err != nil {
+			&p.Status, &rtt, &e, &p.ConnectionID, &codec, &p.ControlCommand); err != nil {
 			return nil, err
 		}
-		if p.Raw, err = decodeData(p.Raw, codec); err != nil {
+		p.Function = modbus.FunctionCode(fn)
+		if p.Raw, err = decodePacket(p, codec); err != nil {
 			return nil, fmt.Errorf("读取会话 %d 的报文：%w", session, err)
 		}
-		p.Time, p.Function, p.RTT = time.UnixMicro(t), modbus.FunctionCode(fn), time.Duration(rtt)*time.Microsecond
+		p.Time, p.RTT = time.UnixMicro(t), time.Duration(rtt)*time.Microsecond
 		if e.Valid {
 			p.Err = errors.New(e.String)
 		}
@@ -773,6 +866,12 @@ func (r *Recorder) Packets(session int64, limit int) ([]modbus.Packet, error) {
 func (r *Recorder) Prune(before time.Time) error {
 	r.dbMu.Lock()
 	defer r.dbMu.Unlock()
+	if _, err := r.db.Exec(`DELETE FROM control_exchanges WHERE updated_at < ?`, before.UnixMicro()); err != nil {
+		return err
+	}
+	if _, err := r.db.Exec(`DELETE FROM control_packets WHERE time < ?`, before.UnixMicro()); err != nil {
+		return err
+	}
 	if _, err := r.db.Exec(`DELETE FROM packets WHERE time < ?`, before.UnixMicro()); err != nil {
 		return err
 	}
@@ -782,9 +881,15 @@ func (r *Recorder) Prune(before time.Time) error {
 	if _, err := r.db.Exec(`DELETE FROM anomalies WHERE time < ?`, before.UnixMicro()); err != nil {
 		return err
 	}
+	if _, err := r.db.Exec(`DELETE FROM capture_blocks WHERE last_ns < ?`, before.UnixNano()); err != nil {
+		return err
+	}
 	_, err := r.db.Exec(`DELETE FROM sessions WHERE COALESCE(ended_at, started_at) < ?
 		AND NOT EXISTS (SELECT 1 FROM packets WHERE session_id = sessions.id)
-		AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = sessions.id)
-		AND NOT EXISTS (SELECT 1 FROM anomalies WHERE session_id = sessions.id)`, before.UnixMilli())
+		AND NOT EXISTS (SELECT 1 FROM control_packets WHERE session_id=sessions.id)
+ AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = sessions.id)
+		AND NOT EXISTS (SELECT 1 FROM anomalies WHERE session_id = sessions.id)
+		AND NOT EXISTS (SELECT 1 FROM control_exchanges WHERE session_id = sessions.id)
+		AND NOT EXISTS (SELECT 1 FROM capture_blocks WHERE session_id = sessions.id)`, before.UnixMilli())
 	return err
 }

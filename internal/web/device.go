@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"modbus-ai-studio/internal/devicecapture"
 	"net"
 	"strings"
 	"sync"
@@ -162,7 +163,11 @@ func (d *device) connect(cfg ConnConfig) error {
 	}
 	var session int64
 	if r := d.rec(); r != nil {
-		session, _ = r.StartSession(mode, cfg.describe(target), 0)
+		session, err = r.StartSession(mode, cfg.describe(target), 0)
+		if err != nil {
+			cancel()
+			return err
+		}
 	}
 	d.mu.Lock()
 	d.cfg, d.mode, d.target, d.session, d.ctx, d.cancel = cfg, mode, target, session, ctx, cancel
@@ -195,6 +200,13 @@ func (d *device) connect(cfg ConnConfig) error {
 	return nil
 }
 
+func (d *device) captureSession(mode modbus.Mode, id int64) devicecapture.Session {
+	return devicecapture.Session{Recorder: d.rec(), ID: id, Mode: mode, Notify: func(msg string) {
+		d.s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "CAPTURE", Detail: msg})
+		d.s.changed()
+	}}
+}
+
 func (d *device) endpoints(local, remote string) string {
 	if local == "" {
 		return d.cfg.describe(d.target)
@@ -208,12 +220,13 @@ func (d *device) dial(ctx context.Context) (c *modbus.Client, local, remote stri
 	cfg, mode, target, session := d.cfg, d.mode, d.target, d.session
 	d.mu.Unlock()
 	timeout := time.Duration(cfg.TimeoutMs) * time.Millisecond
+	capture := d.captureSession(mode, session)
 	var t modbus.Transport
 	if mode.Serial() {
-		t, err = transport.OpenSerial(transport.SerialConfig{Port: cfg.Port, BaudRate: cfg.Baud, DataBits: cfg.DataBits, Parity: cfg.Parity, StopBits: cfg.StopBits})
+		t, err = capture.OpenSerial(transport.SerialConfig{Port: cfg.Port, BaudRate: cfg.Baud, DataBits: cfg.DataBits, Parity: cfg.Parity, StopBits: cfg.StopBits})
 	} else {
 		var conn net.Conn
-		conn, err = transport.DialTCP(ctx, target, max(timeout, 3*time.Second))
+		conn, err = capture.DialTCP(ctx, target, max(timeout, 3*time.Second))
 		if err == nil {
 			t, local, remote = conn, conn.LocalAddr().String(), conn.RemoteAddr().String()
 		}
@@ -228,9 +241,6 @@ func (d *device) dial(ctx context.Context) (c *modbus.Client, local, remote stri
 			d.mu.Lock()
 			d.netErr = p.Err
 			d.mu.Unlock()
-		}
-		if r := d.rec(); r != nil && session != 0 {
-			r.Record(session, p)
 		}
 		d.evidence.Observe(p)
 		d.s.packets.add(p)
@@ -378,6 +388,7 @@ const (
 )
 
 type packetView struct {
+	Control  bool    `json:"control"`
 	Seq      uint64  `json:"seq"`
 	Time     string  `json:"time"`
 	Dir      string  `json:"dir"`
@@ -401,7 +412,7 @@ type packetRing struct {
 }
 
 func (r *packetRing) add(p modbus.Packet) {
-	v := packetView{Time: p.Time.Format("15:04:05.000"), Dir: string(p.Dir), Req: p.RequestID, Slave: int(p.Slave),
+	v := packetView{Control: p.IsControl(), Time: p.Time.Format("15:04:05.000"), Dir: string(p.Dir), Req: p.RequestID, Slave: int(p.Slave),
 		Function: int(p.Function), Address: int(p.Address), Count: int(p.Count), Status: string(p.Status),
 		RTT: float64(p.RTT.Microseconds()) / 1000}
 	if p.Mode.IsASCII() {

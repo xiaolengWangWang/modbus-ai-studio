@@ -13,7 +13,6 @@ import (
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/points"
 	"modbus-ai-studio/internal/probe"
-	"modbus-ai-studio/internal/transport"
 )
 
 // ---- probe ----
@@ -192,7 +191,7 @@ func runProbe(ctx context.Context, args []string) {
 		if !*jsonOut {
 			fmt.Fprintln(os.Stderr, "modbus-cli: "+r.Error)
 		}
-		os.Exit(1)
+		exitCLI(1)
 	}
 }
 
@@ -246,7 +245,7 @@ func probeClient(ctx context.Context, m modbus.Mode, log *probe.Log) (probe.Clie
 		c := connect(ctx, 0, log.Frame)
 		return c, func() { c.Close() }
 	}
-	first, err := transport.DialTCP(ctx, *target, dialTimeout())
+	first, err := cliCapture().DialTCP(ctx, *target, dialTimeout())
 	if err != nil {
 		fail("连接失败：%v", err)
 	}
@@ -258,7 +257,7 @@ func probeClient(ctx context.Context, m modbus.Mode, log *probe.Log) (probe.Clie
 			first = nil
 			return t, nil
 		}
-		return transport.DialTCP(ctx, *target, dialTimeout())
+		return cliCapture().DialTCP(ctx, *target, dialTimeout())
 	}}
 	if !*jsonOut {
 		// Modbus TCP 超时后会主动换新连接，一般马上就连上；重连超过 1 秒才提示
@@ -266,7 +265,9 @@ func probeClient(ctx context.Context, m modbus.Mode, log *probe.Log) (probe.Clie
 		c.Waiting = func(on bool) {
 			switch {
 			case on && first == nil:
-				slow = time.AfterFunc(time.Second, func() { fmt.Fprintln(os.Stderr, "检测连接断开，正在重连（最多等 30 秒，Ctrl+C 停止）…") })
+				slow = time.AfterFunc(time.Second, func() {
+					fmt.Fprintln(os.Stderr, "检测连接断开，正在重连（最多等 30 秒，Ctrl+C 停止）…")
+				})
 			case !on && slow != nil:
 				slow.Stop()
 			}

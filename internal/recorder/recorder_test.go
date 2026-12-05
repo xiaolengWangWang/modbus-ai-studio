@@ -213,23 +213,26 @@ func TestRecordAndRead(t *testing.T) {
 	}
 }
 
-// 缓冲满时 Record 立即返回并计数，绝不阻塞通信。
-func TestRecordNeverBlocks(t *testing.T) {
-	r, err := open(filepath.Join(t.TempDir(), "p.db"), false, 1)
+// 即便缓冲只能容纳一条，通信高峰的全部记录也在 Close 返回前写出。
+func TestRecordBackpressure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.db")
+	r, err := open(path, false, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	id, _ := r.StartSession(modbus.ModeTCP, "x", 1)
-	start := time.Now()
-	for i := 0; i < 10000; i++ {
-		r.Record(id, modbus.Packet{Time: time.Now(), Dir: modbus.DirTX, Mode: modbus.ModeTCP, Status: modbus.StatusSent})
+	id, err := r.StartSession(modbus.ModeTCP, "x", 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if time.Since(start) > time.Second {
-		t.Errorf("10000 次 Record 用了 %v，不应阻塞", time.Since(start))
+	for i := range 10000 {
+		r.Record(id, modbus.Packet{Time: time.Now(), RequestID: uint64(i + 1), Dir: modbus.DirTX, Mode: modbus.ModeTCP, Status: modbus.StatusSent})
 	}
-	if r.Dropped.Load() == 0 {
-		t.Error("缓冲只有 1 条，应有丢弃")
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := r.SessionsFile(path, 1)
+	if err != nil || len(sessions) != 1 || sessions[0].Packets != 10000 || r.Dropped.Load() != 0 {
+		t.Fatalf("incomplete batch: %+v dropped=%d err=%v", sessions, r.Dropped.Load(), err)
 	}
 }
 

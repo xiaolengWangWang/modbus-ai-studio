@@ -437,6 +437,7 @@ func TestFaultLog(t *testing.T) {
 		t.Errorf("连接失败的会话 %q", sessionLabel(ss[0], false))
 	}
 	ev, err := r.Events(ss[1].ID)
+	ev = slices.DeleteFunc(ev, func(e recorder.Event) bool { return e.Kind == "CAPTURE" })
 	if err != nil || len(ev) != 3 || ev[0].Kind != recorder.EventConnect || ev[1].Kind != recorder.EventReadFail ||
 		!bytes.Equal(ev[1].RX, fail.RX) || ev[1].Analysis != fail.Analysis {
 		t.Fatalf("报文库里的日志 %+v %v", ev, err)

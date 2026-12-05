@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"modbus-ai-studio/internal/devicecapture"
 	"time"
 
 	"modbus-ai-studio/internal/modbus"
@@ -19,7 +20,7 @@ func newNetworkProbeClient(cfg connConfig, observer modbus.Observer, waiting fun
 	return &probe.NetClient{
 		Options: modbus.Options{Mode: cfg.mode, Timeout: cfg.timeout, Observer: observer},
 		Dial: func(ctx context.Context) (modbus.Transport, error) {
-			t, err := transport.DialTCP(ctx, cfg.target, 3*time.Second)
+			t, err := (devicecapture.Session{Recorder: currentRecorder(), ID: cfg.recID, Mode: cfg.mode}).DialTCP(ctx, cfg.target, 3*time.Second)
 			if err == nil {
 				if _, err = probeClosed(t, 100*time.Millisecond); err != nil {
 					t.Close()
@@ -37,7 +38,7 @@ func (ws *Workspace) probeConfig() (connConfig, error) {
 		return connConfig{}, errors.New("正在建立常规连接，请连接完成后检测")
 	}
 	if s := ws.session; s != nil {
-		return connConfig{mode: s.mode, target: s.target, timeout: ws.timeout}, nil
+		return connConfig{recID: s.recID, mode: s.mode, target: s.target, timeout: ws.timeout}, nil
 	}
 	cfg, err := ws.connConfig()
 	if err != nil {
@@ -72,7 +73,7 @@ func (ws *Workspace) restoreProbeSession(s *session) {
 				return
 			}
 		}
-		t, err := transport.DialTCP(ctx, s.target, 3*time.Second)
+		t, err := (devicecapture.Session{Recorder: currentRecorder(), ID: s.recID, Mode: s.mode, Window: ws.no}).DialTCP(ctx, s.target, 3*time.Second)
 		applied := make(chan struct{})
 		uiDo(func() {
 			defer close(applied)

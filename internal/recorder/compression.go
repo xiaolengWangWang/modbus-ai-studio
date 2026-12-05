@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"modbus-ai-studio/internal/modbus"
 )
 
 const (
@@ -101,4 +103,58 @@ func decodeDataLimit(data []byte, codec int, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("记录解压后超过 %d 字节上限", limit)
 	}
 	return decoded, nil
+}
+
+// Packet codecs 2 and 3 reproduce the wire envelope from the row's protocol fields.
+// Encode only after a byte-for-byte check; noncanonical frames retain their original bytes.
+const (
+	codecAddressCount = 2
+	codecFrameBody    = 3
+)
+
+func addressCount(p modbus.Packet) []byte {
+	return []byte{byte(p.Function), byte(p.Address >> 8), byte(p.Address), byte(p.Count >> 8), byte(p.Count)}
+}
+
+func encodePacket(p modbus.Packet) ([]byte, int, error) {
+	if len(p.Raw) >= 4 && len(p.Raw) < compressionThreshold {
+		if bytes.Equal(p.Raw, modbus.EncodeADU(p.Mode, p.Slave, p.TxID, addressCount(p))) {
+			return nil, codecAddressCount, nil
+		}
+		var body []byte
+		switch p.Mode {
+		case modbus.ModeTCP:
+			if len(p.Raw) >= 8 {
+				body = p.Raw[8:]
+			}
+		case modbus.ModeRTU, modbus.ModeRTUOverTCP:
+			body = p.Raw[2 : len(p.Raw)-2]
+		case modbus.ModeASCII, modbus.ModeASCIIOverTCP:
+			data, _, err := modbus.ParseASCII(p.Raw)
+			if err == nil && len(data) >= 2 {
+				body = data[2:]
+			}
+		}
+		if body != nil && bytes.Equal(p.Raw, modbus.EncodeADU(p.Mode, p.Slave, p.TxID, append([]byte{byte(p.Function)}, body...))) {
+			return body, codecFrameBody, nil
+		}
+	}
+	return encodeData(p.Raw)
+}
+
+func decodePacket(p modbus.Packet, codec int) ([]byte, error) {
+	switch codec {
+	case codecAddressCount:
+		if len(p.Raw) != 0 {
+			return nil, fmt.Errorf("地址和数量编码含多余数据")
+		}
+		return modbus.EncodeADU(p.Mode, p.Slave, p.TxID, addressCount(p)), nil
+	case codecFrameBody:
+		if len(p.Raw) >= compressionThreshold {
+			return nil, fmt.Errorf("紧凑报文超长")
+		}
+		return modbus.EncodeADU(p.Mode, p.Slave, p.TxID, append([]byte{byte(p.Function)}, p.Raw...)), nil
+	default:
+		return decodeData(p.Raw, codec)
+	}
 }

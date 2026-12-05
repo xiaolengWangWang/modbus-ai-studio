@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,7 +19,6 @@ import (
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/points"
 	"modbus-ai-studio/internal/probe"
-	"modbus-ai-studio/internal/transport"
 )
 
 // 检测寄存器：和桌面版、modbus-cli 同一套算法（internal/probe）。同一时刻只做一个检测，在后台跑，
@@ -438,14 +438,11 @@ func (d *device) probeClient(observe func(modbus.Packet)) (probe.Client, func(),
 	opts := modbus.DefaultOptions(mode)
 	opts.Timeout, opts.ReadRetries = timeout, 0
 	opts.Observer = modbus.ObserverFunc(func(p modbus.Packet) {
-		if r := d.rec(); r != nil && session != 0 {
-			r.Record(session, p)
-		}
 		d.s.packets.add(p)
 		observe(p)
 	})
 	c := &probe.NetClient{Options: opts, Dial: func(ctx context.Context) (modbus.Transport, error) {
-		return transport.DialTCP(ctx, target, max(timeout, 3*time.Second))
+		return d.captureSession(mode, session).DialTCP(ctx, target, max(timeout, 3*time.Second))
 	}}
 	return c, func() {
 		c.Close()

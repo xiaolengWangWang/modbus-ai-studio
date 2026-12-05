@@ -40,6 +40,9 @@ const (
 type Packet struct {
 	Time            time.Time
 	RequestID       uint64
+	ControlCommand  bool   // state-changing diagnostics or vendor-defined raw command
+	ControlBaseline bool   // original value sampled before a verified write
+	ControlGroup    string // shared by one verified write and its explicit readbacks
 	ConnectionID    string // non-identifying connection generation; empty in legacy recordings
 	Dir             Direction
 	Mode            Mode
@@ -66,15 +69,22 @@ type ObserverFunc func(Packet)
 
 func (f ObserverFunc) OnPacket(p Packet) { f(p) }
 
+// IsControl identifies writes and reads explicitly issued as part of a control operation.
+func (p Packet) IsControl() bool {
+	return p.ControlCommand || p.ControlGroup != "" || p.Function.IsWrite() ||
+		p.Function == FuncWriteFileRecord || p.Function == FuncMaskWriteRegister || p.Function == FuncReadWriteMultipleRegs
+}
+
 // Options 是客户端参数。
 type Options struct {
-	Mode        Mode
-	Timeout     time.Duration // 响应超时，默认 1000 ms
-	Guard       time.Duration // 超时后的保护间隔，默认串口 RTU 50 ms、TCP 类 100 ms
-	CharGap     time.Duration // 功能码未知或需要重新对齐时的字符间隔，默认 20 ms
-	ReadRetries int           // 读请求超时或 CRC 错误后的重试次数；写请求从不重试
-	DiscardEcho bool          // 丢弃 RS485 转换器回显的发送帧
-	Observer    Observer
+	Mode            Mode
+	Timeout         time.Duration // 响应超时，默认 1000 ms
+	Guard           time.Duration // 超时后的保护间隔，默认串口 RTU 50 ms、TCP 类 100 ms
+	CharGap         time.Duration // 功能码未知或需要重新对齐时的字符间隔，默认 20 ms
+	ReadRetries     int           // 读请求超时或 CRC 错误后的重试次数；写请求从不重试
+	DiscardEcho     bool          // 丢弃 RS485 转换器回显的发送帧
+	Observer        Observer
+	OnControlResult func(connectionID, groupID, result, detail string)
 }
 
 // DefaultOptions 返回设计文档中的默认参数：超时 1000 ms，读重试 1 次，写不重试。
@@ -113,7 +123,23 @@ func NewClient(t Transport, opts Options) *Client {
 	if opts.CharGap <= 0 {
 		opts.CharGap = 20 * time.Millisecond
 	}
-	c := &Client{t: t, r: frameReader{t: t}, opts: opts, connectionID: rand.Text()}
+	connectionID := rand.Text()
+	if capture, ok := t.(interface {
+		CaptureConnectionID() string
+		RecordPacket(Packet)
+		RecordControlResult(string, string, string, string)
+	}); ok {
+		connectionID = capture.CaptureConnectionID()
+		observer := opts.Observer
+		opts.Observer = ObserverFunc(func(p Packet) {
+			capture.RecordPacket(p)
+			if observer != nil {
+				observer.OnPacket(p)
+			}
+		})
+		opts.OnControlResult = capture.RecordControlResult
+	}
+	c := &Client{t: t, r: frameReader{t: t}, opts: opts, connectionID: connectionID}
 	c.timeout.Store(int64(opts.Timeout))
 	return c
 }
@@ -187,7 +213,7 @@ func (c *Client) roundTrip(ctx context.Context, req Request, id *requestIdentity
 	if err != nil {
 		return nil, err
 	}
-	base := Packet{Slave: req.Slave, Function: req.Function, Address: req.Address, Count: uint16(req.Count())}
+	base := Packet{ControlBaseline: req.ControlBaseline, ControlGroup: req.ControlGroup, Slave: req.Slave, Function: req.Function, Address: req.Address, Count: uint16(req.Count())}
 	var resp *Response
 	_, err = c.exchange(ctx, base, pdu, req.Timeout, id, func(p []byte) error {
 		var err error
@@ -211,6 +237,15 @@ func (c *Client) DoRaw(ctx context.Context, slave byte, pdu []byte) ([]byte, err
 		return nil, fmt.Errorf("%w：PDU 长度应为 1–253 字节", ErrInvalidRequest)
 	}
 	base := Packet{Slave: slave, Function: FunctionCode(pdu[0])}
+	if base.Function == FuncDiagnostics && len(pdu) >= 3 {
+		switch uint16(pdu[1])<<8 | uint16(pdu[2]) {
+		case 1, 3, 4, 10, 20: // restart, set delimiter, listen only, clear counters
+			base.ControlCommand = true
+		}
+	}
+	if (pdu[0] >= 65 && pdu[0] <= 72) || (pdu[0] >= 100 && pdu[0] <= 110) {
+		base.ControlCommand = true
+	}
 	if len(pdu) >= 5 {
 		base.Address = uint16(pdu[1])<<8 | uint16(pdu[2])
 	}
@@ -253,9 +288,13 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 		}
 		if st == StatusLate {
 			// The current exchange is not necessarily the owner of a late frame.
+			p.ControlGroup = ""
+			p.ControlCommand = false
 			p.RequestID, p.TxID, p.Slave, p.Function, p.Address, p.Count = 0, 0, 0, 0, 0, 0
 			if late, ok := err.(*LateError); ok && c.opts.Mode.mbap() {
 				owner := late.Request
+				p.ControlGroup = owner.ControlGroup
+				p.ControlCommand = owner.ControlCommand
 				p.RequestID, p.TxID, p.Slave, p.Function, p.Address, p.Count = owner.RequestID, owner.TxID, owner.Slave, owner.Function, owner.Address, owner.Count
 				if late.Elapsed > 0 && late.Elapsed == late.Max {
 					p.RTT = late.Elapsed
@@ -416,4 +455,11 @@ func (c *Client) afterTimeout(result func([]byte, Status, error)) {
 		c.late(c.r.drain(c.opts.Guard, until), at, at, result)
 	}
 	time.Sleep(time.Until(until))
+}
+
+// RecordControlResult records the engineering-value verdict after the scheduled readbacks.
+func (c *Client) RecordControlResult(group, result, detail string) {
+	if c.opts.OnControlResult != nil {
+		c.opts.OnControlResult(c.connectionID, group, result, detail)
+	}
 }

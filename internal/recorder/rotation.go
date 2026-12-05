@@ -301,6 +301,16 @@ func (r *Recorder) PacketsFile(path string, session int64, limit int) ([]modbus.
 	return (&Recorder{db: db}).Packets(session, limit)
 }
 
+// PacketsByClassFile applies the category before LIMIT so polling cannot hide old control exchanges.
+func (r *Recorder) PacketsByClassFile(path string, session int64, limit int, control bool) ([]modbus.Packet, error) {
+	db, err := readDatabase(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return (&Recorder{db: db}).packets(session, limit, &control)
+}
+
 func (r *Recorder) AnomaliesFile(path string, session int64, limit int) ([]Anomaly, error) {
 	db, err := readDatabase(path)
 	if err != nil {

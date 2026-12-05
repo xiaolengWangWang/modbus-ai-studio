@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 func cli(t *testing.T, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "MODBUS_CLI_RUN=1", "MODBUS_CLI_ARGS="+strings.Join(args, "\n"))
+	cmd.Env = append(os.Environ(), "MODBUS_CLI_RUN=1", "MODBUS_CLI_ARGS="+strings.Join(append([]string{"-db", filepath.Join(t.TempDir(), "packets.sqlite3")}, args...), "\n"))
 	out, err := cmd.Output()
 	code := 0
 	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {

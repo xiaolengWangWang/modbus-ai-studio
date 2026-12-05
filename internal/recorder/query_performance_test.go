@@ -98,7 +98,7 @@ func TestBatchKeepsInterleavedSessionsAcrossRotation(t *testing.T) {
 		if i%2 != 0 {
 			id = second
 		}
-		batch[i] = item{id, modbus.Packet{Time: time.Unix(0, 0), RequestID: uint64(i + 1),
+		batch[i] = item{session: id, p: modbus.Packet{Time: time.Unix(0, 0), RequestID: uint64(i + 1),
 			Dir: modbus.DirTX, Mode: modbus.ModeTCP, Status: modbus.StatusSent, Raw: []byte{1, 3}}}
 	}
 	if err := r.insert(batch); err != nil {
@@ -203,7 +203,7 @@ func BenchmarkInsertBatchSameSession(b *testing.B) {
 	seedQueryArchive(b, r, 1, 0, 0)
 	batch := make([]item, 500)
 	for i := range batch {
-		batch[i] = item{1, modbus.Packet{Time: time.Unix(0, 0), RequestID: uint64(i + 1),
+		batch[i] = item{session: 1, p: modbus.Packet{Time: time.Unix(0, 0), RequestID: uint64(i + 1),
 			Dir: modbus.DirRX, Mode: modbus.ModeTCP, Status: modbus.StatusSuccess, Raw: []byte{1, 3, 2, 0, 7}}}
 	}
 	b.ReportAllocs()

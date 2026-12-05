@@ -163,6 +163,7 @@ func (ws *Workspace) openHistory() {
 			generation++
 			request := generation
 			queryPath := selectedPath
+			control := tp.category.Selected == "控制报文"
 			info.SetText("正在读取记录…")
 			tp.clear()
 			ap.clear()
@@ -170,7 +171,7 @@ func (ws *Workspace) openHistory() {
 			fl.set(nil)
 			in.clear()
 			go func() {
-				ps, err := r.PacketsFile(queryPath, s.ID, maxTraffic)
+				ps, err := r.PacketsByClassFile(queryPath, s.ID, maxTraffic, control)
 				anomalies, err3 := r.AnomaliesFile(queryPath, s.ID, maxTraffic)
 				events, err2 := r.EventsFile(queryPath, s.ID)
 				aps := anomalyPackets(anomalies)
@@ -193,7 +194,7 @@ func (ws *Workspace) openHistory() {
 					}
 					fl.set(es)
 					text := fmt.Sprintf("报文共 %d 条，显示最后 %d 条；异常 %d 条；日志 %d 条", s.Packets, len(ps), len(anomalies), len(es))
-					if len(ps) == 0 && len(es) > 0 {
+					if s.Packets == 0 && len(es) > 0 {
 						tabs.Select(logTab)
 					} else {
 						tabs.SelectIndex(0)
@@ -201,6 +202,11 @@ func (ws *Workspace) openHistory() {
 					info.SetText(text)
 				})
 			}()
+		}
+	}
+	tp.categoryChanged = func() {
+		if sel.Selected != "" {
+			sel.OnChanged(sel.Selected)
 		}
 	}
 	// load 在后台读连接列表：大文件统计每次连接的报文数要一些时间，界面照常响应；换文件或关窗后丢弃旧结果。

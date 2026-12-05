@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,7 @@ func TestReconnectAfterDrop(t *testing.T) {
 	})
 	id := ws.session.recID
 	ev, err := r.Events(id)
+	ev = slices.DeleteFunc(ev, func(e recorder.Event) bool { return e.Kind == "CAPTURE" })
 	if err != nil || len(ev) != 3 || ev[0].Kind != recorder.EventConnect || ev[1].Kind != recorder.EventDisconnect || ev[2].Kind != recorder.EventReconnect {
 		t.Fatalf("报文库里的连接、断开和重连：%+v %v", ev, err)
 	}

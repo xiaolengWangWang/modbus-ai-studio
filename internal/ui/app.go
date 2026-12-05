@@ -554,11 +554,6 @@ func (ws *Workspace) OnPacket(p modbus.Packet) {
 	if l := ws.probeLog.Load(); l != nil {
 		l.Frame(p)
 	}
-	if id := ws.recID.Load(); id != 0 {
-		if r := currentRecorder(); r != nil {
-			r.Record(id, p)
-		}
-	}
 }
 
 func (ws *Workspace) refreshTitle() {
@@ -625,6 +620,9 @@ func (ws *Workspace) refreshStatus() {
 	}
 	if r := currentRecorder(); r != nil && r.Dropped.Load() > 0 {
 		text += fmt.Sprintf(" · 报文记录丢了 %d 条", r.Dropped.Load())
+		if err := r.LastWriteError(); err != nil {
+			text += " · " + err.Error()
+		}
 	}
 	ws.status.SetText(text + " · 最近正常响应 " + rtt + pts + updateStatus())
 }

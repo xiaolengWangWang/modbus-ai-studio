@@ -47,18 +47,20 @@ type trafficPanel struct {
 	total       int
 	paused      bool
 
-	filter     *widget.Select
-	search     *widget.Entry
-	resetBtn   *widget.Button
-	showTS     *widget.Check
-	list       *widget.List
-	count      *widget.Label
-	empty      *widget.Label
-	pauseBtn   *widget.Button
-	title      *widget.Label
-	root       fyne.CanvasObject
-	onSelect   func(modbus.Packet) // 选中一行时调用，默认交给主窗口的解析面板
-	onUnselect func()              // 筛选或清空时，同步清除对应解析面板中的旧报文。
+	category        *widget.RadioGroup
+	categoryChanged func()
+	filter          *widget.Select
+	search          *widget.Entry
+	resetBtn        *widget.Button
+	showTS          *widget.Check
+	list            *widget.List
+	count           *widget.Label
+	empty           *widget.Label
+	pauseBtn        *widget.Button
+	title           *widget.Label
+	root            fyne.CanvasObject
+	onSelect        func(modbus.Packet) // 选中一行时调用，默认交给主窗口的解析面板
+	onUnselect      func()              // 筛选或清空时，同步清除对应解析面板中的旧报文。
 }
 
 func newTrafficPanel(ws *Workspace) *trafficPanel {
@@ -110,6 +112,17 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 		t.rebuild()
 	})
 	t.filter.SetSelected(filterAll)
+	t.category = widget.NewRadioGroup([]string{"采集报文", "控制报文"}, func(string) {
+		t.list.UnselectAll()
+		if t.categoryChanged != nil {
+			t.categoryChanged()
+		} else {
+			t.rebuild()
+		}
+	})
+	t.category.Horizontal = true
+	t.category.Required = true
+	t.category.SetSelected("采集报文")
 	t.search = widget.NewEntry()
 	t.search.SetPlaceHolder("查找字节")
 	t.search.OnChanged = func(string) {
@@ -133,7 +146,7 @@ func newTrafficPanel(ws *Workspace) *trafficPanel {
 	// few rows as the width allows and the reading area above keeps the space.
 	// The count goes last: when buffering lengthens it, it wraps instead of
 	// pushing the pause/copy/save actions out of view.
-	controls := container.New(flowLayout{}, t.title, t.pauseBtn,
+	controls := container.New(flowLayout{}, t.title, t.category, t.pauseBtn,
 		btn("清空", theme.DeleteIcon(), t.clear), btn("复制", theme.ContentCopyIcon(), t.copy), btn("保存", theme.DocumentSaveIcon(), t.save),
 		btn("", theme.SearchIcon(), t.editCriteria), btn("", theme.NavigateBackIcon(), t.jumpRequest),
 		t.showTS, fixed(96, t.filter), fixed(140, t.search), t.resetBtn, t.count)
@@ -315,6 +328,9 @@ func (t *trafficPanel) rebuild() {
 	}
 	t.view = t.view[:0]
 	for i, p := range t.all {
+		if t.category != nil && t.category.Visible() && (t.category.Selected == "控制报文") != p.IsControl() {
+			continue
+		}
 		if t.filter.Selected == filterTX && p.Dir != modbus.DirTX || t.filter.Selected == filterRX && p.Dir != modbus.DirRX {
 			continue
 		}

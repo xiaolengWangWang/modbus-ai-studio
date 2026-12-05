@@ -349,7 +349,7 @@ func connectFailCause(cfg connConfig, err error) []string {
 }
 
 // logConnectFail 记一次连接失败。报文库里为它建一个会话（没有收发记录），历史报文里能看到。
-func (ws *Workspace) logConnectFail(cfg connConfig, err error) {
+func (cfg connConfig) description() string {
 	desc := cfg.target
 	switch {
 	case cfg.mode.Serial():
@@ -357,12 +357,21 @@ func (ws *Workspace) logConnectFail(cfg connConfig, err error) {
 	case cfg.useSim:
 		desc = "内置模拟器"
 	}
+	return desc
+}
+
+func (ws *Workspace) logConnectFail(cfg connConfig, err error) {
+	desc := cfg.description()
 	e := newLogEntry(recorder.EventConnectFail, 0, fmt.Sprintf("%s %s · %s", modeName[cfg.mode], desc, errSummary(err)),
 		connectFailCause(cfg, err), modbus.Packet{}, modbus.Packet{}, nil)
 	e.mode = cfg.mode
 	ws.log.add(e)
 	if r := currentRecorder(); r != nil {
-		if id, err := r.StartSession(cfg.mode, desc, ws.no); err == nil {
+		id := cfg.recID
+		if id == 0 {
+			id, _ = r.StartSession(cfg.mode, desc, ws.no)
+		}
+		if id != 0 {
 			_ = r.Log(id, e.Event)
 			_ = r.EndSession(id)
 		}

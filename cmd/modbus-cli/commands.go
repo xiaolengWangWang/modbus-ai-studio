@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"modbus-ai-studio/internal/eta"
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/slavescan"
-	"modbus-ai-studio/internal/transport"
 )
 
 // ---- 地址和数据类型 ----
@@ -278,18 +278,25 @@ func runWrite(ctx context.Context, addr, text string) {
 		}
 		fmt.Printf("请求     %s\n\n", res.Request)
 	}
+	req.ControlGroup = rand.Text()
 	if _, err := c.Do(ctx, req); err != nil {
+		verdict := control.ResultUnknown
+		if ex, ok := modbus.AsException(err); ok && ex.Code != modbus.ExceptionAcknowledge {
+			verdict = control.ResultProtocolError
+		}
+		c.RecordControlResult(req.ControlGroup, string(verdict), err.Error())
 		explain(req, err)
 	}
 	if !*jsonOut {
 		fmt.Println("协议写入：SUCCESS")
 	}
-	back := modbus.Request{Slave: req.Slave, Function: modbus.FuncReadHoldingRegisters, Address: off, Quantity: uint16(max(1, len(req.Values)))}
+	back := modbus.Request{ControlGroup: req.ControlGroup, Slave: req.Slave, Function: modbus.FuncReadHoldingRegisters, Address: off, Quantity: uint16(max(1, len(req.Values)))}
 	if area == modbus.AreaCoils {
 		back.Function = modbus.FuncReadCoils
 	}
 	resp, err := c.Do(ctx, back)
 	if err != nil {
+		c.RecordControlResult(req.ControlGroup, string(control.ResultUnknown), err.Error())
 		fail("写入成功，回读失败：%v", err)
 	}
 	if area == modbus.AreaCoils {
@@ -299,9 +306,12 @@ func runWrite(ctx context.Context, addr, text string) {
 		res.Readback, res.Verified = show(resp.Registers), slices.Equal(resp.Registers, req.Values)
 	}
 	res.OK = res.Verified
+	verdict := control.ResultPass
 	if !res.Verified {
+		verdict = control.ResultMismatch
 		res.Error = fmt.Sprintf("回读 %s 与写入的 %s 不符（控制验证 FAILED）", res.Readback, res.Value)
 	}
+	c.RecordControlResult(req.ControlGroup, string(verdict), res.Error)
 	output(res, func() {
 		if res.Verified {
 			fmt.Printf("回读：%s，与目标一致\n", res.Readback)
@@ -310,7 +320,7 @@ func runWrite(ctx context.Context, addr, text string) {
 		}
 	})
 	if !res.Verified {
-		os.Exit(1)
+		exitCLI(1)
 	}
 }
 
@@ -335,7 +345,9 @@ func runDetect(ctx context.Context) {
 	if *target == "" {
 		fail("detect 需要 -target（识别 Modbus TCP 和 RTU over TCP）")
 	}
-	dial := func(ctx context.Context) (modbus.Transport, error) { return transport.DialTCP(ctx, *target, dialTimeout()) }
+	dial := func(ctx context.Context) (modbus.Transport, error) {
+		return cliCapture().DialTCP(ctx, *target, dialTimeout())
+	}
 	opts := detect.Options{Timeout: *timeout, Slaves: []byte{byte(*slave)}} // 先试 -slave，再试常见的 1、255
 	for _, id := range []byte{1, 255} {
 		if id != byte(*slave) {
@@ -375,7 +387,7 @@ func runDetect(ctx context.Context) {
 		if !*jsonOut {
 			fmt.Fprintln(os.Stderr, "modbus-cli: "+res.Error)
 		}
-		os.Exit(1)
+		exitCLI(1)
 	}
 }
 
@@ -506,6 +518,6 @@ func runRaw(ctx context.Context, text string) {
 		}
 	})
 	if err != nil {
-		os.Exit(1)
+		exitCLI(1)
 	}
 }

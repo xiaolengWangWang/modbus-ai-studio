@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"modbus-ai-studio/internal/devicecapture"
+	"modbus-ai-studio/internal/recorder"
 	"os"
 	"strings"
 	"time"
@@ -20,34 +22,76 @@ import (
 var version = "dev"
 
 var (
-	target     = flag.String("target", "", "TCP 地址，例如 192.168.1.100:502")
-	port       = flag.String("port", "", "串口，例如 COM3、/dev/ttyUSB0、/dev/cu.usbserial-xxx")
-	baud       = flag.Int("baud", 9600, "波特率")
-	parity     = flag.String("parity", "N", "校验位：N、E、O")
-	stop       = flag.Int("stop", 1, "停止位：1 或 2")
-	modeArg    = flag.String("mode", "", "协议：tcp、rtu-over-tcp、ascii-over-tcp、rtu、ascii（默认 TCP 地址用 tcp，串口用 rtu）")
-	dataBit    = flag.Int("databits", 8, "数据位：8，Modbus ASCII 常用 7")
-	slave      = flag.Uint("slave", 1, "Slave ID（站号）")
-	timeout    = flag.Duration("timeout", time.Second, "响应超时，例如 500ms、3s；scan 没指定时每个站号等 200ms")
-	fcArg      = flag.Int("fc", 0, "功能码。read：1 线圈、2 离散输入、3 保持寄存器、4 输入寄存器；\nwrite：5 单个线圈、6 单个寄存器、16 多个寄存器。不填时按地址写法判断（40001 → 3，30001 → 4，10001 → 2）")
-	typ        = flag.String("type", "uint16", "寄存器的数据类型：int16、uint16、int32、uint32、float32、int64、uint64、float64")
-	order      = flag.String("order", "", "字节序：AB、BA、ABCD、CDAB、BADC、DCBA，64 位还可写 ABCDEFGH、GHEFCDAB、BADCFEHG、HGFEDCBA\n（默认标准大端；64 位写 32 位的名字时按同样规则换算，CDAB 即 GHEFCDAB）")
-	scale      = flag.Float64("scale", 1, "工程值 = 原始值 × scale")
-	pointsFile = flag.String("points", "", "点表文件（CSV 或 xlsx，本程序的点表或平台导出的设备属性表），points、get、set 命令用")
-	reportFile = flag.String("report", "", "probe 检测完把报告写到这个 .md 文件，同目录另存同名的 JSONL 明细和 CSV 失败清单")
-	reportNote = flag.String("report-note", "", "写进检测报告的实际设备备注（例如经过 DTU 转发时设备真正的地址），只是备注，不用于连接")
-	jsonOut    = flag.Bool("json", false, "结果按 JSON 打印到标准输出（一个对象，ok 表示是否成功），方便脚本和 AI 解析")
-	trace      = flag.Bool("trace", false, "把收发报文打印到标准错误")
-	echo       = flag.Bool("echo", false, "丢弃 RS485 转换器回显的发送帧")
+	captureFile = flag.String("db", "", "报文数据库文件（默认使用本机 ModbusAIStudio 数据目录）")
+	target      = flag.String("target", "", "TCP 地址，例如 192.168.1.100:502")
+	port        = flag.String("port", "", "串口，例如 COM3、/dev/ttyUSB0、/dev/cu.usbserial-xxx")
+	baud        = flag.Int("baud", 9600, "波特率")
+	parity      = flag.String("parity", "N", "校验位：N、E、O")
+	stop        = flag.Int("stop", 1, "停止位：1 或 2")
+	modeArg     = flag.String("mode", "", "协议：tcp、rtu-over-tcp、ascii-over-tcp、rtu、ascii（默认 TCP 地址用 tcp，串口用 rtu）")
+	dataBit     = flag.Int("databits", 8, "数据位：8，Modbus ASCII 常用 7")
+	slave       = flag.Uint("slave", 1, "Slave ID（站号）")
+	timeout     = flag.Duration("timeout", time.Second, "响应超时，例如 500ms、3s；scan 没指定时每个站号等 200ms")
+	fcArg       = flag.Int("fc", 0, "功能码。read：1 线圈、2 离散输入、3 保持寄存器、4 输入寄存器；\nwrite：5 单个线圈、6 单个寄存器、16 多个寄存器。不填时按地址写法判断（40001 → 3，30001 → 4，10001 → 2）")
+	typ         = flag.String("type", "uint16", "寄存器的数据类型：int16、uint16、int32、uint32、float32、int64、uint64、float64")
+	order       = flag.String("order", "", "字节序：AB、BA、ABCD、CDAB、BADC、DCBA，64 位还可写 ABCDEFGH、GHEFCDAB、BADCFEHG、HGFEDCBA\n（默认标准大端；64 位写 32 位的名字时按同样规则换算，CDAB 即 GHEFCDAB）")
+	scale       = flag.Float64("scale", 1, "工程值 = 原始值 × scale")
+	pointsFile  = flag.String("points", "", "点表文件（CSV 或 xlsx，本程序的点表或平台导出的设备属性表），points、get、set 命令用")
+	reportFile  = flag.String("report", "", "probe 检测完把报告写到这个 .md 文件，同目录另存同名的 JSONL 明细和 CSV 失败清单")
+	reportNote  = flag.String("report-note", "", "写进检测报告的实际设备备注（例如经过 DTU 转发时设备真正的地址），只是备注，不用于连接")
+	jsonOut     = flag.Bool("json", false, "结果按 JSON 打印到标准输出（一个对象，ok 表示是否成功），方便脚本和 AI 解析")
+	trace       = flag.Bool("trace", false, "把收发报文打印到标准错误")
+	echo        = flag.Bool("echo", false, "丢弃 RS485 转换器回显的发送帧")
 )
 
-func main() {
+var cliRecorder *recorder.Recorder
+
+func cliCapture() devicecapture.Session {
+	if cliRecorder == nil {
+		path := *captureFile
+		var err error
+		if path == "" {
+			path, err = recorder.DefaultPath()
+		}
+		if err == nil {
+			cliRecorder, err = recorder.Open(path)
+		}
+		if err != nil {
+			fail("打开报文数据库：%v", err)
+		}
+	}
+	return devicecapture.Session{Recorder: cliRecorder, Mode: mode(), Notify: func(msg string) { fmt.Fprintln(os.Stderr, msg) }}
+}
+
+// Unwind open clients before flushing the recorder, including on error exits.
+type exitCLIStatus int
+
+func exitCLI(code int) { panic(exitCLIStatus(code)) }
+
+func main() { os.Exit(runCLI()) }
+func runCLI() (status int) {
+	defer func() {
+		if v := recover(); v != nil {
+			code, ok := v.(exitCLIStatus)
+			if !ok {
+				panic(v)
+			}
+			status = int(code)
+		}
+		if cliRecorder != nil {
+			if err := cliRecorder.Close(); err != nil {
+				fmt.Fprintln(os.Stderr, "保存设备记录失败：", err)
+				status = 1
+			}
+		}
+	}()
+
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
 	flag.Parse()
 	args := flag.Args()
 	if len(args) == 0 {
 		flag.Usage()
-		os.Exit(2)
+		exitCLI(2)
 	}
 	ctx := context.Background()
 	switch cmd, rest := args[0], args[1:]; {
@@ -76,6 +120,7 @@ func main() {
 	default:
 		badUsage()
 	}
+	return 0
 }
 
 // badUsage 报命令或参数个数写错，以退出码 2 结束。
@@ -85,7 +130,7 @@ func badUsage() {
 	} else {
 		flag.Usage()
 	}
-	os.Exit(2)
+	exitCLI(2)
 }
 
 // modes 是 -mode 的写法，JSON 输出里的 mode 也用它。
@@ -124,9 +169,9 @@ func connect(ctx context.Context, retries int, observe ...func(modbus.Packet)) *
 	var err error
 	switch {
 	case *port != "":
-		t, err = transport.OpenSerial(transport.SerialConfig{Port: *port, BaudRate: *baud, DataBits: *dataBit, Parity: *parity, StopBits: *stop})
+		t, err = cliCapture().OpenSerial(transport.SerialConfig{Port: *port, BaudRate: *baud, DataBits: *dataBit, Parity: *parity, StopBits: *stop})
 	case *target != "":
-		t, err = transport.DialTCP(ctx, *target, dialTimeout())
+		t, err = cliCapture().DialTCP(ctx, *target, dialTimeout())
 	default:
 		fail("需要 -target 或 -port")
 	}
@@ -203,7 +248,7 @@ func output(v any, text func()) {
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {
 		fmt.Fprintln(os.Stderr, "modbus-cli:", err)
-		os.Exit(1)
+		exitCLI(1)
 	}
 }
 
@@ -215,7 +260,7 @@ func fail(format string, a ...any) {
 	} else {
 		fmt.Fprintln(os.Stderr, "modbus-cli: "+msg)
 	}
-	os.Exit(1)
+	exitCLI(1)
 }
 
 // explain 说明通信错误后报错，见 describe。

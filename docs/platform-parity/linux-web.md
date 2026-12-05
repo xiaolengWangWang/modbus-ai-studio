@@ -9,6 +9,7 @@ Windows 基准包括标准版和兼容版。Linux Web 是在网关或服务器�
 
 | 功能 | Windows 标准版 | Windows 兼容版 | 本版状态 | 原因 | 处理决定 | 验证依据 |
 | --- | --- | --- | --- | --- | --- | --- |
+| 采集和控制分组、分层抓包 | 支持 | 支持 | 支持 | TCP 网络层依赖本机抓包工具与权限，缺失时保留应用层收发 | 不适用 | 桌面模拟器及 Web 浏览器已验证两类报文分开；网卡捕获需现场验证 |
 | Modbus 连接、读取、写入回读、协议识别与寄存器检测 | 支持 | 支持 | 支持 | Web 接口调用共用协议与检测逻辑 | 不适用 | `internal/web/server.go`、`internal/web/probe.go` |
 | DeepSeek AI 桌面诊断助手 | 支持 | 支持 | 未提供 | Web 服务没有桌面 AI 助手页面或对应接口 | 暂缓 | `internal/ui/ai.go`、`internal/web/server.go` |
 | 多个桌面主窗口、系统托盘与工作区文件 | 支持 | 支持 | 未提供 | 浏览器服务没有桌面窗口、托盘和工作区文件 | 不适用 | `internal/ui/app.go`、`internal/web/server.go` |

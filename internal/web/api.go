@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"modbus-ai-studio/internal/devicecapture"
 	"net"
 	"net/http"
 	"os"
@@ -371,7 +372,9 @@ func (s *Server) handleDetect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeout := time.Duration(max(in.TimeoutMs, 300)) * time.Millisecond
-	dial := func(ctx context.Context) (modbus.Transport, error) { return transport.DialTCP(ctx, in.Target, timeout) }
+	dial := func(ctx context.Context) (modbus.Transport, error) {
+		return (devicecapture.Session{Recorder: s.opts.Recorder, Mode: "DETECT"}).DialTCP(ctx, in.Target, timeout)
+	}
 	// 与桌面版相同：有读取表时先试第一个表的 Slave ID，再试常见的 1、255
 	slaves := []byte{1, 255}
 	s.mu.Lock()
@@ -440,9 +443,10 @@ type fileView struct {
 func (s *Server) handleRecords(w http.ResponseWriter, r *http.Request) {
 	rec := s.opts.Recorder
 	out := struct {
-		Enabled bool       `json:"enabled"`
-		Dir     string     `json:"dir"`
-		Files   []fileView `json:"files"`
+		Enabled    bool       `json:"enabled"`
+		Dir        string     `json:"dir"`
+		Files      []fileView `json:"files"`
+		WriteError string     `json:"writeError,omitempty"`
 	}{Files: []fileView{}}
 	if rec == nil {
 		writeJSON(w, http.StatusOK, out)
@@ -454,6 +458,9 @@ func (s *Server) handleRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Enabled, out.Dir = true, filepath.Dir(rec.Path())
+	if err := rec.LastWriteError(); err != nil {
+		out.WriteError = err.Error()
+	}
 	current := rec.Path()
 	for i := len(files) - 1; i >= 0; i-- { // 新的在前
 		fi, err := os.Stat(files[i])

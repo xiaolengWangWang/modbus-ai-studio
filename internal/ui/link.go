@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"modbus-ai-studio/internal/devicecapture"
 	"net"
 	"os"
 	"sync"
@@ -265,7 +266,7 @@ func (ws *Workspace) reconnectLoop(ctx context.Context, s *session, attempt int)
 			return
 		case <-time.After(d):
 		}
-		t, err := dialTCP(ctx, s.target)
+		t, err := dialTCP(ctx, s.target, devicecapture.Session{Recorder: currentRecorder(), ID: s.recID, Mode: s.mode, Window: ws.no})
 		if ctx.Err() != nil {
 			if err == nil {
 				t.Close()

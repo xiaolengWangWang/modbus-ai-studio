@@ -15,7 +15,10 @@
 | 表 | 用途 | 主键与关联 |
 | --- | --- | --- |
 | `sessions` | 一次设备连接的起止、协议、目标和窗口 | `id` 为整数主键；会话编号跨进程随机起点递增，不能作为时间使用 |
-| `packets` | 每次发送、接收和失败结果 | `id` 为文件内整数主键；`session_id` 引用 `sessions.id`，删除会话时级联删除 |
+| `control_packets` | 控制操作的逐帧 TX、RX 和错误，包括控制前读取原值及写后验证 | 与采集表共用字段，另有 `control_group` 关联同一次控制 |
+| `control_exchanges` | 每次控制请求的发送值、应答时间、结果及验证结论 | 按会话、连接代次、控制组和请求编号关联 |
+| `capture_blocks` | 每次传输实际读写的字节、网卡捕获的包和采集状态，按连接分块无损保存 | 按会话、连接代次和块内顺序读取 |
+| `packets` | 采集请求、接收和失败结果；旧版本的历史记录仍在原表 | `id` 为文件内整数主键；`session_id` 引用 `sessions.id`，删除会话时级联删除 |
 | `events` | 连接、故障、恢复及诊断日志 | `id` 为文件内整数主键；`session_id` 同样引用会话 |
 | `anomalies` | 异常收发的原始报文，每行带同一请求的发送帧（1.4.0 起） | `id` 为文件内整数主键；`session_id` 同样引用会话 |
 
@@ -47,10 +50,18 @@
 | `function` | INTEGER NOT NULL | 功能码数值，例如 3 表示 FC03 |
 | `address`、`count` | INTEGER NOT NULL | 请求起始地址（协议零基偏移）、数量 |
 | `raw` | BLOB，可为 NULL | 原始报文字节，或其 zlib 压缩结果；超时等无报文时为 NULL |
-| `raw_codec` | INTEGER NOT NULL，默认 0 | 0 原文，1 zlib |
+| `raw_codec` | INTEGER NOT NULL，默认 0 | 0 原文，1 zlib，2 从行字段重建整帧，3 保存功能码后的数据并重建协议封装 |
 | `status` | TEXT NOT NULL | `SENT`、`SUCCESS`、`TIMEOUT`、`EXCEPTION`、`NONSTANDARD`、`CRC_ERROR`、`CONNECTION_ERROR`、`PARSE_ERROR`、`CANCELLED`、`LATE_RESPONSE`、`UNEXPECTED`。`NONSTANDARD`（1.4.0 起）是事务号、Unit ID 与请求一致，但既不是正常响应也不是标准异常的帧，例如功能码 89 原样回显读请求的地址和数量 |
 | `rtt_us` | INTEGER NOT NULL | 响应耗时，微秒；发送行通常为 0 |
 | `error` | TEXT，可为 NULL | 错误文字 |
+
+### 控制记录与原始抓包
+
+桌面实时和历史窗口以及 Web 实时报文页提供“采集报文”和“控制报文”切换，同一类别内可继续按收发方向、错误或字节搜索。新库按操作来源归类。历史旧库可以通过标准写功能码辨认控制帧，旧记录中的普通读请求缺少控制组时无法追认其用途。
+
+`control_exchanges.kind` 中，`BASELINE` 为下发前读取的原值，`WRITE` 为实际指令，`READBACK` 为写后验证，`VERDICT` 为控制结论。超时行的 `feedback_at` 为空。按 `(session_id,connection_id,group_id)` 查整组，按请求编号关联 `control_packets`。轮转文件各自拥有独立行号。
+
+桌面、Web 和 CLI 共用传输记录器。CLI 的 `-db` 可指定文件。TCP 在拨号前尝试启动本机 tcpdump 或 Wireshark dumpcap，Windows 使用 Npcap；串口直接记录应用层。抓包权限或后端不可用时，相应连接事件会记下原因。TCP 的握手、重传、关闭和采集失败状态都属于连接级记录。原始记录包含时间、方向、链路类型、原始长度及捕获字节。Windows 失败拨号无法确认本地端口时，会记录该次网络采集不完整。使用 `Recorder.WalkCapturesFile` 按连接读取块中的各条原始记录。
 
 ### events
 
@@ -94,7 +105,7 @@ LIMIT 100;
 
 ## 压缩与兼容
 
-大于等于 256 字节的报文、日志文本使用 zlib BestSpeed 尝试无损压缩，只在结果更小时保存压缩数据。短报文及不可压缩内容保持原样；协议、时间、会话编号、状态等查询字段不压缩。压缩和解压的工作内存复用，通信回调只复制报文并入队，压缩在后台批量写盘时完成。
+大于等于 256 字节的报文、日志文本使用 zlib BestSpeed 尝试无损压缩，只在结果更小时保存压缩数据。常见短帧在逐字节校验可重建后保存为编码 2 或 3，其余短帧保存原文；协议、时间、会话编号、状态等查询字段不压缩。压缩和解压的工作内存复用，通信回调只复制报文并入队，压缩在后台批量写盘时完成。
 
 普通日志文本仍存为 TEXT。SQLite 的普通表允许 TEXT 亲和列保存 BLOB，因此压缩后的 `detail`、`analysis` 存在原列中，由 `data_codec` 区分。[SQLite 类型说明](https://sqlite.org/datatype3.html)
 
@@ -106,7 +117,7 @@ import zlib
 
 with sqlite3.connect("file:packets.sqlite3?mode=ro", uri=True) as db:
     for raw, codec in db.execute(
-        "SELECT raw, raw_codec FROM packets WHERE session_id = ? ORDER BY id DESC LIMIT 100",
+        "SELECT raw, raw_codec FROM packets WHERE session_id = ? AND raw_codec IN (0,1) ORDER BY id DESC LIMIT 100",
         (session_id,),
     ):
         raw = zlib.decompress(raw) if codec == 1 else raw
@@ -150,7 +161,7 @@ LIMIT 100;
 
 ## 写入与文件可靠性
 
-后台每 200 ms 或 500 条报文写一次事务；同一批中的同一会话只检查一次。队列满或写入失败计入 Dropped，关闭时等待全部缓冲处理完毕并返回后台写入错误。多个调用方同时关闭也等待同一次关闭完成。同步日志、创建会话和结束会话在关闭后返回 ErrClosed，跨天也不会重新打开数据库。
+后台每 200 ms 或 500 条报文写一次事务；同一批中的同一会话只检查一次。队列满时写入端等待腾出空间。写盘失败会记录受影响的会话和时间并计入 Dropped，关闭时等待全部缓冲处理完毕并返回后台写入错误。多个调用方同时关闭也等待同一次关闭完成。同步日志、创建会话和结束会话在关闭后返回 ErrClosed，跨天也不会重新打开数据库。
 
 旧库升级在 BEGIN IMMEDIATE 写锁内检查并新增列，失败时整次回滚。两种驱动共用经过转义的文件 URI，特殊字符路径不会读到其他文件。
 

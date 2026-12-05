@@ -600,6 +600,7 @@ const isBad = (p) => p.status !== 'SENT' && p.status !== 'SUCCESS';
 const squash = (s) => s.replace(/\s+/g, '').toUpperCase();
 
 function packetMatches(p) {
+  if (Boolean(p.control) !== $('p-control').checked) return false;
   const f = $('p-filter').value;
   if (f === 'error' && !isBad(p)) return false;
   if ((f === 'TX' || f === 'RX') && p.dir !== f) return false;
@@ -631,6 +632,7 @@ function packetStats() {
   let late = 0;
   let foreign = 0;
   for (const p of packets) {
+    if (Boolean(p.control) !== $('p-control').checked) continue;
     if (p.foreign) foreign++;
     else if (p.status === 'LATE_RESPONSE') late++;
   }
@@ -651,7 +653,7 @@ function addPackets(list) {
   box.append(...rows);
   while (box.childElementCount > MAX_ROWS) box.firstElementChild.remove();
   if (follow) box.scrollTop = box.scrollHeight;
-  $('packet-count').textContent = packets.length ? `(${packets.length})` : '';
+  $('packet-count').textContent = box.childElementCount ? `(${box.childElementCount})` : '';
   packetStats();
 }
 
@@ -659,7 +661,7 @@ function renderPackets() {
   const box = $('packets');
   box.replaceChildren(...packets.filter(packetMatches).slice(-MAX_ROWS).map(packetRow));
   box.scrollTop = box.scrollHeight;
-  $('packet-count').textContent = packets.length ? `(${packets.length})` : '';
+  $('packet-count').textContent = box.childElementCount ? `(${box.childElementCount})` : '';
   packetStats();
 }
 
@@ -1016,6 +1018,7 @@ async function loadRecords() {
     $('r-dir').textContent = r.enabled
       ? `保存在 ${r.dir}：每天一个文件，超过 50 MB 换下一个编号。表结构与桌面版相同，可在桌面版“历史报文”里点“打开文件…”查看（1.2.1 起），也可用 SQLite 工具打开。`
       : '没有开启报文记录。';
+    if (r.writeError) $('r-dir').textContent += ' 写盘失败：' + r.writeError;
     box.replaceChildren(r.files.length
       ? h('table', {}, h('tr', {}, h('th', {}, '文件'), h('th', {}, '大小'), h('th', {}, '修改时间'), h('th', {}, '')),
         r.files.map((f) => h('tr', {},
@@ -1210,6 +1213,8 @@ function bind() {
   };
 
   $('p-filter').onchange = renderPackets;
+  $('p-collect').onchange = renderPackets;
+  $('p-control').onchange = renderPackets;
   $('p-search').oninput = renderPackets;
   $('p-clear').onclick = () => { packets = []; renderPackets(); };
   $('r-refresh').onclick = loadRecords;

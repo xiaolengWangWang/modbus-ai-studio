@@ -4,6 +4,7 @@ package control
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
@@ -153,9 +154,9 @@ func WriteRequest(t Target, regs []uint16) modbus.Request {
 	return modbus.Request{Slave: t.Slave, Function: fc, Address: t.Address, Values: regs}
 }
 
-func (t Target) read(ctx context.Context, c *modbus.Client) ([]uint16, float64, error) {
+func (t Target) read(ctx context.Context, c *modbus.Client, group string, beforeWrite bool) ([]uint16, float64, error) {
 	if t.coil() {
-		resp, err := c.Do(ctx, modbus.Request{Slave: t.Slave, Function: modbus.FuncReadCoils, Address: t.Address, Quantity: 1})
+		resp, err := c.Do(ctx, modbus.Request{ControlBaseline: beforeWrite, ControlGroup: group, Slave: t.Slave, Function: modbus.FuncReadCoils, Address: t.Address, Quantity: 1})
 		if err != nil {
 			return nil, 0, err
 		}
@@ -164,7 +165,7 @@ func (t Target) read(ctx context.Context, c *modbus.Client) ([]uint16, float64, 
 		}
 		return []uint16{0}, 0, nil
 	}
-	resp, err := c.Do(ctx, modbus.Request{Slave: t.Slave, Function: modbus.FuncReadHoldingRegisters,
+	resp, err := c.Do(ctx, modbus.Request{ControlBaseline: beforeWrite, ControlGroup: group, Slave: t.Slave, Function: modbus.FuncReadHoldingRegisters,
 		Address: t.Address, Quantity: uint16(t.Type.Registers())})
 	if err != nil {
 		return nil, 0, err
@@ -176,8 +177,9 @@ func (t Target) read(ctx context.Context, c *modbus.Client) ([]uint16, float64, 
 	return resp.Registers, t.Scaling.Engineering(raw), err
 }
 
-func (t Target) write(ctx context.Context, c *modbus.Client, regs []uint16) error {
+func (t Target) write(ctx context.Context, c *modbus.Client, regs []uint16, group string) error {
 	req := WriteRequest(t, regs)
+	req.ControlGroup = group
 	if req.Function == modbus.FuncWriteSingleRegister && len(regs) > 1 {
 		// 两次 FC06 不是原子操作，调用方应已提示用户（设计文档 11.7）
 		for i, r := range regs {
@@ -232,7 +234,9 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		rep.Result, rep.Hint = ResultProtocolError, err.Error()
 		return rep
 	}
-	orig, origVal, err := t.read(ctx, c)
+	group := rand.Text()
+	defer func() { c.RecordControlResult(group, string(rep.Result), rep.Hint) }()
+	orig, origVal, err := t.read(ctx, c, group, true)
 	if err != nil {
 		rep.Result, rep.Hint = ResultProtocolError, "读取原值失败："+err.Error()
 		return rep
@@ -241,7 +245,8 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 	if b, ok := t.bit(); ok {
 		rep.Written = []uint16{withBit(orig[0], b, regs[0] != 0)} // 只改这一位，其他位按刚读到的写回
 	}
-	rep.WriteErr = t.write(ctx, c, rep.Written)
+
+	rep.WriteErr = t.write(ctx, c, rep.Written, group)
 	ack := false
 	if ex, ok := modbus.AsException(rep.WriteErr); ok {
 		// 05 Acknowledge 表示设备已接受、还在处理，不是拒绝：照常回读，以回读结果为准
@@ -267,7 +272,7 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 			}
 		}
 		rb := Readback{At: at}
-		rb.Registers, rb.Value, rb.Err = t.read(ctx, c)
+		rb.Registers, rb.Value, rb.Err = t.read(ctx, c, group, false)
 		rep.Readbacks = append(rep.Readbacks, rb)
 	}
 	rep.Result, rep.Hint = classify(t, rep)
@@ -336,5 +341,5 @@ func classify(t Target, rep Report) (Result, string) {
 // Restore 按读到的原始寄存器逐位写回原值。
 func Restore(ctx context.Context, c *modbus.Client, t Target, original []uint16) error {
 	t.WriteOrder = t.ReadOrder
-	return t.write(ctx, c, original)
+	return t.write(ctx, c, original, "")
 }

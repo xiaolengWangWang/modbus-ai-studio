@@ -225,7 +225,7 @@ func runGet(ctx context.Context, names []string) {
 		}
 	})
 	if !res.OK {
-		os.Exit(1)
+		exitCLI(1)
 	}
 }
 
@@ -326,7 +326,7 @@ func runSet(ctx context.Context, name, text string) {
 		fmt.Println()
 	})
 	if !res.OK {
-		os.Exit(1)
+		exitCLI(1)
 	}
 }
 

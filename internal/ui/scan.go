@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"modbus-ai-studio/internal/devicecapture"
 	"strconv"
 	"strings"
 	"time"
@@ -337,7 +338,7 @@ func (ws *Workspace) runSerialScan(mode modbus.Mode, port string, slave byte, tm
 	dlg.SetOnClosed(cancel)
 	dlg.Show()
 	open := func(cfg transport.SerialConfig) (modbus.Transport, error) {
-		s, err := transport.OpenSerial(cfg)
+		s, err := (devicecapture.Session{Recorder: currentRecorder(), Mode: "SERIAL_SCAN", Window: ws.no}).OpenSerial(cfg)
 		if err != nil {
 			return nil, err
 		}

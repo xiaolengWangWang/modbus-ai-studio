@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"modbus-ai-studio/internal/devicecapture"
 	"net"
 	"slices"
 	"strconv"
@@ -139,6 +140,7 @@ func (s *session) close() {
 }
 
 type connConfig struct {
+	recID   int64
 	mode    modbus.Mode
 	target  string
 	useSim  bool
@@ -156,9 +158,9 @@ type dialFailure struct {
 func (e *dialFailure) Error() string { return e.err.Error() }
 func (e *dialFailure) Unwrap() error { return e.err }
 
-func dialTCP(ctx context.Context, target string) (net.Conn, error) {
+func dialTCP(ctx context.Context, target string, capture devicecapture.Session) (net.Conn, error) {
 	start := time.Now()
-	c, err := transport.DialTCP(ctx, target, tcpDialTimeout)
+	c, err := capture.DialTCP(ctx, target, tcpDialTimeout)
 	if err != nil {
 		return nil, &dialFailure{err: err, elapsed: time.Since(start)}
 	}
@@ -231,6 +233,22 @@ func (ws *Workspace) connect() {
 	ws.connBtn.SetText("连接中…")
 	ws.refreshStatus()
 	go func() {
+		if r := currentRecorder(); r != nil {
+			var err error
+			cfg.recID, err = r.StartSession(cfg.mode, cfg.description(), ws.no)
+			if err != nil {
+				uiDo(func() {
+					ws.connecting = false
+					ws.connBtn.Enable()
+					ws.connBtn.SetText("连接")
+					ws.timeoutE.Enable()
+					ws.setInputsEnabled(true)
+					ws.refreshStatus()
+					dialog.ShowError(err, ws.win)
+				})
+				return
+			}
+		}
 		s, err := ws.open(cfg)
 		uiDo(func() {
 			ws.connecting = false
@@ -239,6 +257,8 @@ func (ws *Workspace) connect() {
 			if ws.closed {
 				if s != nil {
 					s.close()
+				} else if r := currentRecorder(); r != nil && cfg.recID != 0 {
+					r.EndSession(cfg.recID)
 				}
 				return
 			}
@@ -252,12 +272,7 @@ func (ws *Workspace) connect() {
 				return
 			}
 			ws.session = s
-			if r := currentRecorder(); r != nil {
-				if id, err := r.StartSession(s.mode, s.desc, ws.no); err == nil {
-					s.recID = id
-					ws.recID.Store(id)
-				}
-			}
+			ws.recID.Store(s.recID)
 			if l := s.link.Load(); l != nil && l.addrs != "" {
 				// 连接报文：记下本机端口，断开时能和设备侧、防火墙的日志或抓包对上
 				ws.addLog(logEntry{Event: recorder.Event{Time: time.Now(), Kind: recorder.EventConnect,
@@ -314,7 +329,8 @@ func (ws *Workspace) disconnect() {
 // open 建立连接；勾选内置模拟器时先在本机随机端口启动换热站模拟器，
 // 其中 40601–40604 约 1013 ms 才应答，用来演示超时、晚到响应和自动诊断。
 func (ws *Workspace) open(cfg connConfig) (*session, error) {
-	s := &session{mode: cfg.mode}
+	s := &session{mode: cfg.mode, recID: cfg.recID}
+	capture := devicecapture.Session{Recorder: currentRecorder(), ID: cfg.recID, Mode: cfg.mode, Window: ws.no}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	fail := func(err error) (*session, error) {
 		s.cancel()
@@ -348,10 +364,10 @@ func (ws *Workspace) open(cfg connConfig) (*session, error) {
 			return nil, err
 		}
 		s.port = cfg.serial.Port
-		t, err = transport.OpenSerial(cfg.serial)
+		t, err = capture.OpenSerial(cfg.serial)
 		s.desc = fmt.Sprintf("%s %d %d%s%d", cfg.serial.Port, cfg.serial.BaudRate, cfg.serial.DataBits, cfg.serial.Parity, cfg.serial.StopBits)
 	} else {
-		t, err = dialTCP(context.Background(), target)
+		t, err = dialTCP(s.ctx, target, capture)
 		s.desc, s.target = target, target
 		if s.sim != nil {
 			s.desc += "（内置模拟器）"
@@ -528,7 +544,7 @@ func (ws *Workspace) detectProtocol() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		dial := func(ctx context.Context) (modbus.Transport, error) {
-			return transport.DialTCP(ctx, target, 3*time.Second)
+			return (devicecapture.Session{Recorder: currentRecorder(), Mode: "DETECT", Window: ws.no}).DialTCP(ctx, target, 3*time.Second)
 		}
 		res, err := detect.Detect(ctx, dial, detect.Options{Slaves: slaves, Timeout: timeout, Observer: ws})
 		uiDo(func() {
