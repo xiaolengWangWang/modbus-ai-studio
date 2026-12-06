@@ -1,0 +1,28 @@
+package recorder
+
+import (
+ "context"
+ "database/sql"
+ "path/filepath"
+ "testing"
+ "time"
+ "modbus-ai-studio/internal/modbus"
+)
+func TestPassiveEvidenceCheckpointKeepsFullAndReader(t *testing.T){
+ ctx:=context.Background()
+ s,err:=openEVRStore(filepath.Join(t.TempDir(),"packets.sqlite3"));if err!=nil{t.Fatal(err)};defer s.db.Close()
+ db,err:=sql.Open(driverName,fileURI(filepath.Join(s.dir,"index.sqlite"))+"?mode=rw&_pragma=busy_timeout(0)&_pragma=synchronous(FULL)");if err!=nil{t.Fatal(err)};defer db.Close()
+ reader,err:=db.BeginTx(ctx,nil);if err!=nil{t.Fatal(err)};defer reader.Rollback()
+ var n int
+ if err:=reader.QueryRow("SELECT count(*) FROM evr_records").Scan(&n);err!=nil||n!=0{t.Fatalf("initial %d %v",n,err)}
+ if err:=s.write(ctx,[]item{{session:1,evidenceUID:newEvidenceUID(),p:modbus.Packet{Time:time.Now(),Dir:modbus.DirRX,Raw:[]byte{1}}}});err!=nil{t.Fatal(err)}
+ // Use a third connection: db's transaction pins a snapshot.
+ check,err:=sql.Open(driverName,fileURI(filepath.Join(s.dir,"index.sqlite"))+"?mode=rw&_pragma=busy_timeout(0)&_pragma=synchronous(FULL)");if err!=nil{t.Fatal(err)};defer check.Close()
+ if err:=s.passiveCheckpoint(ctx,check);err!=nil{t.Fatal(err)}
+ if s.checkpointCount.Load()!=1||s.checkpointBusy.Load()!=1{t.Fatal("pinned snapshot not reported")}
+ if err:=reader.QueryRow("SELECT count(*) FROM evr_records").Scan(&n);err!=nil||n!=0{t.Fatalf("snapshot changed %d %v",n,err)}
+ if err:=reader.Rollback();err!=nil{t.Fatal(err)}
+ if err:=s.passiveCheckpoint(ctx,check);err!=nil{t.Fatal(err)}
+ if err:=s.db.QueryRow("PRAGMA synchronous").Scan(&n);err!=nil||n!=2{t.Fatalf("writer durability changed %d %v",n,err)}
+ if err:=s.db.QueryRow("SELECT count(*) FROM evr_records").Scan(&n);err!=nil||n!=1{t.Fatalf("lost index %d %v",n,err)}
+}

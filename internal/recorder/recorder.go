@@ -271,6 +271,7 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	}
 	r.autoFault=os.Getenv("MODBUS_ERROR_AUTO")=="1"
 	if r.autoFault&&r.evidence==nil { r.readDB.Close();r.db.Close();return nil,errors.New("MODBUS_ERROR_AUTO requires MODBUS_LIVE_EVR=1") }
+	if r.evidence!=nil { r.evidence.startCheckpointWorker() }
 	go r.loop()
 	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
 	return r, nil
@@ -776,7 +777,7 @@ func (r *Recorder) Close() error {
 			readErr = r.readDB.Close()
 		}
 		var evidenceErr error
-		if r.evidence!=nil { evidenceErr=r.evidence.db.Close() }
+		if r.evidence!=nil { evidenceErr=errors.Join(r.evidence.stopCheckpointWorker(),r.evidence.db.Close()) }
 		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, r.CaptureGapError(), r.AutoFaultError(), readErr, evidenceErr, r.db.Close())
 	})
 	return r.closeErr

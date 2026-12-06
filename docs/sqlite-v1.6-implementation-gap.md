@@ -172,3 +172,6 @@ archive-sealed ROOT SOURCE：要求离线且已有封存状态，SOURCE 必须�
 
 ## 空间预算及归档引用保护（待 CI）
 新增 evidence-space ROOT LIMIT_BYTES：逻辑字节盘点当前/历史普通及每日卷、WAL/SHM/journal、目录库、EVR/PCAPNG及索引、根目录受管归档/staging/恢复临时目录、应急日志及可选 ROOT.restore-cache；冻结窗口引用的原始文件已计入，不重复加总。归档预留3*512MiB+64MiB=1600MiB保守预算，MODBUS_EVIDENCE_BUDGET_BYTES 可选启用 archive-sealed 前置拒绝；不承诺真实磁盘剩余空间、跨进程配额、实时写入硬限制或系统临时目录缓存计量，外部缓存明确未计入。未实现空间不足自动降级捕获/Capture Gap。新增 sealed_archive_holds（READER/DIAGNOSTIC/MANUAL 持久引用，无自动过期），hold/list/release CLI；WithRegisteredEvidenceRead 在恢复及回调期间持有引用，异常进程退出留待人工核查。保留评估验证目录逐项哈希并优先 KEEP 引用；显式诊断包引用仍由使用者登记，既有非受管读取未全面接入，不授权删除。新增预算拒绝、读者/诊断引用及释放回归测试。
+
+## 独立 EVR WAL 检查点（待 CI）
+5a08064 短时 SQLite/EVR/NETWORK 均零拒收；120s 结果单独记录。活跃 recorder 的证据索引新增独立连接 PASSIVE checkpoint worker：每2秒检查 WAL >=8MiB 才尝试，busy_timeout=0，不在活跃期 RESTART/TRUNCATE，不更改 FULL。连接自动检查点阈值16384页作为后备，非WAL硬上限；关闭先停止 worker 再关闭索引，非BUSY故障通过Close报告。累计/最大检查点耗时、未完成次数及页数/剩余页数写入压测日志（累计页数可能包含重复检查点观察）。新增固定读快照与FULL不变回归。独立checkpoint仍共享物理磁盘，可能竞争I/O，效果待实际复验；未降低验收门禁。

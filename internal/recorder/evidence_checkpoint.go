@@ -1,0 +1,64 @@
+package recorder
+
+import (
+ "context"
+ "database/sql"
+ "errors"
+ "fmt"
+ "os"
+ "path/filepath"
+ "time"
+)
+
+// A passive checkpoint may move data pages while a writer is active. It
+// never requests RESTART/TRUNCATE during recording. FULL remains in effect
+// for every index commit and for the checkpoint connection. A larger
+// connection-local auto-checkpoint threshold is a fallback, not a WAL cap.
+const evidenceCheckpointTrigger int64=8<<20
+func(s *evrStore)startCheckpointWorker(){
+ ctx,cancel:=context.WithCancel(context.Background())
+ s.checkpointCancel=cancel;s.checkpointDone=make(chan struct{})
+ go func(){
+  defer close(s.checkpointDone)
+  db,err:=sql.Open(driverName,fileURI(filepath.Join(s.dir,"index.sqlite"))+"?mode=rw&_pragma=busy_timeout(0)&_pragma=synchronous(FULL)")
+  if err!=nil{s.checkpointErr.Store(&err);return}
+  defer db.Close()
+  db.SetMaxOpenConns(1)
+  tick:=time.NewTicker(2*time.Second);defer tick.Stop()
+  for{
+   select{
+   case <-ctx.Done():return
+   case <-tick.C:
+    info,err:=os.Stat(filepath.Join(s.dir,"index.sqlite-wal"))
+    if errors.Is(err,os.ErrNotExist){continue}
+    if err!=nil{s.checkpointErr.Store(&err);continue}
+    if info.Size()<evidenceCheckpointTrigger{continue}
+    if err:=s.passiveCheckpoint(ctx,db);err!=nil{
+     if ctx.Err()!=nil{return}
+     s.checkpointErr.Store(&err)
+    }
+   }
+  }
+ }()
+}
+func(s *evrStore)passiveCheckpoint(ctx context.Context,db *sql.DB)error{
+ start:=time.Now()
+ var busy,log,done int64
+ err:=db.QueryRowContext(ctx,"PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy,&log,&done)
+ elapsed:=time.Since(start).Nanoseconds()
+ s.checkpointCount.Add(1);s.checkpointNS.Add(elapsed);atomicMax(&s.maxCheckpointNS,elapsed)
+ if err!=nil{
+  if isBusy(err){s.checkpointBusy.Add(1);return nil}
+  return err
+ }
+ if busy!=0||log<0||done<0||done<log{s.checkpointBusy.Add(1)}
+ if done>=0{s.checkpointFrames.Add(done)}
+ if log>=done&&done>=0{s.checkpointBacklog.Store(log-done)}
+ if log<0||done<0{return fmt.Errorf("evidence checkpoint not in WAL mode")}
+ return nil
+}
+func(s *evrStore)stopCheckpointWorker()error{
+ if s.checkpointCancel!=nil{s.checkpointCancel();<-s.checkpointDone}
+ if err:=s.checkpointErr.Load();err!=nil{return *err}
+ return nil
+}
