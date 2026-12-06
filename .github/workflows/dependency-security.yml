@@ -1,35 +1,17 @@
 name: Dependency security assessment
 on:
   push:
-    branches: ['fix/v2.8.1-stability']
+    branches: ['fix/v2.8.1-stability', main]
   pull_request:
     branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
-
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  baseline:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-      - name: Install rendering dependencies
-        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
-      - name: Verify existing modules
-        run: go mod verify
-      - name: Scan source call paths
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-          govulncheck ./...
-  candidate:
+  scan:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -42,26 +24,12 @@ jobs:
           cache-dependency-path: go.sum
       - name: Install rendering dependencies
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
-      - name: Resolve and verify candidate module graph
+      - name: Verify module graph
         run: |
-          go get golang.org/x/net@v0.62.0 golang.org/x/image@v0.45.0
-          go mod tidy
+          go version
           go mod verify
-          git diff -- go.mod go.sum
-      - name: Save candidate dependency manifests
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-dependency-manifests
-          path: |
-            go.mod
-            go.sum
-          if-no-files-found: error
-          retention-days: 7
-      - name: Compile and test candidate
-        run: |
-          go vet ./...
-          go test -race -count=1 -timeout 15m ./internal/modbus ./internal/control ./internal/recorder ./internal/web ./internal/transport ./internal/points ./internal/ai ./cmd/modbus-cli
-      - name: Scan candidate
+          go mod tidy -diff
+      - name: Scan checked-in source call paths
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
