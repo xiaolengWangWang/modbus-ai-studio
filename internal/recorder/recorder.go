@@ -246,6 +246,11 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 		_ = r.db.Close()
 		return nil, fmt.Errorf("打开报文只读连接池 %s 失败：%w", r.path, err)
 	}
+	if err := r.publishVolume(r.path, ""); err != nil {
+		_ = r.readDB.Close()
+		_ = r.db.Close()
+		return nil, fmt.Errorf("publish recorder volume: %w", err)
+	}
 	go r.loop()
 	return r, nil
 }
@@ -361,6 +366,9 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	if err := migrateIdentity(ctx, conn); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, liveProjectionSchema); err != nil {
 		return err
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
@@ -598,9 +606,11 @@ func (r *Recorder) insertBatch(batch []item) error {
 			stmt = controls
 			args = append(args, p.ControlGroup)
 		}
-		if _, err := stmt.Exec(args...); err != nil {
-			return err
-		}
+		res, err := stmt.Exec(args...)
+		if err != nil { return err }
+		legacyID, err := res.LastInsertId()
+		if err != nil { return err }
+		if err := projectPacket(tx, it.session, legacyID, p); err != nil { return err }
 		key := txKey{it.session, p.ConnectionID, p.RequestID}
 		if err := r.recordControl(tx, it.session, p, key); err != nil {
 			return err
@@ -821,9 +831,17 @@ func (r *Recorder) Log(session int64, e Event) error {
 		if err := r.ensureSessionLocked(session); err != nil {
 			return err
 		}
-		_, err := r.db.Exec(`INSERT INTO events (session_id, time, kind, detail, window, analysis, tx, rx, data_codec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		tx, err := r.db.Begin()
+		if err != nil { return err }
+		defer tx.Rollback()
+		res, err := tx.Exec(`INSERT INTO events (session_id, time, kind, detail, window, analysis, tx, rx, data_codec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			session, e.Time.UnixMilli(), e.Kind, stored.text(stored.detail, eventDetail), e.Window, stored.text(stored.analysis, eventAnalysis), stored.tx, stored.rx, stored.codec)
-		return err
+		if err != nil { return err }
+		id, err := res.LastInsertId()
+		if err != nil { return err }
+		if err := projectLog(tx, session, id, e); err != nil { return err }
+		if err := tx.Commit(); err != nil { return fmt.Errorf("%w: %v", ErrCommitOutcomeUnknown, err) }
+		return nil
 	})
 }
 

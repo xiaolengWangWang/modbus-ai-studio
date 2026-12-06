@@ -129,7 +129,7 @@ func (r *Recorder) fileDay(path string) string {
 
 // Files lists the original database and its numbered successors, oldest first.
 // In daily mode it lists the daily files, oldest day first.
-func (r *Recorder) Files() ([]string, error) {
+func (r *Recorder) diskFiles() ([]string, error) {
 	entries, err := os.ReadDir(filepath.Dir(r.root))
 	if err != nil {
 		return nil, err
@@ -149,7 +149,7 @@ func (r *Recorder) Files() ([]string, error) {
 // packets-000002.sqlite3 after packets-000001.sqlite3 (or a legacy packets-000001.db),
 // or in daily mode the next number for today, packets-20261010-002.sqlite3.
 func (r *Recorder) reserveFile() (string, error) {
-	files, err := r.Files()
+	files, err := r.diskFiles()
 	if err != nil {
 		return "", err
 	}
@@ -183,6 +183,7 @@ func (r *Recorder) reserveFile() (string, error) {
 		if err := file.Close(); err != nil {
 			return "", err
 		}
+		if err := r.registerCandidate(path); err != nil { return "", err }
 		return path, nil
 	}
 }
@@ -206,6 +207,11 @@ func (r *Recorder) rotateLocked() error {
 	r.readMu.Lock()
 	defer r.readMu.Unlock()
 	old, oldRead, oldPath := r.db, r.readDB, r.path
+	if err := r.publishVolume(path, oldPath); err != nil {
+		_ = nextRead.Close()
+		_ = next.Close()
+		return fmt.Errorf("publish rotated volume: %w", err)
+	}
 	r.db, r.readDB, r.path = next, nextRead, path
 	var closeErr error
 	if oldRead != nil {
@@ -217,6 +223,9 @@ func (r *Recorder) rotateLocked() error {
 		}
 		r.pendingCheckpoints[oldPath] = err.Error()
 	}
+	// Persist checkpoint-pending before attempting cleanup. A successful local
+	// checkpoint cannot establish exclusive ownership with multiple writers.
+	// Keep the catalog state conservative until explicit sealing is implemented.
 	closeErr = errors.Join(closeErr, old.Close())
 	if closeErr != nil {
 		r.rotationCleanupErr = errors.Join(r.rotationCleanupErr, fmt.Errorf("old volume cleanup after successful rotation: %w", closeErr))

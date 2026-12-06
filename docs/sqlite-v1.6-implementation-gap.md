@@ -73,3 +73,9 @@
 ## V2.8.1 统一模型独立导出阶段（待 CI）
 
 新增明确的本地命令 `modbus-cli export-unified SOURCE.sqlite3 NEW.sqlite3`。以只读事务转换一个旧卷的 sessions、packets、control_packets 和系统 events；目标采用规范第 4 节 STRICT 热表/冷表、索引、FTS5、触发器和三个管理视图。旧 TX SENT 映射为 SUCCESS，原状态保存在 meta_json；旧零 RTT 无法确定是否实测，保守映射 NULL，新的统一事件支持实测零。系统日志双向原始证据放在独立 legacy_event_evidence 表。保留原库，目标不存在才原子发布（要求文件系统支持硬链接）。导出包含原始报文，不自动外发或脱敏，不是 .ai.json 诊断包。专属 capture_blocks、control_exchanges 和 anomalies 派生表未迁移；源库必须保留。当前不替换实时记录器，不实现跨卷全局分页、持久化卷清单或归档。新增测试覆盖 FTS、视图、载荷隔离、零 RTT、事务回滚和禁止覆盖目标。
+
+## V2.8.1 实时兼容投影及分卷目录（待 CI）
+
+- 同一 SQLite 事务内将新增 packets/control_packets 与系统 events 写入命名隔离的 live_events；旧表仍为事实源。live_event_payloads 保存不超过 4096 字节的报文，较大载荷与 SYS 双向证据仍由旧表保存，摘要限 4096 字节。历史未回填，不包含 capture_blocks 和独立控制 verdict。新增 FTS5、删除同步触发器及 v_live_* 管理视图。旧版本程序直接写入的记录不会自动投影。此阶段不是实时表全面替换。
+- 每个 recorder root 增加独立 SQLite 分卷目录 .volumes.sqlite，事务登记候选与已发布状态；候选在初始化失败或进程中断后不参与启动选择，保留原文件；分配编号仍检查所有磁盘文件。发布旧卷的待检查点标记持久化，暂不自动封存或清除。已有多进程写入语义保留，目录不等于独占租约，尚无单一全局 active 指针、全量重启检查点重试或归档恢复。已发布卷缺失或为空时明确报错，不静默跳过。
+- 测试覆盖实时记录、FTS、裁剪及候选卷中断后重新启动。完整写入吞吐和多进程故障注入尚待验收。
