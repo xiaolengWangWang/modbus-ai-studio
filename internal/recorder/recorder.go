@@ -176,6 +176,8 @@ type Recorder struct {
 	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
 	evidence *evrStore // optional independent evidence index; immutable after open
 	evidenceRecovery EVRRecoveryReport
+	autoFault bool
+	autoFaultErr atomic.Pointer[error]
 	writeBatches,writeNS,maxWriteNS,rotationCount,rotationNS,maxRotationNS atomic.Int64
 	archiveCancel context.CancelFunc
 	archiveDone chan struct{}
@@ -265,6 +267,8 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 		if err==nil { r.evidenceRecovery,err=r.evidence.recover(context.Background()) }
 		if err!=nil { if r.evidence!=nil { r.evidence.db.Close() };r.readDB.Close();r.db.Close();return nil,fmt.Errorf("EVR startup recovery: %w",err) }
 	}
+	r.autoFault=os.Getenv("MODBUS_ERROR_AUTO")=="1"
+	if r.autoFault&&r.evidence==nil { r.readDB.Close();r.db.Close();return nil,errors.New("MODBUS_ERROR_AUTO requires MODBUS_LIVE_EVR=1") }
 	go r.loop()
 	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
 	return r, nil
@@ -513,6 +517,7 @@ func (r *Recorder) loop() {
 			return // Keep the failed batch in memory; never replay an uncertain commit.
 		}
 		r.Committed.Add(int64(len(batch)))
+		if r.autoFault { r.queuePacketFaults(batch) }
 		clear(batch)
 		batch = batch[:0]
 		batchBytes = 0
@@ -536,6 +541,7 @@ func (r *Recorder) loop() {
 				r.flushCaptureGaps()
 				// A successful pending retry may leave a second set of counters.
 				if r.CaptureGapError()==nil { r.flushCaptureGaps() }
+				if r.autoFault&&!failed { r.finishAutoFaults() }
 				return
 			}
 			if it.capture != nil {
@@ -549,6 +555,7 @@ func (r *Recorder) loop() {
 		case <-tick.C:
 			flush()
 			r.flushCaptureGaps()
+			if r.autoFault&&!failed&&len(r.ch)==0 { r.finishAutoFaults() }
 		}
 	}
 }
@@ -762,7 +769,7 @@ func (r *Recorder) Close() error {
 		}
 		var evidenceErr error
 		if r.evidence!=nil { evidenceErr=r.evidence.db.Close() }
-		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, r.CaptureGapError(), readErr, evidenceErr, r.db.Close())
+		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, r.CaptureGapError(), r.AutoFaultError(), readErr, evidenceErr, r.db.Close())
 	})
 	return r.closeErr
 }
@@ -863,7 +870,7 @@ func (r *Recorder) Log(session int64, e Event) error {
 	if e.Time.IsZero() {
 		e.Time = time.Now()
 	}
-	return r.writeLocked(func() error {
+	err = r.writeLocked(func() error {
 		if err := r.ensureSessionLocked(session); err != nil {
 			return err
 		}
@@ -879,6 +886,8 @@ func (r *Recorder) Log(session int64, e Event) error {
 		if err := tx.Commit(); err != nil { return fmt.Errorf("%w: %v", ErrCommitOutcomeUnknown, err) }
 		return nil
 	})
+	if err==nil&&r.autoFault&&(e.Kind==EventConnectFail||e.Kind==EventReadFail||e.Kind==EventDisconnect){r.scheduleAutoFault(session,e.Time)}
+	return err
 }
 
 // Events 按时间正序返回会话的日志。

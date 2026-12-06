@@ -16,7 +16,9 @@ func TestEVRThroughputAcceptance(t *testing.T){
  r,err:=Open(root);if err!=nil{t.Fatal(err)};defer r.Close()
  sid,err:=r.StartSession(modbus.ModeTCP,"benchmark",1);if err!=nil{t.Fatal(err)}
  const rate=10500
- const total=rate*10
+ seconds:=10
+ if os.Getenv("MODBUS_EVR_LONG")=="1"{seconds=120}
+ total:=rate*seconds
  start:=time.Now()
  for i:=0;i<total;i++{
   if i%100==0{time.Sleep(time.Until(start.Add(time.Duration(i)*time.Second/rate)))}

@@ -49,20 +49,7 @@ func FreezeFaultWindow(ctx context.Context,root string,session int64,anchor time
  if _,err:=s.recover(ctx);err!=nil{return out,err}
  out=FrozenFaultWindow{newEvidenceUID().String(),session,anchor.UnixNano(),from.UnixNano(),to.UnixNano(),0,"UNPROVEN"}
  err=s.locked(ctx,func(c *sql.Conn)error{
-  if _,err:=c.ExecContext(ctx,"INSERT INTO frozen_fault_windows VALUES(?,?,?,?,?,?,0,'UNPROVEN')",out.UID,session,out.AnchorNS,out.FromNS,out.ToNS,time.Now().UnixMilli());err!=nil{return err}
-  // Bound the number of persisted references and reject rather than truncate.
-  const selectEVR="SELECT ?, 'EVR1', r.capture_uid,f.name,r.sha256 FROM evr_records r JOIN evr_files f ON f.file_uid=r.file_uid WHERE f.status IN ('INDEXED','RECOVERED') AND r.session_id=? AND r.captured_at_ns BETWEEN ? AND ?"
-  const selectNetwork="SELECT ?, 'PCAPNG', r.capture_uid,r.name,r.sha256 FROM network_packets r JOIN network_files f ON f.name=r.name WHERE f.status='INDEXED' AND r.session_id=? AND r.timestamp_ns BETWEEN ? AND ?"
-  for _,q:=range []string{selectEVR,selectNetwork}{
-   res,err:=c.ExecContext(ctx,"INSERT INTO frozen_fault_refs "+q+" LIMIT 100001",out.UID,session,out.FromNS,out.ToNS)
-   if err!=nil{return err}
-   n,err:=res.RowsAffected();if err!=nil{return err}
-   out.EvidenceCount+=n
-   if out.EvidenceCount>100000{return errors.New("fault window evidence limit exceeded")}
-  }
-  if out.EvidenceCount==0{return errors.New("no verified associated evidence in fault window")}
-  _,err:=c.ExecContext(ctx,"UPDATE frozen_fault_windows SET evidence_count=? WHERE window_uid=?",out.EvidenceCount,out.UID)
-  return err
+  return pinFaultWindow(ctx,c,&out,false)
  })
  if err!=nil{return FrozenFaultWindow{},fmt.Errorf("freeze fault window: %w",err)}
  return out,nil
@@ -77,4 +64,21 @@ func FrozenSegmentReferences(ctx context.Context,root,name string)(int64,error){
  var n int64
  err=db.QueryRowContext(ctx,"SELECT count(DISTINCT window_uid) FROM frozen_fault_refs WHERE name=?",name).Scan(&n)
  return n,err
+}
+
+func pinFaultWindow(ctx context.Context,c *sql.Conn,w *FrozenFaultWindow,allowEmpty bool)error{
+  if _,err:=c.ExecContext(ctx,"INSERT INTO frozen_fault_windows VALUES(?,?,?,?,?,?,0,'UNPROVEN')",w.UID,w.SessionID,w.AnchorNS,w.FromNS,w.ToNS,time.Now().UnixMilli());err!=nil{return err}
+  // Bound the number of persisted references and reject rather than truncate.
+  const selectEVR="SELECT ?, 'EVR1', r.capture_uid,f.name,r.sha256 FROM evr_records r JOIN evr_files f ON f.file_uid=r.file_uid WHERE f.status IN ('INDEXED','RECOVERED') AND r.session_id=? AND r.captured_at_ns BETWEEN ? AND ?"
+  const selectNetwork="SELECT ?, 'PCAPNG', r.capture_uid,r.name,r.sha256 FROM network_packets r JOIN network_files f ON f.name=r.name WHERE f.status='INDEXED' AND r.session_id=? AND r.timestamp_ns BETWEEN ? AND ?"
+  for _,q:=range []string{selectEVR,selectNetwork}{
+   res,err:=c.ExecContext(ctx,"INSERT INTO frozen_fault_refs "+q+" LIMIT 100001",w.UID,w.SessionID,w.FromNS,w.ToNS)
+   if err!=nil{return err}
+   n,err:=res.RowsAffected();if err!=nil{return err}
+   w.EvidenceCount+=n
+   if w.EvidenceCount>100000{return errors.New("fault window evidence limit exceeded")}
+  }
+  if !allowEmpty&&w.EvidenceCount==0{return errors.New("no verified associated evidence in fault window")}
+  _,err:=c.ExecContext(ctx,"UPDATE frozen_fault_windows SET evidence_count=? WHERE window_uid=?",w.EvidenceCount,w.UID)
+  return err
 }
