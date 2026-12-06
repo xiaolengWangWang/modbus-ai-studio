@@ -105,14 +105,16 @@ func syncEvidenceDir(dir string)error{
  f,err:=os.Open(dir);if err!=nil{return err}
  return errors.Join(f.Sync(),f.Close())
 }
-const evrGroupLimit = 1500
+// Bound decoded-record groups while amortizing durable commits under backlog.
+const evrGroupLimit = 3000
+const networkGroupLimit = 1500
 const evrSegmentLimit = 500
 type evrMeta struct{session int64;connection string}
 func (s *evrStore) write(ctx context.Context,items []item)error{
  var batch []item
  for _,it:=range items{if it.evidenceUID!=(EvidenceUID{})&&it.capture==nil{batch=append(batch,it)}}
  if len(batch)==0{return nil}
- if len(batch)>evrGroupLimit{return errors.New("EVR group exceeds 1500")}
+ if len(batch)>evrGroupLimit{return fmt.Errorf("EVR group exceeds %d",evrGroupLimit)}
  started:=time.Now();defer func(){s.transactionNS.Add(time.Since(started).Nanoseconds())}()
  return s.locked(ctx,func(c *sql.Conn)error{
   if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}

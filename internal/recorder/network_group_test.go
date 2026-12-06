@@ -33,5 +33,5 @@ func TestNetworkGroupFailureRollsBackAllIndexes(t *testing.T){
  files,err:=filepath.Glob(filepath.Join(s.dir,"*.pcapng"));if err!=nil||len(files)!=2{t.Fatalf("original files %v %v",files,err)}
 }
 func TestGroupFillDoesNotWaitForNewArrivals(t *testing.T){
- if canFillEvidenceGroup(0,1500)||canFillEvidenceGroup(500,999)||!canFillEvidenceGroup(500,1000)||canFillEvidenceGroup(1500,1){t.Fatal("unexpected group fill decision")}
+ if canFillEvidenceGroup(0,1500,networkGroupLimit)||canFillEvidenceGroup(500,999,networkGroupLimit)||!canFillEvidenceGroup(500,1000,networkGroupLimit)||canFillEvidenceGroup(1500,1,networkGroupLimit)||canFillEvidenceGroup(1500,1499,evrGroupLimit)||!canFillEvidenceGroup(1500,1500,evrGroupLimit){t.Fatal("unexpected group fill decision")}
 }

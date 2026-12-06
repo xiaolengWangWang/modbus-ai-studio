@@ -39,6 +39,7 @@ func(r *Recorder)loopEvidencePipeline(){
  tick:=time.NewTicker(150*time.Millisecond);defer tick.Stop()
  var batch []item
  bytes:=0
+ limit:=evrGroupLimit
  var pending *pendingCompatibility
  failed:=false
  await:=func(){
@@ -56,7 +57,7 @@ func(r *Recorder)loopEvidencePipeline(){
  }
  discard:=func(){
   r.accountPipelineFailure(batch,nil,false)
-  clear(batch);batch=nil;bytes=0
+  clear(batch);batch=nil;bytes=0;limit=evrGroupLimit
  }
  flush:=func(){
   if len(batch)==0{return}
@@ -70,12 +71,12 @@ func(r *Recorder)loopEvidencePipeline(){
   await()
   if err!=nil{
    r.accountPipelineFailure(batch,err,false);failed=true
-   clear(batch);batch=nil;bytes=0;return
+   clear(batch);batch=nil;bytes=0;limit=evrGroupLimit;return
   }
   if failed{discard();return}
   p:=&pendingCompatibility{items:batch,done:make(chan error,1)}
   pending=p
-  batch=nil;bytes=0
+  batch=nil;bytes=0;limit=evrGroupLimit
   r.pipelineGroups.Add(1)
   go func(){
    err:=r.commitCompatibility(p.items)
@@ -93,12 +94,14 @@ func(r *Recorder)loopEvidencePipeline(){
    return
   }
   // External segment writers split each type into at most 500 records.
-  // Keep the overall group and estimated byte bounds unchanged.
+  // Decoded EVR packets can amortize FULL commits across more segments
+  // during backlog. A group containing capture data retains its old bound.
   n:=queuedItemBytes(it)
-  if len(batch)>0&&bytes+n>maxBatchBytes{flush()}
+  if len(batch)>0&&(bytes+n>maxBatchBytes||(it.capture!=nil&&len(batch)>=networkGroupLimit)){flush()}
   if failed{r.accountPipelineFailure([]item{it},nil,false);return}
+  if it.capture!=nil{limit=networkGroupLimit}
   batch=append(batch,it);bytes+=n
-  if len(batch)>=evrGroupLimit||bytes>=maxBatchBytes{flush()}
+  if len(batch)>=limit||bytes>=maxBatchBytes{flush()}
  }
  for{
   select{
@@ -116,7 +119,7 @@ func(r *Recorder)loopEvidencePipeline(){
    // Snapshot the ready count: never wait for future arrivals, and keep
    // the existing record/byte bounds and FIFO accounting.
    queued:=len(r.ch)
-   if !failed&&len(batch)>0&&!canFillEvidenceGroup(len(batch),queued){
+   if !failed&&len(batch)>0&&!canFillEvidenceGroup(len(batch),queued,limit){
     for i:=0;i<queued;i++{
      consume(<-r.ch) // this loop is the only receiver
      if failed||len(batch)==0{break}
@@ -131,4 +134,4 @@ func(r *Recorder)loopEvidencePipeline(){
  }
 }
 
-func canFillEvidenceGroup(batch,queued int)bool{return batch>0&&batch<evrGroupLimit&&queued>=evrGroupLimit-batch}
+func canFillEvidenceGroup(batch,queued,limit int)bool{return batch>0&&batch<limit&&queued>=limit-batch}

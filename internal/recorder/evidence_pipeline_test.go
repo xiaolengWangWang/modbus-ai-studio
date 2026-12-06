@@ -12,7 +12,7 @@ func TestEVRPipelineCloseDrainsAndCounts(t *testing.T){
  root:=filepath.Join(t.TempDir(),"packets.sqlite3")
  r,err:=Open(root);if err!=nil{t.Fatal(err)}
  sid,err:=r.StartSession(modbus.ModeTCP,"sim",1);if err!=nil{t.Fatal(err)}
- const count=3100
+ const count=2*evrGroupLimit+100
  for i:=0;i<count;i++{
   if err:=r.Record(sid,modbus.Packet{Time:time.Now(),Mode:modbus.ModeTCP,Dir:modbus.DirRX,Status:modbus.StatusSuccess,Raw:[]byte{1,2,3}});err!=nil{t.Fatal(err)}
  }
