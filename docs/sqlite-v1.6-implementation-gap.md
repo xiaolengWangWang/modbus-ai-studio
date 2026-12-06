@@ -69,3 +69,7 @@
 - 为旧会话回填稳定 session_uid（由历史随机前缀整数 ID 和开始时间确定），新增唯一索引与插入触发器；跨卷复制同一旧会话保持该 UID。旧卷原始记录不重写为统一模型，仍使用原有整数 ID，尚未完成按 UID 解析卷内 ID；历史库可保留只读。
 - 分卷后关闭应用旧读池、检查 WAL TRUNCATE 的 busy/log/checkpointed 结果；失败通过 PendingCheckpoints 暴露，保留旧库及 WAL，不因检查点受阻回退已完成的切换。该状态仅在进程内，持久化清单、重试与封存仍待实现。
 - 回归测试：迁移幂等、跨卷身份一致、外部读事务阻塞检查点。尚未完成统一 events/event_payloads、FTS5、归档、故障恢复及性能验收。
+
+## V2.8.1 统一模型独立导出阶段（待 CI）
+
+新增明确的本地命令 `modbus-cli export-unified SOURCE.sqlite3 NEW.sqlite3`。以只读事务转换一个旧卷的 sessions、packets、control_packets 和系统 events；目标采用规范第 4 节 STRICT 热表/冷表、索引、FTS5、触发器和三个管理视图。旧 TX SENT 映射为 SUCCESS，原状态保存在 meta_json；旧零 RTT 无法确定是否实测，保守映射 NULL，新的统一事件支持实测零。系统日志双向原始证据放在独立 legacy_event_evidence 表。保留原库，目标不存在才原子发布（要求文件系统支持硬链接）。导出包含原始报文，不自动外发或脱敏，不是 .ai.json 诊断包。专属 capture_blocks、control_exchanges 和 anomalies 派生表未迁移；源库必须保留。当前不替换实时记录器，不实现跨卷全局分页、持久化卷清单或归档。新增测试覆盖 FTS、视图、载荷隔离、零 RTT、事务回滚和禁止覆盖目标。

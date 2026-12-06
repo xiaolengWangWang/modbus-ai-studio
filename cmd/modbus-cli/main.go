@@ -98,6 +98,11 @@ func runCLI() (status int) {
 	switch cmd, rest := args[0], args[1:]; {
 	case cmd == "version" && len(rest) == 0:
 		output(map[string]any{"ok": true, "version": version}, func() { fmt.Println("modbus-cli", version) })
+	case cmd == "export-unified" && len(rest) == 2:
+		if err := recorder.ExportUnifiedVolume(ctx, rest[0], rest[1]); err != nil {
+			fail("导出统一数据库：%v", err)
+		}
+		output(map[string]any{"ok": true, "path": rest[1]}, func() { fmt.Println("已导出统一数据库：", rest[1]) })
 	case cmd == "manual" && len(rest) == 0:
 		fmt.Print(manual())
 	case cmd == "read" && len(rest) == 2:
