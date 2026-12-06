@@ -14,6 +14,8 @@ import (
 var ErrCaptureSpace=errors.New("low-priority NETWORK capture rejected by space protection")
 const captureMinimumFree int64=128<<20
 const captureLogicalReserve int64=32<<20
+const captureResumeFree int64=192<<20
+const captureResumeLogical int64=48<<20
 
 type CaptureSpaceStatus struct{
  Enabled bool `json:"enabled"`
@@ -55,16 +57,18 @@ func(r *Recorder)startCaptureSpaceMonitor()error{
 }
 func(r *Recorder)sampleCaptureSpace(ctx context.Context,m *captureSpaceMonitor){
  state:=CaptureSpaceStatus{Enabled:true,LimitBytes:m.limit,SampledAtMS:time.Now().UnixMilli(),FreeBytes:-1}
+ logicalReserve,minimumFree:=captureLogicalReserve,captureMinimumFree
+ if prior:=m.state.Load();prior!=nil&&prior.Reason!=""{logicalReserve=captureResumeLogical;minimumFree=captureResumeFree}
  if m.limit!=math.MaxInt64{
   plan,err:=PlanEvidenceSpace(ctx,r.root,m.limit)
   if err!=nil{state.Reason="SPACE_UNKNOWN";m.state.Store(&state);return}
   state.UsedBytes=plan.UsedBytes
-  if plan.UsedBytes>=m.limit||m.limit-plan.UsedBytes<captureLogicalReserve{state.Reason="SPACE_BUDGET";m.state.Store(&state);return}
+  if plan.UsedBytes>=m.limit||m.limit-plan.UsedBytes<logicalReserve{state.Reason="SPACE_BUDGET";m.state.Store(&state);return}
  }
  free,err:=captureDiskFree(filepath.Dir(r.root))
  if err!=nil{state.Reason="SPACE_UNKNOWN"}else{
   state.FreeBytes=free
-  if free<captureMinimumFree{state.Reason="SPACE_LOW"}
+  if free<minimumFree{state.Reason="SPACE_LOW"}
  }
  m.state.Store(&state)
 }
@@ -72,22 +76,18 @@ func(r *Recorder)CaptureSpaceStatus()CaptureSpaceStatus{
  if r.captureSpace==nil{return CaptureSpaceStatus{}}
  if state:=r.captureSpace.state.Load();state!=nil{
   s:=*state
-  if time.Now().UnixMilli()-s.SampledAtMS>10000{s.Reason="SPACE_UNKNOWN"}
+  if age:=time.Now().UnixMilli()-s.SampledAtMS;age<0||age>10000{s.Reason="SPACE_UNKNOWN"}
   return s
  }
  return CaptureSpaceStatus{Enabled:true,Reason:"SPACE_UNKNOWN",FreeBytes:-1}
 }
-func(r *Recorder)checkLowPriorityCapture()error{
+func(r *Recorder)checkLowPriorityCapture(session int64)error{
  reason:=r.CaptureSpaceStatus().Reason
  if reason==""{return nil}
  r.mu.RLock();defer r.mu.RUnlock()
  if r.closed.Load(){r.RejectedClosed.Add(1);r.Dropped.Add(1);return ErrClosed}
- if r.writeErr.Load()!=nil{r.captureGaps.writeFailed.Add(1);r.RejectedWriteFailed.Add(1);r.Dropped.Add(1);return ErrWriteFailed}
- switch reason{
- case "SPACE_BUDGET":r.captureGaps.spaceBudget.Add(1)
- case "SPACE_LOW":r.captureGaps.spaceLow.Add(1)
- default:r.captureGaps.spaceUnknown.Add(1)
- }
+ if r.writeErr.Load()!=nil{r.captureGaps.noteSession(session,"WRITE_FAILED");r.RejectedWriteFailed.Add(1);r.Dropped.Add(1);return ErrWriteFailed}
+ r.captureGaps.noteSession(session,reason)
  r.RejectedSpace.Add(1);r.Dropped.Add(1)
  return ErrCaptureSpace
 }

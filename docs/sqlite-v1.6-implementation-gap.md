@@ -183,3 +183,6 @@ archive-sealed ROOT SOURCE：要求离线且已有封存状态，SOURCE 必须�
 
 ## 第二十一阶段分卷停顿整改（待 CI）
 6967d15 短时 SQLite 10492.8/s、EVR 10211.8/s 零拒收，EVR PASSIVE 5次/max174.924ms，COMMIT max170.232ms；120秒尚待调度。660c56c 长时 SQLite 10487.0/s、1504拒收，最大批535.228ms、最大分卷525.538ms；EVR旧检查点误报导致失败。将新卷初始化与发布保留在 dbMu 内；发布后立即释放 readMu，把旧池关闭/TRUNCATE checkpoint/旧写连接关闭交给最多一个独立任务，第二次分卷及 Close 等待前任务结束，未启动循环的测试/独立 recorder 保留同步清理。旧卷仍登记 checkpoint_pending，不据此封存或删除；独立读者可能导致 checkpoint pending，仍报告。增加 prepare/publish/等待/旧卷清理分项计时与连续旋转/Close 测试。异步清理可能与当前写入争用同一磁盘，非已证实性能改善。
+
+## 会话级 Capture Gap 与空间恢复滞回（待 CI）
+同一账本兼容迁移 session_id/first_observed_ms/last_observed_ms（旧记录0表示未知，不伪造历史时间）。已知会话按会话+原因聚合，最多64个活跃键，超限归入原未知会话原因计数；每次拒收只记一次，故障入队/同步路径/流水线/空间拒收均携带调用方会话ID。时间为 recorder 观察拒收/失败时刻，并非线缆捕获时间；仍不代表NIC丢包或已验证会话归属。FULL账本及应急JSONL支持最多71项、64KiB，重放UID冲突含会话和时间字段；CaptureGapsForSession 提供精确匹配，未知归属仍须查总账本。空间恢复增加滞回（物理恢复192MiB、逻辑余量恢复48MiB），采样时钟倒退也视为未知；高优先级规则不变。新增会话计数/有界溢出及应急回放测试。崩溃前未刷新的聚合仍可能丢失，非完整规范Capture Gap。

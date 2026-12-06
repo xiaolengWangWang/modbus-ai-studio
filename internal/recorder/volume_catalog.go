@@ -58,7 +58,10 @@ const captureGapLedgerDDL = `CREATE TABLE IF NOT EXISTS capture_gap_ledger (
  gap_uid TEXT PRIMARY KEY,
  observed_at_ms INTEGER NOT NULL,
  reason TEXT NOT NULL CHECK(reason IN ('QUEUE_FULL','WRITE_FAILED','UNCOMMITTED','COMMIT_UNKNOWN','SPACE_BUDGET','SPACE_LOW','SPACE_UNKNOWN')),
- affected_count INTEGER NOT NULL CHECK(affected_count>0)
+ affected_count INTEGER NOT NULL CHECK(affected_count>0),
+ session_id INTEGER NOT NULL DEFAULT 0 CHECK(session_id>=0),
+ first_observed_ms INTEGER NOT NULL DEFAULT 0 CHECK(first_observed_ms>=0),
+ last_observed_ms INTEGER NOT NULL DEFAULT 0 CHECK(last_observed_ms>=first_observed_ms)
 ) STRICT;`
 
 // The catalog is separate from packet volumes and uses SQLite transactions,
@@ -153,7 +156,7 @@ func (r *Recorder) VolumeStates()([]VolumeState,error){
 func migrateCaptureGapLedger(db *sql.DB)error{
  var ddl string
  if err:=db.QueryRow("SELECT sql FROM sqlite_master WHERE type='table' AND name='capture_gap_ledger'").Scan(&ddl);err!=nil{return err}
- if strings.Contains(ddl,"'SPACE_UNKNOWN'"){return nil}
+ if strings.Contains(ddl,"'SPACE_UNKNOWN'")&&strings.Contains(ddl,"last_observed_ms"){return nil}
  ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
  conn,err:=db.Conn(ctx);if err!=nil{return err};defer conn.Close()
  if _,err:=conn.ExecContext(ctx,"BEGIN IMMEDIATE");err!=nil{return err}
@@ -166,6 +169,12 @@ func migrateCaptureGapLedger(db *sql.DB)error{
    captureGapLedgerDDL,
    "INSERT INTO capture_gap_ledger(gap_uid,observed_at_ms,reason,affected_count) SELECT gap_uid,observed_at_ms,reason,affected_count FROM capture_gap_ledger_legacy",
    "DROP TABLE capture_gap_ledger_legacy",
+  }{if _,err:=conn.ExecContext(ctx,q);err!=nil{return err}}
+ }else if !strings.Contains(ddl,"last_observed_ms"){
+  for _,q:=range []string{
+   "ALTER TABLE capture_gap_ledger ADD COLUMN session_id INTEGER NOT NULL DEFAULT 0 CHECK(session_id>=0)",
+   "ALTER TABLE capture_gap_ledger ADD COLUMN first_observed_ms INTEGER NOT NULL DEFAULT 0 CHECK(first_observed_ms>=0)",
+   "ALTER TABLE capture_gap_ledger ADD COLUMN last_observed_ms INTEGER NOT NULL DEFAULT 0 CHECK(last_observed_ms>=first_observed_ms)",
   }{if _,err:=conn.ExecContext(ctx,q);err!=nil{return err}}
  }
  if _,err:=conn.ExecContext(ctx,"COMMIT");err!=nil{return err}

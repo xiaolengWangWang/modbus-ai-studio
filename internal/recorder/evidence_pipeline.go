@@ -32,7 +32,7 @@ func(r *Recorder)accountPipelineFailure(items []item,err error,unknown bool){
  if unknown{r.OutcomeUnknown.Add(n)}else{r.Uncommitted.Add(n)}
  r.Dropped.Add(n)
  for _,it:=range items{if it.capture!=nil{
-  if unknown{r.captureGaps.unknown.Add(1)}else{r.captureGaps.uncommitted.Add(1)}
+  if unknown{r.captureGaps.noteSession(it.session,"COMMIT_UNKNOWN")}else{r.captureGaps.noteSession(it.session,"UNCOMMITTED")}
  }}
 }
 func(r *Recorder)loopEvidencePipeline(){

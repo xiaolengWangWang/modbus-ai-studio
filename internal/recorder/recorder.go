@@ -444,7 +444,7 @@ func (r *Recorder) enqueue(it item) error {
 		return ErrClosed
 	}
 	if r.writeErr.Load() != nil {
-		if it.capture != nil { r.captureGaps.writeFailed.Add(1) }
+		if it.capture != nil { r.captureGaps.noteSession(it.session,"WRITE_FAILED") }
 		r.RejectedWriteFailed.Add(1)
 		r.Dropped.Add(1)
 		return ErrWriteFailed
@@ -454,7 +454,7 @@ func (r *Recorder) enqueue(it item) error {
 		r.Accepted.Add(1)
 		return nil
 	default:
-		if it.capture != nil { r.captureGaps.full.Add(1) }
+		if it.capture != nil { r.captureGaps.noteSession(it.session,"QUEUE_FULL") }
 		r.RejectedFull.Add(1)
 		r.Dropped.Add(1)
 		return ErrQueueFull
@@ -546,7 +546,7 @@ func (r *Recorder) loop() {
 						r.Uncommitted.Add(uncommitted)
 					}
 					r.Dropped.Add(int64(len(batch)))
-					for i,it := range batch { if it.capture != nil { if int64(i)<unknownInBatch { r.captureGaps.unknown.Add(1) } else { r.captureGaps.uncommitted.Add(1) } } }
+					for i,it := range batch { if it.capture != nil { if int64(i)<unknownInBatch { r.captureGaps.noteSession(it.session,"COMMIT_UNKNOWN") } else { r.captureGaps.noteSession(it.session,"UNCOMMITTED") } } }
 					clear(batch)
 				}
 				r.flushCaptureGaps()

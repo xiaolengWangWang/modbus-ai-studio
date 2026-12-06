@@ -18,14 +18,15 @@ type queuedCapture struct {
 // Capture enqueues exactly one transport observation. The caller may reuse Raw after return.
 // The returned error means the observation was not accepted; a successful return means it is queued.
 func (r *Recorder) Capture(session int64, connection string, p transport.CaptureRecord) error {
-	if p.Layer=="NETWORK"&&r.captureSpace!=nil { if err:=r.checkLowPriorityCapture();err!=nil{return err} }
+	if p.Layer=="NETWORK"&&r.captureSpace!=nil { if err:=r.checkLowPriorityCapture(session);err!=nil{return err} }
 	select {
 	case r.captureSlots <- struct{}{}:
 	default:
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		if r.closed.Load() { r.RejectedClosed.Add(1); r.Dropped.Add(1); return ErrClosed }
-		r.captureGaps.full.Add(1)
+		if r.writeErr.Load()!=nil {r.captureGaps.noteSession(session,"WRITE_FAILED");r.RejectedWriteFailed.Add(1);r.Dropped.Add(1);return ErrWriteFailed}
+		r.captureGaps.noteSession(session,"QUEUE_FULL")
 		r.RejectedFull.Add(1)
 		r.Dropped.Add(1)
 		return ErrQueueFull
