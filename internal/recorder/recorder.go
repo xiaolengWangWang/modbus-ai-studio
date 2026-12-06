@@ -173,6 +173,8 @@ type Recorder struct {
 	closeOnce    sync.Once
 	closeErr     error
 	rotationCleanupErr error // guarded by dbMu; old-volume close failures after successful switch
+	rotationPending chan rotationCleanupResult // guarded by dbMu, max one detached volume
+	rotationPrepareNS,rotationPublishNS,rotationWaitNS,rotationOldCleanupNS,maxRotationOldCleanupNS atomic.Int64
 	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
 	evidence *evrStore // optional independent evidence index; immutable after open
 	evidenceRecovery EVRRecoveryReport
@@ -776,6 +778,7 @@ func (r *Recorder) Close() error {
 		defer r.dbMu.Unlock()
 		r.readMu.Lock()
 		defer r.readMu.Unlock()
+		r.collectRotationCleanup(true)
 		var readErr error
 		if r.readDB != nil {
 			readErr = r.readDB.Close()
