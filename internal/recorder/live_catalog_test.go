@@ -1,6 +1,7 @@
 package recorder
 
 import (
+ "os"
  "path/filepath"
  "testing"
  "time"
@@ -37,4 +38,20 @@ func TestCatalogSkipsUnpublishedCandidateAfterRestart(t *testing.T){
  db,err=r.openCatalog();if err!=nil{t.Fatal(err)};defer db.Close()
  var state string;var pending int
  if err:=db.QueryRow("SELECT state,checkpoint_pending FROM volumes WHERE name=?",filepath.Base(root)).Scan(&state,&pending);err!=nil||state!="PUBLISHED"||pending!=1{t.Fatalf("old state %s %d %v",state,pending,err)}
+}
+
+func TestVolumeCatalogRetainsRecoveryStateOnReopen(t *testing.T){
+ root:=filepath.Join(t.TempDir(),"packets.sqlite3")
+ r,err:=Open(root);if err!=nil{t.Fatal(err)}
+ r.dbMu.Lock();err=r.rotateLocked();r.dbMu.Unlock();if err!=nil{t.Fatal(err)}
+ active:=r.Path()
+ if err:=r.Close();err!=nil{t.Fatal(err)}
+ reopened,err:=Open(root);if err!=nil{t.Fatal(err)}
+ if reopened.Path()!=active{t.Fatalf("reopened %s want %s",reopened.Path(),active)}
+ states,err:=reopened.VolumeStates();if err!=nil{t.Fatal(err)}
+ found:=false;for _,s:=range states{if s.Name==filepath.Base(root)&&s.CheckpointPending{found=true}}
+ if !found{t.Fatal("pending state lost on restart")}
+ if err:=reopened.Close();err!=nil{t.Fatal(err)}
+ if err:=os.Remove(active);err!=nil{t.Fatal(err)}
+ if unexpected,err:=Open(root);err==nil{unexpected.Close();t.Fatal("missing published volume silently ignored")}
 }

@@ -1,7 +1,9 @@
 package recorder
 
 import (
+ "cmp"
  "database/sql"
+ "slices"
  "errors"
  "fmt"
  "os"
@@ -70,7 +72,36 @@ func (r *Recorder) Files()([]string,error){
   out=append(out,path)
  }
  for name,state:=range states{
-  if state=="PUBLISHED"&&!seen[name]{return nil,fmt.Errorf("published recorder volume missing: %s",name)}
+  if state!="PUBLISHED"||seen[name]{continue}
+  // A concurrent writer may publish after ReadDir but before our catalog
+  // snapshot. Recheck the exact path instead of reporting a missing volume.
+  if filepath.Base(name)!=name{return nil,fmt.Errorf("invalid catalog volume name: %q",name)}
+  path:=filepath.Join(filepath.Dir(r.root),name)
+  if _,ok:=r.fileIndex(path);!ok{return nil,fmt.Errorf("invalid catalog volume: %s",name)}
+  info,err:=os.Stat(path)
+  if err!=nil{return nil,fmt.Errorf("published recorder volume missing: %s: %w",name,err)}
+  if info.Size()==0{return nil,fmt.Errorf("published volume is empty: %s",name)}
+  out=append(out,path)
  }
+ slices.SortFunc(out,func(a,b string)int{x,_:=r.fileIndex(a);y,_:=r.fileIndex(b);return cmp.Compare(x,y)})
  return out,nil
+}
+
+// VolumeState is a persistent recovery diagnostic. PUBLISHED does not mean
+// sealed or exclusively owned. Pending checkpoints must never authorize deletion.
+type VolumeState struct {
+ Name string
+ State string
+ CheckpointPending bool
+ UpdatedAt int64
+}
+
+// VolumeStates returns persisted catalog entries, including interrupted candidates.
+// The caller must inspect a candidate separately before attempting recovery.
+func (r *Recorder) VolumeStates()([]VolumeState,error){
+ db,err:=r.openCatalog();if err!=nil{return nil,err};defer db.Close()
+ rows,err:=db.Query("SELECT name,state,checkpoint_pending,updated_at FROM volumes ORDER BY name");if err!=nil{return nil,err};defer rows.Close()
+ var out []VolumeState
+ for rows.Next(){var v VolumeState;if err:=rows.Scan(&v.Name,&v.State,&v.CheckpointPending,&v.UpdatedAt);err!=nil{return nil,err};out=append(out,v)}
+ return out,rows.Err()
 }
