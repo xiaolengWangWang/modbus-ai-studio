@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS evr_integrity_issues(
  observed_at_ms INTEGER NOT NULL
 ) STRICT;
 `
-type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS atomic.Int64}
+type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS atomic.Int64}
 type EVRRecoveryReport struct{Indexed,Recovered,Partial,Quarantined int `json:",omitempty"`}
 
 // All cooperating writers and recovery scans serialize through a SQLite
@@ -59,22 +59,29 @@ func openEVRStore(root string)(*evrStore,error){
  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,errors.New("invalid evidence directory")}
  path:=filepath.Join(dir,"index.sqlite")
  if info,err:=os.Lstat(path);err==nil&&!info.Mode().IsRegular(){return nil,errors.New("invalid evidence index file")}else if err!=nil&&!os.IsNotExist(err){return nil,err}
- db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)")
+ db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
  if _,err:=db.Exec(evrIndexSchema+networkIndexSchema+faultWindowSchema+autoFaultSchema);err!=nil{db.Close();return nil,err}
  return &evrStore{db:db,dir:dir,volume:newEvidenceUID()},nil
 }
 func (s *evrStore) locked(ctx context.Context,fn func(*sql.Conn)error)error{
+ start:=time.Now()
  c,err:=s.db.Conn(ctx);if err!=nil{return err};defer c.Close()
  var synchronous,foreign int
  if err:=c.QueryRowContext(ctx,"PRAGMA synchronous").Scan(&synchronous);err!=nil{return err}
  if err:=c.QueryRowContext(ctx,"PRAGMA foreign_keys").Scan(&foreign);err!=nil{return err}
  if synchronous!=2||foreign!=1{return errors.New("evidence index requires FULL synchronous and foreign keys")}
  if _,err:=c.ExecContext(ctx,"BEGIN IMMEDIATE");err!=nil{return err}
- defer c.ExecContext(context.Background(),"ROLLBACK")
+ s.beginNS.Add(time.Since(start).Nanoseconds())
+ committed:=false
+ defer func(){if !committed{c.ExecContext(context.Background(),"ROLLBACK")}}()
  if err:=fn(c);err!=nil{return err}
- if _,err:=c.ExecContext(ctx,"COMMIT");err!=nil{return fmt.Errorf("evidence index commit outcome uncertain: %w",err)}
+ commitStart:=time.Now()
+ _,err=c.ExecContext(ctx,"COMMIT")
+ s.commitNS.Add(time.Since(commitStart).Nanoseconds())
+ if err!=nil{return fmt.Errorf("evidence index commit outcome uncertain: %w",err)}
+ committed=true
  return nil
 }
 func syncEvidenceDir(dir string)error{

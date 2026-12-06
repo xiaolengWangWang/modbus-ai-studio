@@ -1,6 +1,7 @@
 package recorder
 
 import (
+ "bufio"
  "context"
  "crypto/rand"
  "crypto/sha256"
@@ -23,7 +24,12 @@ var evrLE=binary.LittleEndian
 
 type EvidenceUID [16]byte
 func (u EvidenceUID) String()string{
- return fmt.Sprintf("%x-%x-%x-%x-%x",u[:4],u[4:6],u[6:8],u[8:10],u[10:])
+ var b [36]byte
+ hex.Encode(b[:8],u[:4]);b[8]='-'
+ hex.Encode(b[9:13],u[4:6]);b[13]='-'
+ hex.Encode(b[14:18],u[6:8]);b[18]='-'
+ hex.Encode(b[19:23],u[8:10]);b[23]='-'
+ hex.Encode(b[24:],u[10:]);return string(b[:])
 }
 func newEvidenceUID() EvidenceUID{
  var u EvidenceUID
@@ -90,6 +96,7 @@ func ScanEVR1(ctx context.Context,path string,visit func(EVRIndex)error)(EVRScan
  var result EVRScanResult
  f,err:=os.Open(path);if err!=nil{return result,err};defer f.Close()
  info,err:=f.Stat();if err!=nil{return result,err};if !info.Mode().IsRegular()||info.Size()>evrMaxFile{return result,errors.New("invalid EVR file size")}
+ reader:=bufio.NewReaderSize(f,128<<10)
  var pending []EVRIndex
  var expected uint32
  var current EvidenceUID
@@ -100,14 +107,14 @@ func ScanEVR1(ctx context.Context,path string,visit func(EVRIndex)error)(EVRScan
   pending=nil;expected=0;bh.Reset();return nil
  }
  fail:=func(issue string)(EVRScanResult,error){result.Issue=issue;if expected>uint32(len(pending)){result.MissingRecords=expected-uint32(len(pending))};return result,errors.Join(fmt.Errorf("%s at offset %d",issue,result.ValidEnd),emit(false))}
- h:=make([]byte,72);if _,err:=io.ReadFull(f,h);err!=nil{return fail("TRUNCATED_HEADER")}
+ h:=make([]byte,72);if _,err:=io.ReadFull(reader,h);err!=nil{return fail("TRUNCATED_HEADER")}
  if string(h[:8])!="MBRAW\x00\x00\x00"||evrLE.Uint16(h[8:])!=1||evrLE.Uint16(h[10:])!=72||evrLE.Uint64(h[12:])!=1||evrLE.Uint64(h[60:])!=0||crc32.Checksum(h[:68],evrCRC)!=evrLE.Uint32(h[68:]){return fail("INVALID_HEADER")}
  var volume,file EvidenceUID;copy(volume[:],h[20:36]);copy(file[:],h[36:52]);result.ValidEnd=72
  seen:=map[EvidenceUID]bool{}
  batches:=map[EvidenceUID]bool{}
  for{
   if err:=ctx.Err();err!=nil{return result,err}
-  h:=make([]byte,88);n,err:=io.ReadFull(f,h)
+  h:=make([]byte,88);n,err:=io.ReadFull(reader,h)
   if n==0&&err==io.EOF{if expected!=0{return fail("INCOMPLETE_BATCH")};return result,nil}
   if err!=nil{return fail("TRUNCATED_TAIL")}
   if string(h[:4])!="EVR1"||evrLE.Uint16(h[4:])!=1||evrLE.Uint16(h[6:])!=88||crc32.Checksum(h[:84],evrCRC)!=evrLE.Uint32(h[84:]){return fail("INVALID_RECORD_HEADER")}
@@ -119,9 +126,9 @@ func ScanEVR1(ctx context.Context,path string,visit func(EVRIndex)error)(EVRScan
   if expected==0{if index!=0||batches[batch]{return fail("INVALID_BATCH_SEQUENCE")};current=batch;expected=count;batches[batch]=true}
   if current!=batch||expected!=count||index!=uint32(len(pending)){return fail("INVALID_BATCH_SEQUENCE")}
   length:=evrLE.Uint64(h[72:]);if length>evrMaxPayload||int64(length)+100>info.Size()-result.ValidEnd{return fail("TRUNCATED_OR_OVERSIZED_PAYLOAD")}
-  raw:=make([]byte,int(length));if _,err:=io.ReadFull(f,raw);err!=nil{return fail("TRUNCATED_PAYLOAD")}
+  raw:=make([]byte,int(length));if _,err:=io.ReadFull(reader,raw);err!=nil{return fail("TRUNCATED_PAYLOAD")}
   crc:=crc32.Checksum(raw,evrCRC);if crc!=evrLE.Uint32(h[80:]){return fail("PAYLOAD_CRC_MISMATCH")}
-  tail:=make([]byte,12);if _,err:=io.ReadFull(f,tail);err!=nil{return fail("TRUNCATED_TAIL")}
+  tail:=make([]byte,12);if _,err:=io.ReadFull(reader,tail);err!=nil{return fail("TRUNCATED_TAIL")}
   if evrLE.Uint64(tail)!=length+100||string(tail[8:])!="ENDR"{return fail("INVALID_TAIL")}
   if seen[capture]{return fail("DUPLICATE_CAPTURE_UID")};seen[capture]=true
   bh.Write(h);bh.Write(raw);bh.Write(tail)
