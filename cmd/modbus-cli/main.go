@@ -106,6 +106,10 @@ func runCLI() (status int) {
 		result, err := recorder.RestoreSnapshotArchive(ctx, rest[0], rest[1], rest[2])
 		if err != nil { fail("恢复失败：%v", err) }
 		output(result, func() { fmt.Println("已校验并恢复：", rest[2]) })
+	case cmd == "backfill-live" && len(rest) == 1:
+		n,err:=recorder.BackfillVolume(ctx,rest[0],100)
+		if err!=nil{fail("回填失败：%v",err)}
+		output(map[string]any{"ok":true,"inserted":n},func(){fmt.Printf("本批回填 %d 条；重复执行至 0 条（操作前备份并停止旧版写入者）。\n",n)})
 	case cmd == "export-unified" && len(rest) == 2:
 		if err := recorder.ExportUnifiedVolume(ctx, rest[0], rest[1]); err != nil {
 			fail("导出统一数据库：%v", err)

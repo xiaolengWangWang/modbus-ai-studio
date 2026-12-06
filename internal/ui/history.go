@@ -315,6 +315,7 @@ func (ws *Workspace) openHistory() {
 	}
 	refresh()
 	dbBtns := container.New(flowLayout{},
+		widget.NewButton("统一事件检索",func(){ws.openUnifiedHistory(w,selectedPath)}),
 		widget.NewButton("故障回看", func() {
 			index := slices.Index(sel.Options, sel.Selected)
 			if index < 0 || index >= len(sessions) {

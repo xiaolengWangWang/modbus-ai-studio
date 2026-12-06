@@ -129,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/serial-ports", s.handleSerialPorts)
 	api("GET /api/records", s.handleRecords)
 	api("GET /api/records/{name}", s.handleDownload)
+	api("POST /api/records/{name}/search", s.handleHistorySearch)
 	return secure(mux)
 }
 
