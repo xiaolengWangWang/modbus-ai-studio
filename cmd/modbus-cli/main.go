@@ -106,6 +106,9 @@ func runCLI() (status int) {
 		result, err := recorder.RestoreSnapshotArchive(ctx, rest[0], rest[1], rest[2])
 		if err != nil { fail("恢复失败：%v", err) }
 		output(result, func() { fmt.Println("已校验并恢复：", rest[2]) })
+	case cmd == "export-ai" && len(rest) == 2:
+		if err:=recorder.ExportDiagnosticPackage(ctx,rest[0],rest[1]);err!=nil{fail("诊断包导出失败：%v",err)}
+		output(map[string]any{"ok":true,"path":rest[1]},func(){fmt.Println("已本地导出默认脱敏诊断包：",rest[1])})
 	case cmd == "backfill-live" && len(rest) == 1:
 		n,err:=recorder.BackfillVolume(ctx,rest[0],100)
 		if err!=nil{fail("回填失败：%v",err)}
