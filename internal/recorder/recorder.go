@@ -495,6 +495,17 @@ func queuedItemBytes(it item) int {
 
 const maxBatchBytes = 16 << 20
 
+// The synchronous fallback must check the incoming item before append: a
+// capture may lower the count limit of an already accumulated decoded group.
+func synchronousBatchLimit(evidence,hasCapture bool) int {
+	if evidence && !hasCapture { return evrGroupLimit }
+	return 500
+}
+
+func synchronousBatchNeedsFlush(count, batchBytes, nextBytes, limit int) bool {
+	return count > 0 && (count >= limit || nextBytes > maxBatchBytes-batchBytes)
+}
+
 func (r *Recorder) loop() {
 	defer close(r.done)
 	if r.evidence!=nil&&os.Getenv("MODBUS_EVR_PIPELINE")!="0" { r.loopEvidencePipeline();return }
@@ -569,11 +580,20 @@ func (r *Recorder) loop() {
 				if it.capture!=nil{r.captureGaps.noteSession(it.session,"UNCOMMITTED")}
 				continue
 			}
-			batchBytes += queuedItemBytes(it)
+			n := queuedItemBytes(it)
+			limit := synchronousBatchLimit(r.evidence != nil, batchHasCapture || it.capture != nil)
+			if synchronousBatchNeedsFlush(len(batch), batchBytes, n, limit) {
+				flush()
+				if failed {
+					r.Uncommitted.Add(1);r.Dropped.Add(1)
+					if it.capture!=nil{r.captureGaps.noteSession(it.session,"UNCOMMITTED")}
+					continue
+				}
+			}
+			batchBytes += n
 			batch = append(batch, it)
 			batchHasCapture = batchHasCapture || it.capture != nil
-			limit:=500
-			if r.evidence!=nil&&!batchHasCapture {limit=evrGroupLimit}
+			limit = synchronousBatchLimit(r.evidence != nil, batchHasCapture)
 			if !failed && (len(batch) >= limit || batchBytes >= maxBatchBytes) {
 				flush()
 			}

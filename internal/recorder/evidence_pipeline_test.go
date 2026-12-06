@@ -32,3 +32,18 @@ func TestEVRPipelineFailureAccountsAllAccepted(t *testing.T){
  if err:=r.Close();err==nil{t.Fatal("invalid session committed")}
  if r.Accepted.Load()!=r.Committed.Load()+r.Uncommitted.Load()+r.OutcomeUnknown.Load()||r.Uncommitted.Load()==0{t.Fatal("failed pipeline accounting mismatch")}
 }
+
+func TestSynchronousBatchPreflightPreservesBounds(t *testing.T) {
+ if synchronousBatchLimit(true,false)!=evrGroupLimit||synchronousBatchLimit(true,true)!=500||synchronousBatchLimit(false,false)!=500{t.Fatal("unexpected synchronous group limits")}
+ for _,tc:=range []struct{count,bytes,next,limit int;want bool}{
+  {499,1000,100,500,false},
+  {500,1000,100,500,true},
+  {evrGroupLimit-1,1000,100,500,true},
+  {evrGroupLimit-1,1000,100,evrGroupLimit,false},
+  {1,maxBatchBytes-1,2,500,true},
+  {1,maxBatchBytes-1,1,500,false},
+  {0,0,maxBatchBytes+1,500,false},
+ }{
+  if got:=synchronousBatchNeedsFlush(tc.count,tc.bytes,tc.next,tc.limit);got!=tc.want{t.Fatalf("preflight %+v: %v",tc,got)}
+ }
+}
