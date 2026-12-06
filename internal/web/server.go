@@ -203,14 +203,13 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	}
 	a.fails[ip] = recent
 	blocked := len(recent) >= maxFails
-	a.mu.Unlock()
 	if blocked {
+		a.mu.Unlock()
 		writeError(w, http.StatusTooManyRequests, "口令输错次数过多，请 5 分钟后再试")
 		return
 	}
 	sum := sha256.Sum256([]byte(in.Password))
 	if subtle.ConstantTimeCompare(sum[:], a.sum[:]) != 1 {
-		a.mu.Lock()
 		a.fails[ip] = append(a.fails[ip], now)
 		a.mu.Unlock()
 		time.Sleep(failDelay)
@@ -218,7 +217,6 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := rand.Text()
-	a.mu.Lock()
 	delete(a.fails, ip)
 	for t, exp := range a.sessions {
 		if now.After(exp) {
