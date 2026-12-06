@@ -138,3 +138,5 @@ archive-evidence ROOT SOURCE NEW.tar.gz：要求调用者停止所有记录进�
 
 ## 进程故障注入（待 CI）
 新增子进程 os.Exit(73) 测试，覆盖记录头后/部分载荷后、完整记录 Sync 前、Sync 后索引前、索引事务未提交、已提交后退出；验证原件不变、坏尾部不生成索引、完整孤儿按原 UID 恢复及重复恢复不增加记录。不是物理断电或真正 COMMIT 中途故障；CONS-05 仅未提交事务边界覆盖，其他故障场景仍需独立验收。
+
+第十轮普通 SQLite 10482.6/s 零拒收；第三轮 EVR 8722.1/s、13682 拒收，撤回 64 行索引 SQL 改动，保留缓冲与 FULL Sync；增加写入/同步、扫描、索引、总事务计时。新增 opt-in NETWORK 独立 PCAPNG 段及 network_files/network_packets 索引（同原 EVR 开关），真实网络数据先 Sync 后索引，原捕获块保留。启动检查文件/索引一致性，孤儿缺少 Capture UID 时只登记问题不伪造关联。尚无 NETWORK 专项吞吐验收，捕获 UID 未写入标准 EPB，不能完整恢复孤儿关联。

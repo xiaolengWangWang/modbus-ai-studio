@@ -489,7 +489,7 @@ func (r *Recorder) loop() {
 			return
 		}
 		var err error
-		if r.evidence!=nil { err=r.evidence.write(context.Background(),batch) }
+		if r.evidence!=nil { err=r.evidence.write(context.Background(),batch);if err==nil{err=r.evidence.writeNetwork(context.Background(),batch)} }
 		for attempt := 0; err==nil && attempt < 3; attempt++ {
 			err = r.insert(batch)
 			if err == nil || !isBusy(err) {

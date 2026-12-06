@@ -33,7 +33,9 @@ func (r *Recorder) Capture(session int64, connection string, p transport.Capture
 	if p.Time.IsZero() {
 		p.Time = time.Now()
 	}
-	if err := r.enqueue(item{session: session, capture: &queuedCapture{connection, p}}); err != nil {
+	it:=item{session:session,capture:&queuedCapture{connection,p}}
+	if r.evidence!=nil&&p.Layer=="NETWORK"{it.evidenceUID=newEvidenceUID()}
+	if err := r.enqueue(it); err != nil {
 		<-r.captureSlots
 		return err
 	}

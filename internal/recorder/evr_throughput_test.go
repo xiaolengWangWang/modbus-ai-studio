@@ -30,6 +30,7 @@ func TestEVRThroughputAcceptance(t *testing.T){
  var rows,segments int64
  if err:=s.db.QueryRow("SELECT count(*) FROM evr_records").Scan(&rows);err!=nil{t.Fatal(err)}
  if err:=s.db.QueryRow("SELECT count(*) FROM evr_files WHERE status='INDEXED'").Scan(&segments);err!=nil{t.Fatal(err)}
+ fmt.Printf("EVR_TIMING write_sync_ms=%.3f scan_ms=%.3f index_ms=%.3f transaction_ms=%.3f\n",float64(r.evidence.writeNS.Load())/1e6,float64(r.evidence.scanNS.Load())/1e6,float64(r.evidence.indexNS.Load())/1e6,float64(r.evidence.transactionNS.Load())/1e6)
  committed:=r.Committed.Load();rejected:=r.RejectedFull.Load()
  actual:=float64(rows)/elapsed.Seconds()
  fmt.Printf("EVR_BENCH offered=%d accepted=%d committed=%d rejected=%d indexed=%d segments=%d elapsed=%.3f indexed_per_sec=%.1f\n",total,r.Accepted.Load(),committed,rejected,rows,segments,elapsed.Seconds(),actual)

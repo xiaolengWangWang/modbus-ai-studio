@@ -11,6 +11,7 @@ import (
  "path/filepath"
  "runtime"
  "strings"
+ "sync/atomic"
  "time"
 )
 
@@ -45,7 +46,7 @@ CREATE TABLE IF NOT EXISTS evr_integrity_issues(
  observed_at_ms INTEGER NOT NULL
 ) STRICT;
 `
-type evrStore struct{db *sql.DB;dir string;volume EvidenceUID}
+type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS atomic.Int64}
 type EVRRecoveryReport struct{Indexed,Recovered,Partial,Quarantined int `json:",omitempty"`}
 
 // All cooperating writers and recovery scans serialize through a SQLite
@@ -61,7 +62,7 @@ func openEVRStore(root string)(*evrStore,error){
  db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)")
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
- if _,err:=db.Exec(evrIndexSchema);err!=nil{db.Close();return nil,err}
+ if _,err:=db.Exec(evrIndexSchema+networkIndexSchema);err!=nil{db.Close();return nil,err}
  return &evrStore{db:db,dir:dir,volume:newEvidenceUID()},nil
 }
 func (s *evrStore) locked(ctx context.Context,fn func(*sql.Conn)error)error{
@@ -85,10 +86,12 @@ func syncEvidenceDir(dir string)error{
 type evrMeta struct{session int64;connection string}
 func (s *evrStore) write(ctx context.Context,items []item)error{
  var batch []item
- for _,it:=range items{if it.evidenceUID!=(EvidenceUID{}){batch=append(batch,it)}}
+ for _,it:=range items{if it.evidenceUID!=(EvidenceUID{})&&it.capture==nil{batch=append(batch,it)}}
  if len(batch)==0{return nil}
  if len(batch)>500{return errors.New("EVR batch exceeds 500")}
+ started:=time.Now();defer func(){s.transactionNS.Add(time.Since(started).Nanoseconds())}()
  return s.locked(ctx,func(c *sql.Conn)error{
+  writeStart:=time.Now()
   file,bid:=newEvidenceUID(),newEvidenceUID()
   name:=file.String()+".mbraw";path:=filepath.Join(s.dir,name)
   f,err:=os.OpenFile(path,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600);if err!=nil{return err}
@@ -104,10 +107,16 @@ func (s *evrStore) write(ctx context.Context,items []item)error{
   if err:=writer.Flush();err!=nil{return err}
   if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
   if err:=syncEvidenceDir(s.dir);err!=nil{return err}
+  s.writeNS.Add(time.Since(writeStart).Nanoseconds())
+  scanStart:=time.Now()
   rows,result,err:=readEVRRows(ctx,path)
+  s.scanNS.Add(time.Since(scanStart).Nanoseconds())
   if err!=nil{return err}
   if len(rows)!=len(batch){return errors.New("EVR live scan count mismatch")}
-  return s.indexRows(ctx,c,name,rows,result,"INDEXED",metadata)
+  indexStart:=time.Now()
+  err=s.indexRows(ctx,c,name,rows,result,"INDEXED",metadata)
+  s.indexNS.Add(time.Since(indexStart).Nanoseconds())
+  return err
  })
 }
 func readEVRRows(ctx context.Context,path string)([]EVRIndex,EVRScanResult,error){
@@ -126,17 +135,12 @@ func (s *evrStore) indexRows(ctx context.Context,c *sql.Conn,name string,rows []
  hash,size,err:=archiveDigest(ctx,filepath.Join(s.dir,name),evrMaxFile);if err!=nil{return err}
  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_files VALUES(?,?,?,?,?,?,?,?,?)",first.FileUID,first.VolumeUID,name,size,result.ValidEnd,result.ValidEnd,len(rows),hash,status);err!=nil{return err}
  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_batches VALUES(?,?,?,?,?,?,?,?)",first.BatchUID,first.FileUID,first.BatchCount,len(rows),first.BatchSHA256,first.RecordOffset,result.ValidEnd,time.Now().UnixMilli());err!=nil{return err}
- // 64*15 = 960 bound variables; keep the old SQLite parameter limit.
- for offset:=0;offset<len(rows);offset+=64{
-  chunk:=rows[offset:min(offset+64,len(rows))]
-  args:=make([]any,0,len(chunk)*15)
-  for _,row:=range chunk{
-   data,err:=json.Marshal(row);if err!=nil{return err}
-   var session,connection any
-   if m,ok:=meta[row.CaptureUID];ok{session=m.session;connection=m.connection}
-   args=append(args,row.CaptureUID,row.FileUID,row.BatchUID,row.Seq,row.RecordOffset,row.FileOffset,row.RecordLen,row.RawLen,row.CapturedAtNS,row.Direction,row.CRC,row.SHA256,session,connection,string(data))
-  }
-  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_records VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",len(chunk)),args...);err!=nil{return err}
+ stmt,err:=c.PrepareContext(ctx,"INSERT INTO evr_records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");if err!=nil{return err};defer stmt.Close()
+ for _,row:=range rows{
+  data,err:=json.Marshal(row);if err!=nil{return err}
+  var session,connection any
+  if m,ok:=meta[row.CaptureUID];ok{session=m.session;connection=m.connection}
+  if _,err:=stmt.ExecContext(ctx,row.CaptureUID,row.FileUID,row.BatchUID,row.Seq,row.RecordOffset,row.FileOffset,row.RecordLen,row.RawLen,row.CapturedAtNS,row.Direction,row.CRC,row.SHA256,session,connection,string(data));err!=nil{return err}
  }
  return nil
 }
@@ -217,6 +221,7 @@ func (s *evrStore) recover(ctx context.Context)(report EVRRecoveryReport,err err
   for rr.Next(){var name string;if err:=rr.Scan(&name);err!=nil{rr.Close();return err};if !seen[name]{missing=append(missing,name)}}
   err=rr.Err();rr.Close();if err!=nil{return err}
   for _,name:=range missing{if err:=s.issue(ctx,c,name,"FILE_MISSING",0);err!=nil{return err};report.Quarantined++}
+  if err:=s.checkNetwork(ctx,c);err!=nil{return err}
   var check string
   if err:=c.QueryRowContext(ctx,"PRAGMA quick_check").Scan(&check);err!=nil{return err}
   if check!="ok"{return errors.New("evidence index quick_check failed")}
