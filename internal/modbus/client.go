@@ -429,7 +429,7 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 			return nil, fmt.Errorf("%w：%v", ErrConnection, err)
 		}
 
-		// Modbus TCP 靠 Transaction ID 关联；Unit ID 不少设备不按规范回显，不作为判断依据
+		// TCP compatibility reads may ignore Unit ID; strict mode and verified control require it.
 		if c.opts.Mode.mbap() && f.TxID != c.txID {
 			now := time.Now()
 			result(f.Raw, StatusLate, c.lateError(f.Raw, now, now))

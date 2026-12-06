@@ -57,19 +57,16 @@ func (s *Server) handleDemo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.mu.Lock()
-	old := s.tables
-	s.tables = nil
-	s.mu.Unlock()
-	for _, t := range old {
-		t.stop()
-	}
+	var tables []*table
 	for _, cfg := range demoTables() {
-		if _, err := s.addTable(cfg); err != nil {
+		t, err := newTable(cfg)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		tables = append(tables, t)
 	}
+	s.swapTables(tables)
 	writeJSON(w, http.StatusOK, s.state())
 }
 

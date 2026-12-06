@@ -313,6 +313,10 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		// 05 Acknowledge 表示设备已接受、还在处理，不是拒绝：照常回读，以回读结果为准
 		if ex.Code != modbus.ExceptionAcknowledge {
 			rep.Result, rep.Hint = ResultProtocolError, fmt.Sprintf("%v。%s", ex, ex.Code.Tip())
+			if byte(ex.Code) == 0x0B || (t.Function == modbus.FuncWriteSingleRegister && len(rep.Written) > 1) {
+				rep.Result = ResultUnknown
+				rep.Hint += "；设备可能已执行部分或全部写入，请重新读取，不要盲目重发"
+			}
 			return rep
 		}
 		ack = true

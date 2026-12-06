@@ -101,20 +101,7 @@ func (s *Server) handleImportPoints(w http.ResponseWriter, r *http.Request) {
 		tables = append(tables, t)
 	}
 	out.Tables, out.Left = len(tables), len(cfgs)-len(tables)
-	s.mu.Lock()
-	old := s.tables
-	for _, t := range tables {
-		s.tableID++
-		t.id = s.tableID
-	}
-	for _, t := range old {
-		t.stop()
-	}
-	s.tables = tables
-	for _, t := range tables {
-		s.startTable(t)
-	}
-	s.mu.Unlock()
+	s.swapTables(tables)
 	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "IMPORT", Detail: fmt.Sprintf("导入点表 %s：%d 个点，%d 个读取表，Slave %d", in.Name, out.Points, out.Tables, slave)})
 	s.changed()
 	writeJSON(w, http.StatusOK, out)
@@ -173,4 +160,23 @@ func (s *Server) replaceTable(old, t *table) {
 		s.startTable(t)
 	}
 	s.mu.Unlock()
+}
+
+// swapTables publishes a complete table set. Caller holds tableMut.
+func (s *Server) swapTables(tables []*table) {
+	s.mu.Lock()
+	old := s.tables
+	for _, t := range tables {
+		s.tableID++
+		t.id = s.tableID
+	}
+	for _, t := range old {
+		t.stop()
+	}
+	s.tables = tables
+	for _, t := range tables {
+		s.startTable(t)
+	}
+	s.mu.Unlock()
+	s.changed()
 }
