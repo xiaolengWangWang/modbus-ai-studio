@@ -15,7 +15,7 @@ func TestEVRWriterCacheDoesNotRelaxDurability(t *testing.T){
   for _,v:=range []struct{q string;p *int}{
    {"PRAGMA cache_size",&cache},{"PRAGMA synchronous",&sync},{"PRAGMA foreign_keys",&foreign},{"PRAGMA cache_spill",&spill},{"PRAGMA wal_autocheckpoint",&checkpoint},
   }{if err:=c.QueryRowContext(ctx,v.q).Scan(v.p);err!=nil{return err}}
-  if cache != -evrWriterCacheKiB || sync!=2 || foreign!=1 || spill<=0 || checkpoint!=16384 {t.Fatalf("cache=%d synchronous=%d foreign_keys=%d spill=%d autocheckpoint=%d",cache,sync,foreign,spill,checkpoint)}
+  if cache != -evrWriterCacheKiB || sync!=2 || foreign!=1 || spill<=0 || checkpoint!=evrAutoCheckpointPages {t.Fatalf("cache=%d synchronous=%d foreign_keys=%d spill=%d autocheckpoint=%d",cache,sync,foreign,spill,checkpoint)}
   return nil
  })
  if err!=nil{t.Fatal(err)}

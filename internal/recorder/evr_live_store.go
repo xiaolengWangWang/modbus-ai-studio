@@ -18,6 +18,12 @@ import (
 // A larger writer page cache reduces random-index page churn on growing
 // evidence indexes. Keep SQLite cache spilling enabled and FULL durability.
 const evrWriterCacheKiB = 32768
+
+// The independent PASSIVE worker remains the normal checkpoint path. Keep
+// a finite writer-side fallback, but reduce synchronous checkpoint work on
+// COMMIT when a sustained burst causes the worker to defer. This threshold
+// counts pages, not bytes, and is not a hard WAL space limit.
+const evrAutoCheckpointPages = 32768
 const evrIndexSchema = `
 CREATE TABLE IF NOT EXISTS evr_files(
  file_uid TEXT PRIMARY KEY, volume_uid TEXT NOT NULL, name TEXT NOT NULL UNIQUE,
@@ -62,7 +68,7 @@ func openEVRStore(root string)(*evrStore,error){
  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,errors.New("invalid evidence directory")}
  path:=filepath.Join(dir,"index.sqlite")
  if info,err:=os.Lstat(path);err==nil&&!info.Mode().IsRegular(){return nil,errors.New("invalid evidence index file")}else if err!=nil&&!os.IsNotExist(err){return nil,err}
- db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=wal_autocheckpoint(16384)&_pragma=cache_size(-32768)")
+ db,err:=sql.Open(driverName,fileURI(path)+fmt.Sprintf("?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=wal_autocheckpoint(%d)&_pragma=cache_size(-%d)",evrAutoCheckpointPages,evrWriterCacheKiB))
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
  if _,err:=db.Exec(evrIndexSchema+networkIndexSchema+faultWindowSchema+autoFaultSchema+evidenceSealSchema);err!=nil{db.Close();return nil,err}
