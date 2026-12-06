@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS evr_integrity_issues(
  observed_at_ms INTEGER NOT NULL
 ) STRICT;
 `
-type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS atomic.Int64}
+type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS,maxCommitNS,slowCommits atomic.Int64}
 type EVRRecoveryReport struct{Indexed,Recovered,Partial,Quarantined int `json:",omitempty"`}
 
 // All cooperating writers and recovery scans serialize through a SQLite
@@ -59,7 +59,7 @@ func openEVRStore(root string)(*evrStore,error){
  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,errors.New("invalid evidence directory")}
  path:=filepath.Join(dir,"index.sqlite")
  if info,err:=os.Lstat(path);err==nil&&!info.Mode().IsRegular(){return nil,errors.New("invalid evidence index file")}else if err!=nil&&!os.IsNotExist(err){return nil,err}
- db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
+ db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=wal_autocheckpoint(4096)")
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
  if _,err:=db.Exec(evrIndexSchema+networkIndexSchema+faultWindowSchema+autoFaultSchema+evidenceSealSchema);err!=nil{db.Close();return nil,err}
@@ -79,7 +79,10 @@ func (s *evrStore) locked(ctx context.Context,fn func(*sql.Conn)error)error{
  if err:=fn(c);err!=nil{return err}
  commitStart:=time.Now()
  _,err=c.ExecContext(ctx,"COMMIT")
- s.commitNS.Add(time.Since(commitStart).Nanoseconds())
+ commitElapsed:=time.Since(commitStart).Nanoseconds()
+ s.commitNS.Add(commitElapsed)
+ atomicMax(&s.maxCommitNS,commitElapsed)
+ if commitElapsed>=int64(50*time.Millisecond){s.slowCommits.Add(1)}
  if err!=nil{return fmt.Errorf("evidence index commit outcome uncertain: %w",err)}
  committed=true
  return nil
@@ -168,6 +171,8 @@ func RecoverEVREvidence(ctx context.Context,root string)(EVRRecoveryReport,error
 func (s *evrStore) recover(ctx context.Context)(report EVRRecoveryReport,err error){
  err=s.locked(ctx,func(c *sql.Conn)error{
   entries,err:=os.ReadDir(s.dir);if err!=nil{return err}
+  var sealed int
+  if err:=c.QueryRowContext(ctx,"SELECT count(*) FROM evidence_seal").Scan(&sealed);err!=nil{return err}
   seen:=map[string]bool{}
   for _,entry:=range entries{
    name:=entry.Name();if !strings.HasSuffix(name,".mbraw"){continue}
@@ -203,6 +208,12 @@ func (s *evrStore) recover(ctx context.Context)(report EVRRecoveryReport,err err
     }
     if !valid{if err:=s.issue(ctx,c,name,"INDEX_FILE_MISMATCH",result.MissingRecords);err!=nil{return err};report.Quarantined++}else{report.Indexed++}
     continue
+   }
+   if sealed!=0{
+    var existing int
+    if err:=c.QueryRowContext(ctx,"SELECT count(*) FROM evr_integrity_issues WHERE name=? AND reason='SEALED_ORPHAN'",name).Scan(&existing);err!=nil{return err}
+    if existing==0{if err:=s.issue(ctx,c,name,"SEALED_ORPHAN",result.MissingRecords);err!=nil{return err}}
+    report.Quarantined++;continue
    }
    if len(rows)==0||scanErr!=nil&&result.Issue==""{
     if err:=s.issue(ctx,c,name,"UNRECOVERABLE_SEGMENT",result.MissingRecords);err!=nil{return err};report.Quarantined++;continue

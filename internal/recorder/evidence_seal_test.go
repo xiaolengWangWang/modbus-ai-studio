@@ -3,6 +3,7 @@ package recorder
 import (
  "context"
  "errors"
+ "os"
  "path/filepath"
  "testing"
  "time"
@@ -30,4 +31,24 @@ func TestEvidenceSealBlocksPendingAndFutureWrites(t *testing.T){
  if err:=s.scheduleFault(ctx,id,time.Now());!errors.Is(err,ErrEvidenceSealed){t.Fatalf("schedule %v",err)}
  if err:=s.write(ctx,[]item{{session:id,evidenceUID:newEvidenceUID(),p:modbus.Packet{Time:at,Dir:modbus.DirRX,Raw:[]byte{1}}}});!errors.Is(err,ErrEvidenceSealed){t.Fatalf("write %v",err)}
  if reopened,err:=Open(root);err==nil{reopened.Close();t.Fatal("reopened sealed evidence")}
+}
+
+func TestSealedEvidenceDoesNotImportNewOrphan(t *testing.T){
+ ctx:=context.Background()
+ root:=filepath.Join(t.TempDir(),"packets.sqlite3")
+ s,err:=openEVRStore(root);if err!=nil{t.Fatal(err)};defer s.db.Close()
+ if _,err:=SealEvidenceStore(ctx,root);err!=nil{t.Fatal(err)}
+ file,batch,capture:=newEvidenceUID(),newEvidenceUID(),newEvidenceUID()
+ path:=filepath.Join(s.dir,file.String()+".mbraw")
+ f,err:=os.Create(path);if err!=nil{t.Fatal(err)}
+ if err:=writeEvidenceBytes(f,evrHeader(s.volume,file,123));err!=nil{t.Fatal(err)}
+ if err:=evrWriteRecord(f,batch,capture,1,456,2,[]byte{1});err!=nil{t.Fatal(err)}
+ if err:=f.Sync();err!=nil{t.Fatal(err)};if err:=f.Close();err!=nil{t.Fatal(err)}
+ for range 2{
+  report,err:=s.recover(ctx);if err!=nil||report.Recovered!=0||report.Quarantined!=1{t.Fatalf("report %+v %v",report,err)}
+ }
+ var count int
+ if err:=s.db.QueryRow("SELECT count(*) FROM evr_records").Scan(&count);err!=nil||count!=0{t.Fatalf("records %d %v",count,err)}
+ if err:=s.db.QueryRow("SELECT count(*) FROM evr_integrity_issues WHERE reason='SEALED_ORPHAN'").Scan(&count);err!=nil||count!=1{t.Fatalf("issues %d %v",count,err)}
+ if _,err:=os.Stat(path);err!=nil{t.Fatal(err)}
 }
