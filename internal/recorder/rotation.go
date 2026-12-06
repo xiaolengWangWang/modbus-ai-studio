@@ -212,7 +212,10 @@ func (r *Recorder) rotateLocked() error {
 		closeErr = errors.Join(closeErr, oldRead.Close())
 	}
 	closeErr = errors.Join(closeErr, old.Close())
-	return closeErr
+	if closeErr != nil {
+		r.rotationCleanupErr = errors.Join(r.rotationCleanupErr, fmt.Errorf("old volume cleanup after successful rotation: %w", closeErr))
+	}
+	return nil
 }
 
 func (r *Recorder) writeLocked(write func() error) error {

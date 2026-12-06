@@ -170,6 +170,7 @@ type Recorder struct {
 	done         chan struct{}
 	closeOnce    sync.Once
 	closeErr     error
+	rotationCleanupErr error // guarded by dbMu; old-volume close failures after successful switch
 	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
 	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
 	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
@@ -711,7 +712,7 @@ func (r *Recorder) Close() error {
 		if r.readDB != nil {
 			readErr = r.readDB.Close()
 		}
-		r.closeErr = errors.Join(r.LastWriteError(), readErr, r.db.Close())
+		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, readErr, r.db.Close())
 	})
 	return r.closeErr
 }
