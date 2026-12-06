@@ -118,6 +118,9 @@ func runCLI() (status int) {
 	case cmd == "verify-evr" && len(rest) == 1:
 		result,err:=recorder.ScanEVR1(ctx,rest[0],nil);if err!=nil{fail("EVR1 验证失败：%v",err)}
 		output(result,func(){fmt.Printf("已验证 %d 条 EVR1 记录\n",result.Records)})
+	case cmd == "recover-pcapng" && len(rest) == 2:
+		result,err:=recorder.RecoverPCAPNGIndex(ctx,rest[0],rest[1]);if err!=nil{fail("PCAPNG 索引恢复失败：%v",err)}
+		output(result,func(){fmt.Printf("已索引 %d 个网络包，有效前缀 %d 字节，问题：%s\n",result.Packets,result.ValidEnd,result.Issue)})
 	case cmd == "export-pcapng" && len(rest) == 2:
 		result,err:=recorder.ExportPCAPNG(ctx,rest[0],rest[1]);if err!=nil{fail("PCAPNG 导出失败：%v",err)}
 		output(result,func(){fmt.Printf("已导出 %d 个实际网络包，截断 %d 个\n",result.Packets,result.TruncatedPackets)})
