@@ -377,6 +377,7 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, "INSERT OR IGNORE INTO live_volume_identity(singleton,id) VALUES(1,?)",rand.Text()); err != nil { return err }
+	if err := migrateLiveCursor(ctx, conn); err != nil { return err }
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
 }

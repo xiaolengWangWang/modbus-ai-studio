@@ -13,6 +13,7 @@ import (
 // authoritative; large SYS evidence stays there, never duplicated in the hot table.
 const liveProjectionSchema = `
 CREATE TABLE IF NOT EXISTS live_volume_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL UNIQUE) STRICT;
+CREATE TABLE IF NOT EXISTS live_event_sequence (singleton INTEGER PRIMARY KEY CHECK(singleton=1), highwater INTEGER NOT NULL CHECK(highwater>=0)) STRICT;
 CREATE TABLE IF NOT EXISTS live_events (
  id INTEGER PRIMARY KEY,
  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -100,7 +101,11 @@ func multiValues(row string,n int) string {
 func (s *liveProjectionStatements) flush() error {
  n:=len(s.args)/11
  if n==0{return nil}
- rows,err:=s.tx.Query("INSERT INTO live_events(session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?)",n)+" RETURNING id,source_table,source_id",s.args...)
+ first,err:=reserveLiveIDs(s.tx,n)
+ if err!=nil{return err}
+ args:=make([]any,0,n*12)
+ for i:=0;i<n;i++{args=append(args,first+int64(i));args=append(args,s.args[i*11:(i+1)*11]...)}
+ rows,err:=s.tx.Query("INSERT INTO live_events(id,session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?,?)",n)+" RETURNING id,source_table,source_id",args...)
  if err!=nil{return err}
  defer rows.Close()
  payload:=make([]any,0,n*2)
@@ -134,6 +139,9 @@ type packetProjectionMetadata struct {
 
 func (s *liveProjectionStatements) packet(session,source int64,p modbus.Packet) error {
  table:="packets";if p.IsControl(){table="control_packets"}
+ return s.packetFrom(table,session,source,p)
+}
+func (s *liveProjectionStatements) packetFrom(table string,session,source int64,p modbus.Packet) error {
  direction:=string(p.Dir)
  if direction!="TX"&&direction!="RX"{direction="SYS"}
  status:=string(p.Status);if status=="" || (direction=="TX" && p.Status==modbus.StatusSent){status="SUCCESS"}
@@ -142,7 +150,7 @@ func (s *liveProjectionStatements) packet(session,source int64,p modbus.Packet) 
  msg:="";if p.Err!=nil{msg=p.Err.Error()}
  meta,err:=json.Marshal(packetProjectionMetadata{p.Status,p.ConnectionID,p.ControlGroup,p.Function,p.Slave,p.Address,p.Count,p.Time.UnixMicro()})
  if err!=nil{return err}
- s.args=append(s.args,session,table,source,fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),direction,status,p.Time.UnixMilli(),rtt,len(p.Raw),projectionSummary(fmt.Sprintf("FC%02X %s %s",p.Function,p.Status,msg)),string(meta))
+ s.args=append(s.args,session,table,source,fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),direction,status,p.Time.UnixMilli(),rtt,len(p.Raw),projectionSummary(fmt.Sprintf("FC%02X %s %s",byte(p.Function),p.Status,msg)),string(meta))
  if len(p.Raw)>0 && len(p.Raw)<=4096 {s.raw[projectionKey{table,source}]=p.Raw}
  if len(s.args)/11>=liveProjectionChunk{return s.flush()}
  return nil
@@ -151,6 +159,13 @@ func projectLog(tx *sql.Tx,session,source int64,e Event)error{
  status:="SUCCESS";if e.Kind==EventConnectFail||e.Kind==EventReadFail||e.Kind==EventDisconnect{status=e.Kind}
  meta,err:=json.Marshal(map[string]any{"kind":e.Kind,"window":e.Window,"legacy_evidence":true})
  if err!=nil{return err}
- _,err=tx.Exec("INSERT INTO live_events(session_id,source_table,source_id,direction,status,created_at,payload_len,summary,meta_json) VALUES(?, 'events', ?, 'SYS',?,?,?,?,?)",session,source,status,e.Time.UnixMilli(),len(e.TX)+len(e.RX),projectionSummary(e.Detail),string(meta))
+ id,err:=reserveLiveIDs(tx,1);if err!=nil{return err}
+ _,err=tx.Exec("INSERT INTO live_events(id,session_id,source_table,source_id,direction,status,created_at,payload_len,summary,meta_json) VALUES(?,?, 'events', ?, 'SYS',?,?,?,?,?)",id,session,source,status,e.Time.UnixMilli(),len(e.TX)+len(e.RX),projectionSummary(e.Detail),string(meta))
  return err
+}
+
+func reserveLiveIDs(tx *sql.Tx,n int)(int64,error){
+ var end int64
+ err:=tx.QueryRow("UPDATE live_event_sequence SET highwater=highwater+? WHERE singleton=1 AND highwater<=9223372036854775807-? RETURNING highwater",n,n).Scan(&end)
+ return end-int64(n)+1,err
 }

@@ -190,7 +190,7 @@ func convertLegacy(ctx context.Context,read,write *sql.Tx) error {
    raw,err:=decodePacket(p,c);if err!=nil{rr.Close();return err}
    meta,_:=json.Marshal(map[string]any{"legacy_table":table,"legacy_id":id,"captured_at_us":us,"connection_id":p.ConnectionID,"slave":p.Slave,"transaction_id":p.TxID,"function":p.Function,"address":p.Address,"count":p.Count,"control_group":p.ControlGroup,"legacy_status":p.Status,"legacy_rtt_us":rtt,"error":msg.String})
    status:=string(p.Status);if p.Dir==modbus.DirTX && p.Status==modbus.StatusSent{status="SUCCESS"}
-   e:=UnifiedEvent{SessionUID:ids[sid],RequestID:fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),Direction:string(p.Dir),Status:status,CreatedAt:time.UnixMicro(us).UnixMilli(),Summary:fmt.Sprintf("FC%02X %s %s",p.Function,p.Status,msg.String),MetaJSON:string(meta),Raw:raw}
+   e:=UnifiedEvent{SessionUID:ids[sid],RequestID:fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),Direction:string(p.Dir),Status:status,CreatedAt:time.UnixMicro(us).UnixMilli(),Summary:fmt.Sprintf("FC%02X %s %s",byte(p.Function),p.Status,msg.String),MetaJSON:string(meta),Raw:raw}
    // Legacy zero could be unmeasured; do not fabricate measured zero.
    if p.Dir==modbus.DirRX && rtt.Valid && rtt.Int64>0{e.RTTUS=&rtt.Int64}
    if _,err:=insertUnifiedEvent(ctx,write,e);err!=nil{rr.Close();return err}
