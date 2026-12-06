@@ -107,7 +107,9 @@ func syncEvidenceDir(dir string)error{
 }
 // Bound decoded-record groups while amortizing durable commits under backlog.
 const evrGroupLimit = 3000
-const networkGroupLimit = 1500
+// Network groups retain a separate, smaller bound and the 16 MiB pipeline
+// byte budget. Larger groups amortize FULL commits when ingress is backlogged.
+const networkGroupLimit = 2500
 const evrSegmentLimit = 500
 type evrMeta struct{session int64;connection string}
 func (s *evrStore) write(ctx context.Context,items []item)error{

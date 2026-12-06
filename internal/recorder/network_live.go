@@ -33,7 +33,7 @@ func(s *evrStore)writeNetwork(ctx context.Context,items []item)error{
  var batch []item
  for _,it:=range items{if it.capture!=nil&&it.capture.record.Layer=="NETWORK"&&it.evidenceUID!=(EvidenceUID{}){batch=append(batch,it)}}
  if len(batch)==0{return nil}
- if len(batch)>networkGroupLimit{return errors.New("NETWORK group exceeds 1500")}
+ if len(batch)>networkGroupLimit{return fmt.Errorf("NETWORK group exceeds %d",networkGroupLimit)}
  started:=time.Now();defer func(){s.transactionNS.Add(time.Since(started).Nanoseconds())}()
  return s.locked(ctx,func(c *sql.Conn)error{
   if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}

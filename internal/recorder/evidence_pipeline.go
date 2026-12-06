@@ -95,7 +95,7 @@ func(r *Recorder)loopEvidencePipeline(){
   }
   // External segment writers split each type into at most 500 records.
   // Decoded EVR packets can amortize FULL commits across more segments
-  // during backlog. A group containing capture data retains its old bound.
+  // during backlog. A group containing capture data uses a separate, smaller bound.
   n:=queuedItemBytes(it)
   if len(batch)>0&&(bytes+n>maxBatchBytes||(it.capture!=nil&&len(batch)>=networkGroupLimit)){flush()}
   if failed{r.accountPipelineFailure([]item{it},nil,false);return}
