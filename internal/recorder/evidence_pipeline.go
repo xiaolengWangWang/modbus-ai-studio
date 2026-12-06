@@ -39,7 +39,6 @@ func(r *Recorder)loopEvidencePipeline(){
  tick:=time.NewTicker(150*time.Millisecond);defer tick.Stop()
  var batch []item
  bytes:=0
- hasCapture:=false
  var pending *pendingCompatibility
  failed:=false
  await:=func(){
@@ -57,7 +56,7 @@ func(r *Recorder)loopEvidencePipeline(){
  }
  discard:=func(){
   r.accountPipelineFailure(batch,nil,false)
-  clear(batch);batch=nil;bytes=0;hasCapture=false
+  clear(batch);batch=nil;bytes=0
  }
  flush:=func(){
   if len(batch)==0{return}
@@ -71,12 +70,12 @@ func(r *Recorder)loopEvidencePipeline(){
   await()
   if err!=nil{
    r.accountPipelineFailure(batch,err,false);failed=true
-   clear(batch);batch=nil;bytes=0;hasCapture=false;return
+   clear(batch);batch=nil;bytes=0;return
   }
   if failed{discard();return}
   p:=&pendingCompatibility{items:batch,done:make(chan error,1)}
   pending=p
-  batch=nil;bytes=0;hasCapture=false
+  batch=nil;bytes=0
   r.pipelineGroups.Add(1)
   go func(){
    err:=r.commitCompatibility(p.items)
@@ -102,16 +101,18 @@ func(r *Recorder)loopEvidencePipeline(){
     r.accountPipelineFailure([]item{it},nil,false)
     continue
    }
-   // Never mix more than 500 observations with a NETWORK group. Check
-   // before adding the first capture, and flush before exceeding byte budget.
+   // External segment writers split each type into at most 500 records.
+   // Keep the overall group and estimated byte bounds unchanged.
    n:=queuedItemBytes(it)
-   if len(batch)>0&&(bytes+n>maxBatchBytes||it.capture!=nil&&len(batch)>=evrSegmentLimit){flush()}
+   if len(batch)>0&&bytes+n>maxBatchBytes{flush()}
    if failed{r.accountPipelineFailure([]item{it},nil,false);continue}
-   batch=append(batch,it);bytes+=n;hasCapture=hasCapture||it.capture!=nil
-   limit:=evrGroupLimit;if hasCapture{limit=evrSegmentLimit}
-   if len(batch)>=limit||bytes>=maxBatchBytes{flush()}
+   batch=append(batch,it);bytes+=n
+   if len(batch)>=evrGroupLimit||bytes>=maxBatchBytes{flush()}
   case <-tick.C:
-   flush()
+   // If the complete group is already queued, consume it immediately
+   // instead of paying another FULL commit for a short group. Never wait
+   // for future arrivals; byte/count checks still flush during draining.
+   if !canFillEvidenceGroup(len(batch),len(r.ch))||failed{flush()}
    // When the input queue drains, resolve the last group before finalizing
    // windows, so a fault never sees only an in-flight compatibility commit.
    if len(r.ch)==0{await();if r.autoFault&&!failed{r.finishAutoFaults()}}
@@ -119,3 +120,5 @@ func(r *Recorder)loopEvidencePipeline(){
   }
  }
 }
+
+func canFillEvidenceGroup(batch,queued int)bool{return batch>0&&batch<evrGroupLimit&&queued>=evrGroupLimit-batch}

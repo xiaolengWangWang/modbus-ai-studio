@@ -48,6 +48,7 @@ func TestNetworkThroughputAcceptance(t *testing.T){
    legacy++;return nil
   });err!=nil{t.Fatal(err)}
  }
+ fmt.Printf("NETWORK_TIMING write_sync_ms=%.3f scan_ms=%.3f index_ms=%.3f commit_ms=%.3f max_commit_ms=%.3f commits=%d pipeline_groups=%d\n",float64(r.evidence.writeNS.Load())/1e6,float64(r.evidence.scanNS.Load())/1e6,float64(r.evidence.indexNS.Load())/1e6,float64(r.evidence.commitNS.Load())/1e6,float64(r.evidence.maxCommitNS.Load())/1e6,r.evidence.commitCount.Load(),r.pipelineGroups.Load())
  actual:=float64(indexed)/elapsed.Seconds()
  fmt.Printf("NETWORK_BENCH offered=%d accepted=%d committed=%d rejected=%d indexed=%d legacy=%d segments=%d integrity_issues=%d peak_queue=%d elapsed=%.3f indexed_per_sec=%.1f frame_bytes=64\n",total,r.Accepted.Load(),r.Committed.Load(),r.RejectedFull.Load(),indexed,legacy,segments,issues,peak,elapsed.Seconds(),actual)
  if indexed!=total||legacy!=indexed||r.Committed.Load()!=indexed||r.Accepted.Load()!=indexed||r.RejectedFull.Load()!=0||r.OutcomeUnknown.Load()!=0||r.Uncommitted.Load()!=0||issues!=0||actual<10000{t.Fatal("NETWORK 10k/s acceptance target not achieved")}

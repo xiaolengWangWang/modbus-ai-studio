@@ -613,6 +613,15 @@ func (r *Recorder) insertBatch(batch []item) error {
 		return err
 	}
 	defer tx.Rollback()
+	for offset:=0;offset<len(batch);offset+=evrSegmentLimit{
+		if err:=insertCaptures(tx,batch[offset:min(offset+evrSegmentLimit,len(batch))]);err!=nil{return err}
+	}
+	captureOnly:=len(batch)>0
+	for _,it:=range batch{if it.capture==nil{captureOnly=false;break}}
+	if captureOnly{
+		if err:=tx.Commit();err!=nil{return fmt.Errorf("%w: %v",ErrCommitOutcomeUnknown,err)}
+		return nil
+	}
 	const columns = "session_id,time,request_id,direction,protocol,slave,tx_id,function,address,count,raw,status,rtt_us,error,connection_id,raw_codec"
 	const params = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
 	st, err := tx.Prepare("INSERT INTO packets (" + columns + ") VALUES (" + params + ")")
@@ -635,9 +644,6 @@ func (r *Recorder) insertBatch(batch []item) error {
 		return err
 	}
 	defer ast.Close()
-	if err := insertCaptures(tx, batch); err != nil {
-		return err
-	}
 	for _, it := range batch {
 		if it.capture != nil {
 			continue

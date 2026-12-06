@@ -1,7 +1,9 @@
 package recorder
 
 import (
+ "bufio"
  "context"
+ "time"
  "database/sql"
  "errors"
  "fmt"
@@ -31,20 +33,35 @@ func(s *evrStore)writeNetwork(ctx context.Context,items []item)error{
  var batch []item
  for _,it:=range items{if it.capture!=nil&&it.capture.record.Layer=="NETWORK"&&it.evidenceUID!=(EvidenceUID{}){batch=append(batch,it)}}
  if len(batch)==0{return nil}
+ if len(batch)>evrGroupLimit{return errors.New("NETWORK group exceeds 1500")}
+ started:=time.Now();defer func(){s.transactionNS.Add(time.Since(started).Nanoseconds())}()
  return s.locked(ctx,func(c *sql.Conn)error{
   if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}
+  for offset:=0;offset<len(batch);offset+=evrSegmentLimit{
+   if err:=s.writeNetworkSegment(ctx,c,batch[offset:min(offset+evrSegmentLimit,len(batch))]);err!=nil{return errors.Join(err,syncEvidenceDir(s.dir))}
+  }
+  return syncEvidenceDir(s.dir)
+ })
+}
+func(s *evrStore)writeNetworkSegment(ctx context.Context,c *sql.Conn,batch []item)error{
+  started:=time.Now()
   name:=newEvidenceUID().String()+".pcapng";path:=filepath.Join(s.dir,name)
   f,err:=os.OpenFile(path,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if err!=nil{return err};defer f.Close()
-  w:=pcapngWriter{w:f}
+  writer:=bufio.NewWriterSize(f,128<<10)
+  w:=pcapngWriter{w:writer}
   if err:=w.start();err!=nil{return err}
   for _,it:=range batch{if err:=w.record(it.capture.record);err!=nil{return err}}
+  if err:=writer.Flush();err!=nil{return err}
   if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
-  if err:=syncEvidenceDir(s.dir);err!=nil{return err}
+  s.writeNS.Add(time.Since(started).Nanoseconds())
+  scanStart:=time.Now()
   var rows []PCAPNGIndex
   result,err:=ScanPCAPNG(ctx,path,func(p PCAPNGIndex)error{rows=append(rows,p);return nil})
   if err!=nil{return err}
   if result.Packets!=int64(len(batch)){return errors.New("network index count mismatch")}
   hash,size,err:=archiveDigest(ctx,path,evrMaxFile);if err!=nil{return err}
+  s.scanNS.Add(time.Since(scanStart).Nanoseconds())
+  indexStart:=time.Now();defer func(){s.indexNS.Add(time.Since(indexStart).Nanoseconds())}()
   if _,err:=c.ExecContext(ctx,"INSERT INTO network_files VALUES(?,?,?,?,'INDEXED')",name,hash,size,len(rows));err!=nil{return err}
   stmt,err:=c.PrepareContext(ctx,"INSERT INTO network_packets VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");if err!=nil{return err};defer stmt.Close()
   for i,p:=range rows{
@@ -52,7 +69,6 @@ func(s *evrStore)writeNetwork(ctx context.Context,items []item)error{
    if _,err:=stmt.ExecContext(ctx,it.evidenceUID.String(),name,p.Seq,it.session,it.capture.connection,it.capture.record.Direction,p.BlockOffset,p.PayloadOffset,p.BlockLen,p.CapturedLen,p.OriginalLen,p.InterfaceID,p.LinkType,p.TimestampNS,p.SHA256);err!=nil{return err}
   }
   return nil
- })
 }
 
 // Network orphans are reported, not assigned invented capture UIDs.

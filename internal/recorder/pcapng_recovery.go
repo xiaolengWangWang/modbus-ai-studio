@@ -1,6 +1,7 @@
 package recorder
 
 import (
+ "bufio"
  "context"
  "crypto/sha256"
  "database/sql"
@@ -35,6 +36,7 @@ func ScanPCAPNG(ctx context.Context,path string,visit func(PCAPNGIndex)error)(PC
  info,err:=os.Lstat(path);if err!=nil{return result,err}
  if !info.Mode().IsRegular()||info.Size()>evrMaxFile{return result,errors.New("invalid PCAPNG file")}
  f,err:=os.Open(path);if err!=nil{return result,err};defer f.Close()
+ reader:=bufio.NewReaderSize(f,128<<10)
  fail:=func(issue string)(PCAPNGScanResult,error){result.Issue=issue;return result,fmt.Errorf("%s at %d",issue,result.ValidEnd)}
  type iface struct{link uint16;snap uint32}
  var interfaces []iface
@@ -42,14 +44,14 @@ func ScanPCAPNG(ctx context.Context,path string,visit func(PCAPNGIndex)error)(PC
  for{
   if err:=ctx.Err();err!=nil{return result,err}
   var h [8]byte
-  n,err:=io.ReadFull(f,h[:])
+  n,err:=io.ReadFull(reader,h[:])
   if n==0&&err==io.EOF{if !section{return fail("MISSING_SECTION")};return result,nil}
   if err!=nil{return fail("TRUNCATED_BLOCK_HEADER")}
   kind,size:=evrLE.Uint32(h[:]),evrLE.Uint32(h[4:])
   if size<12||size%4!=0||size>4<<20+64{return fail("INVALID_BLOCK_LENGTH")}
   if int64(size)>info.Size()-result.ValidEnd{return fail("TRUNCATED_BLOCK")}
   data:=make([]byte,int(size)-8)
-  if _,err:=io.ReadFull(f,data);err!=nil{return fail("TRUNCATED_BLOCK")}
+  if _,err:=io.ReadFull(reader,data);err!=nil{return fail("TRUNCATED_BLOCK")}
   if evrLE.Uint32(data[len(data)-4:])!=size{return fail("BLOCK_LENGTH_MISMATCH")}
   body:=data[:len(data)-4]
   switch kind{
