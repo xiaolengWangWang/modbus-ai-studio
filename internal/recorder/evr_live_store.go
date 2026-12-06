@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS evr_integrity_issues(
  observed_at_ms INTEGER NOT NULL
 ) STRICT;
 `
-type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS,maxCommitNS,slowCommits atomic.Int64}
+type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS,maxCommitNS,slowCommits,commitCount atomic.Int64}
 type EVRRecoveryReport struct{Indexed,Recovered,Partial,Quarantined int `json:",omitempty"`}
 
 // All cooperating writers and recovery scans serialize through a SQLite
@@ -81,6 +81,7 @@ func (s *evrStore) locked(ctx context.Context,fn func(*sql.Conn)error)error{
  _,err=c.ExecContext(ctx,"COMMIT")
  commitElapsed:=time.Since(commitStart).Nanoseconds()
  s.commitNS.Add(commitElapsed)
+ s.commitCount.Add(1)
  atomicMax(&s.maxCommitNS,commitElapsed)
  if commitElapsed>=int64(50*time.Millisecond){s.slowCommits.Add(1)}
  if err!=nil{return fmt.Errorf("evidence index commit outcome uncertain: %w",err)}
@@ -93,15 +94,24 @@ func syncEvidenceDir(dir string)error{
  f,err:=os.Open(dir);if err!=nil{return err}
  return errors.Join(f.Sync(),f.Close())
 }
+const evrGroupLimit = 1500
+const evrSegmentLimit = 500
 type evrMeta struct{session int64;connection string}
 func (s *evrStore) write(ctx context.Context,items []item)error{
  var batch []item
  for _,it:=range items{if it.evidenceUID!=(EvidenceUID{})&&it.capture==nil{batch=append(batch,it)}}
  if len(batch)==0{return nil}
- if len(batch)>500{return errors.New("EVR batch exceeds 500")}
+ if len(batch)>evrGroupLimit{return errors.New("EVR group exceeds 1500")}
  started:=time.Now();defer func(){s.transactionNS.Add(time.Since(started).Nanoseconds())}()
  return s.locked(ctx,func(c *sql.Conn)error{
   if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}
+  for offset:=0;offset<len(batch);offset+=evrSegmentLimit{
+   if err:=s.writeSegment(ctx,c,batch[offset:min(offset+evrSegmentLimit,len(batch))]);err!=nil{return err}
+  }
+  return nil
+ })
+}
+func(s *evrStore)writeSegment(ctx context.Context,c *sql.Conn,batch []item)error{
   writeStart:=time.Now()
   file,bid:=newEvidenceUID(),newEvidenceUID()
   name:=file.String()+".mbraw";path:=filepath.Join(s.dir,name)
@@ -128,7 +138,6 @@ func (s *evrStore) write(ctx context.Context,items []item)error{
   err=s.indexRows(ctx,c,name,rows,result,"INDEXED",metadata)
   s.indexNS.Add(time.Since(indexStart).Nanoseconds())
   return err
- })
 }
 func readEVRRows(ctx context.Context,path string)([]EVRIndex,EVRScanResult,error){
  var rows []EVRIndex

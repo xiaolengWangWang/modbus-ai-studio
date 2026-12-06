@@ -488,6 +488,7 @@ func (r *Recorder) loop() {
 	defer tick.Stop()
 	var batch []item
 	var batchBytes int
+	var batchHasCapture bool
 	failed := false
 	unknownInBatch := int64(0)
 	flush := func() {
@@ -522,6 +523,7 @@ func (r *Recorder) loop() {
 		clear(batch)
 		batch = batch[:0]
 		batchBytes = 0
+		batchHasCapture = false
 	}
 	for {
 		select {
@@ -550,7 +552,10 @@ func (r *Recorder) loop() {
 			}
 			batchBytes += queuedItemBytes(it)
 			batch = append(batch, it)
-			if !failed && (len(batch) >= 500 || batchBytes >= maxBatchBytes) {
+			batchHasCapture = batchHasCapture || it.capture != nil
+			limit:=500
+			if r.evidence!=nil&&!batchHasCapture {limit=evrGroupLimit}
+			if !failed && (len(batch) >= limit || batchBytes >= maxBatchBytes) {
 				flush()
 			}
 		case <-tick.C:
