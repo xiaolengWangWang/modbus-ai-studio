@@ -15,6 +15,9 @@ import (
  "time"
 )
 
+// A larger writer page cache reduces random-index page churn on growing
+// evidence indexes. Keep SQLite cache spilling enabled and FULL durability.
+const evrWriterCacheKiB = 32768
 const evrIndexSchema = `
 CREATE TABLE IF NOT EXISTS evr_files(
  file_uid TEXT PRIMARY KEY, volume_uid TEXT NOT NULL, name TEXT NOT NULL UNIQUE,
@@ -46,7 +49,7 @@ CREATE TABLE IF NOT EXISTS evr_integrity_issues(
  observed_at_ms INTEGER NOT NULL
 ) STRICT;
 `
-type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS,maxCommitNS,slowCommits,commitCount atomic.Int64; checkpointCount,checkpointNS,maxCheckpointNS,checkpointBusy,checkpointFrames,checkpointBacklog,checkpointDeferred atomic.Int64; checkpointCancel context.CancelFunc;checkpointDone chan struct{};checkpointErr atomic.Pointer[error]}
+type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS,maxCommitNS,slowCommits,commitCount atomic.Int64; checkpointActive atomic.Bool; checkpointStarted atomic.Int64; slowCommitCheckpointOverlap,slowCommitNoOverlap,maxObservedWALBytes atomic.Int64; checkpointCount,checkpointNS,maxCheckpointNS,checkpointBusy,checkpointFrames,checkpointBacklog,checkpointDeferred atomic.Int64; checkpointCancel context.CancelFunc;checkpointDone chan struct{};checkpointErr atomic.Pointer[error]}
 type EVRRecoveryReport struct{Indexed,Recovered,Partial,Quarantined int `json:",omitempty"`}
 
 // All cooperating writers and recovery scans serialize through a SQLite
@@ -59,7 +62,7 @@ func openEVRStore(root string)(*evrStore,error){
  if !info.IsDir()||info.Mode()&os.ModeSymlink!=0{return nil,errors.New("invalid evidence directory")}
  path:=filepath.Join(dir,"index.sqlite")
  if info,err:=os.Lstat(path);err==nil&&!info.Mode().IsRegular(){return nil,errors.New("invalid evidence index file")}else if err!=nil&&!os.IsNotExist(err){return nil,err}
- db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=wal_autocheckpoint(16384)")
+ db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=wal_autocheckpoint(16384)&_pragma=cache_size(-32768)")
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
  if _,err:=db.Exec(evrIndexSchema+networkIndexSchema+faultWindowSchema+autoFaultSchema+evidenceSealSchema);err!=nil{db.Close();return nil,err}
@@ -77,13 +80,21 @@ func (s *evrStore) locked(ctx context.Context,fn func(*sql.Conn)error)error{
  committed:=false
  defer func(){if !committed{c.ExecContext(context.Background(),"ROLLBACK")}}()
  if err:=fn(c);err!=nil{return err}
+ checkpointStartCount:=s.checkpointStarted.Load()
+ checkpointAtStart:=s.checkpointActive.Load()
  commitStart:=time.Now()
  _,err=c.ExecContext(ctx,"COMMIT")
  commitElapsed:=time.Since(commitStart).Nanoseconds()
  s.commitNS.Add(commitElapsed)
  s.commitCount.Add(1)
  atomicMax(&s.maxCommitNS,commitElapsed)
- if commitElapsed>=int64(50*time.Millisecond){s.slowCommits.Add(1)}
+ if commitElapsed>=int64(50*time.Millisecond){
+  s.slowCommits.Add(1)
+  if checkpointAtStart||s.checkpointActive.Load()||s.checkpointStarted.Load()!=checkpointStartCount{s.slowCommitCheckpointOverlap.Add(1)}else{s.slowCommitNoOverlap.Add(1)}
+  // A stat only on slow commits limits measurement overhead. The allocated
+  // WAL size is not the live frame backlog or a physical disk reservation.
+  if info,statErr:=os.Stat(filepath.Join(s.dir,"index.sqlite-wal"));statErr==nil{atomicMax(&s.maxObservedWALBytes,info.Size())}
+ }
  if err!=nil{return fmt.Errorf("evidence index commit outcome uncertain: %w",err)}
  committed=true
  return nil

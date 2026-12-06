@@ -35,6 +35,7 @@ func(s *evrStore)startCheckpointWorker(queuePressure func()bool){
     info,err:=os.Stat(filepath.Join(s.dir,"index.sqlite-wal"))
     if errors.Is(err,os.ErrNotExist){continue}
     if err!=nil{s.checkpointErr.Store(&err);continue}
+    atomicMax(&s.maxObservedWALBytes,info.Size())
     if info.Size()<evidenceCheckpointTrigger{continue}
     commits:=s.commitCount.Load()
     if queuePressure!=nil&&queuePressure(){s.checkpointDeferred.Add(1);continue}
@@ -51,6 +52,9 @@ func(s *evrStore)startCheckpointWorker(queuePressure func()bool){
  }()
 }
 func(s *evrStore)passiveCheckpoint(ctx context.Context,db *sql.DB)error{
+ s.checkpointActive.Store(true)
+ s.checkpointStarted.Add(1)
+ defer s.checkpointActive.Store(false)
  start:=time.Now()
  var busy,log,done int64
  err:=db.QueryRowContext(ctx,"PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy,&log,&done)
