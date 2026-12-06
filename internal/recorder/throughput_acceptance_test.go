@@ -21,8 +21,9 @@ func TestRecorderThroughputAcceptance(t *testing.T){
  sid,err:=r.StartSession(modbus.ModeTCP,"benchmark",1);if err!=nil{t.Fatal(err)}
  const targetRate=10000
  const offerRate=10500
- const seconds=10
- const total=offerRate*seconds
+ seconds:=10
+ if os.Getenv("MODBUS_RECORDER_LONG")=="1"{seconds=120}
+ total:=offerRate*seconds
  start:=time.Now()
  for i:=0;i<total;i++{
   if i%100==0{time.Sleep(time.Until(start.Add(time.Duration(i)*time.Second/offerRate)))}
@@ -46,6 +47,7 @@ func TestRecorderThroughputAcceptance(t *testing.T){
   if err==nil{err=db.QueryRow("SELECT count(*) FROM live_events").Scan(&live)}
   db.Close();if err!=nil{t.Fatal(err)};rows+=count;projected+=live
  }
+ fmt.Printf("SQLITE_TIMING batches=%d write_ms=%.3f max_batch_ms=%.3f rotations=%d rotation_ms=%.3f max_rotation_ms=%.3f\n",r.writeBatches.Load(),float64(r.writeNS.Load())/1e6,float64(r.maxWriteNS.Load())/1e6,r.rotationCount.Load(),float64(r.rotationNS.Load())/1e6,float64(r.maxRotationNS.Load())/1e6)
  fmt.Printf("RECORDER_BENCH target_rate=10000 offered_rate=10500 offered=%d accepted=%d committed=%d rejected=%d unknown=%d uncommitted=%d offer_seconds=%.3f total_seconds=%.3f committed_per_sec=%.1f rows=%d projected=%d volumes=%d db_bytes=%d wal_bytes_after_close=%d frame_bytes=13\n",total,accepted,committed,rejected,r.OutcomeUnknown.Load(),r.Uncommitted.Load(),offeredDuration.Seconds(),elapsed.Seconds(),float64(committed)/elapsed.Seconds(),rows,projected,len(files),bytes,walBytes)
  if accepted+rejected!=total||committed!=accepted||rows!=committed||projected!=committed||r.OutcomeUnknown.Load()!=0||r.Uncommitted.Load()!=0{t.Fatal("record accounting mismatch")}
  if rejected!=0||float64(committed)/elapsed.Seconds()<targetRate{t.Fatal("10k/s acceptance target not achieved")}

@@ -83,16 +83,20 @@ func projectionSummary(s string) string {
 }
 // Keep SQL parameter counts below even the older SQLite limit of 999.
 const liveProjectionChunk = 64
-type projectionKey struct { table string; source int64 }
 type liveProjectionStatements struct {
  tx *sql.Tx
  args []any
- raw map[projectionKey][]byte
+ raw [][]byte
+ eventStmt, payloadStmt *sql.Stmt
 }
 func prepareLiveProjection(tx *sql.Tx) (*liveProjectionStatements,error) {
- return &liveProjectionStatements{tx:tx,args:make([]any,0,liveProjectionChunk*11),raw:make(map[projectionKey][]byte)},nil
+ e,err:=tx.Prepare("INSERT INTO live_events(id,session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?,?)",liveProjectionChunk))
+ if err!=nil{return nil,err}
+ p,err:=tx.Prepare("INSERT INTO live_event_payloads(event_id,raw_bytes) VALUES "+multiValues("(?,?)",liveProjectionChunk))
+ if err!=nil{e.Close();return nil,err}
+ return &liveProjectionStatements{tx:tx,args:make([]any,0,liveProjectionChunk*11),raw:make([][]byte,0,liveProjectionChunk),eventStmt:e,payloadStmt:p},nil
 }
-func (s *liveProjectionStatements) close(){ clear(s.args);clear(s.raw) }
+func (s *liveProjectionStatements) close(){ clear(s.args);clear(s.raw);s.eventStmt.Close();s.payloadStmt.Close() }
 
 func multiValues(row string,n int) string {
  return strings.TrimSuffix(strings.Repeat(row+",",n),",")
@@ -105,24 +109,22 @@ func (s *liveProjectionStatements) flush() error {
  if err!=nil{return err}
  args:=make([]any,0,n*12)
  for i:=0;i<n;i++{args=append(args,first+int64(i));args=append(args,s.args[i*11:(i+1)*11]...)}
- rows,err:=s.tx.Query("INSERT INTO live_events(id,session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?,?)",n)+" RETURNING id,source_table,source_id",args...)
- if err!=nil{return err}
- defer rows.Close()
- payload:=make([]any,0,n*2)
- seen:=0
- for rows.Next(){
-  var id int64;var key projectionKey
-  if err:=rows.Scan(&id,&key.table,&key.source);err!=nil{return err}
-  seen++
-  if data,ok:=s.raw[key];ok{payload=append(payload,id,data);delete(s.raw,key)}
+ if len(s.raw)!=n{return fmt.Errorf("live projection payload count mismatch")}
+ // IDs are explicitly reserved in the same transaction, not inferred from
+ // SQLite RETURNING order. Payloads reference exactly those inserted IDs.
+ if n==liveProjectionChunk{
+  if _,err:=s.eventStmt.Exec(args...);err!=nil{return err}
+ }else{
+  if _,err:=s.tx.Exec("INSERT INTO live_events(id,session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?,?)",n),args...);err!=nil{return err}
  }
- if err:=rows.Err();err!=nil{return err}
- if err:=rows.Close();err!=nil{return err}
- if seen!=n||len(s.raw)!=0{return fmt.Errorf("live projection mapping mismatch: %d/%d",seen,n)}
- if len(payload)>0{
+ payload:=make([]any,0,n*2)
+ for i,data:=range s.raw{if len(data)>0{payload=append(payload,first+int64(i),data)}}
+ if len(payload)==liveProjectionChunk*2{
+  if _,err:=s.payloadStmt.Exec(payload...);err!=nil{return err}
+ }else if len(payload)>0{
   if _,err:=s.tx.Exec("INSERT INTO live_event_payloads(event_id,raw_bytes) VALUES "+multiValues("(?,?)",len(payload)/2),payload...);err!=nil{return err}
  }
- clear(s.args);s.args=s.args[:0]
+ clear(s.args);s.args=s.args[:0];clear(s.raw);s.raw=s.raw[:0]
  return nil
 }
 
@@ -151,7 +153,7 @@ func (s *liveProjectionStatements) packetFrom(table string,session,source int64,
  meta,err:=json.Marshal(packetProjectionMetadata{p.Status,p.ConnectionID,p.ControlGroup,p.Function,p.Slave,p.Address,p.Count,p.Time.UnixMicro()})
  if err!=nil{return err}
  s.args=append(s.args,session,table,source,fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),direction,status,p.Time.UnixMilli(),rtt,len(p.Raw),projectionSummary(fmt.Sprintf("FC%02X %s %s",byte(p.Function),p.Status,msg)),string(meta))
- if len(p.Raw)>0 && len(p.Raw)<=4096 {s.raw[projectionKey{table,source}]=p.Raw}
+ if len(p.Raw)>0 && len(p.Raw)<=4096 {s.raw=append(s.raw,p.Raw)}else{s.raw=append(s.raw,nil)}
  if len(s.args)/11>=liveProjectionChunk{return s.flush()}
  return nil
 }

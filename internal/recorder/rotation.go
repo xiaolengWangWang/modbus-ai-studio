@@ -189,6 +189,7 @@ func (r *Recorder) reserveFile() (string, error) {
 }
 
 func (r *Recorder) rotateLocked() error {
+	started:=time.Now();defer func(){n:=time.Since(started).Nanoseconds();r.rotationCount.Add(1);r.rotationNS.Add(n);atomicMax(&r.maxRotationNS,n)}()
 	path, err := r.reserveFile()
 	if err != nil {
 		return err

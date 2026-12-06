@@ -176,6 +176,7 @@ type Recorder struct {
 	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
 	evidence *evrStore // optional independent evidence index; immutable after open
 	evidenceRecovery EVRRecoveryReport
+	writeBatches,writeNS,maxWriteNS,rotationCount,rotationNS,maxRotationNS atomic.Int64
 	archiveCancel context.CancelFunc
 	archiveDone chan struct{}
 	archiveErr atomic.Pointer[error]
@@ -553,6 +554,7 @@ func (r *Recorder) loop() {
 }
 
 func (r *Recorder) insert(batch []item) error {
+	started:=time.Now();defer func(){n:=time.Since(started).Nanoseconds();r.writeBatches.Add(1);r.writeNS.Add(n);atomicMax(&r.maxWriteNS,n)}()
 	r.dbMu.Lock()
 	defer r.dbMu.Unlock()
 	return r.insertLocked(batch)
@@ -1075,3 +1077,5 @@ func (r *Recorder) Prune(before time.Time) error {
 
 // EvidenceRecovery reports startup reconciliation results for optional EVR.
 func (r *Recorder) EvidenceRecovery() EVRRecoveryReport { return r.evidenceRecovery }
+
+func atomicMax(target *atomic.Int64,n int64){for old:=target.Load();n>old;old=target.Load(){if target.CompareAndSwap(old,n){return}}}

@@ -144,3 +144,6 @@ archive-evidence ROOT SOURCE NEW.tar.gz：要求调用者停止所有记录进�
 联合归档扩展：同时包含已索引 PCAPNG 段（有任何完整性问题则拒绝）；restore-evidence ARCHIVE EXPECTED_SHA256 NEW_DIR 使用私有 staging 严格名单、大小、逐项及整包 SHA 校验，随后核对 SQLite/EVR/NETWORK 索引与文件。不接受孤儿自动重建后的结果作为已验证归档；成功独占创建目标目录并以 data 子目录发布，POSIX 同步目录，失败保留原件。旧归档可能在暂存索引补空 NETWORK 表，恢复布局用于离线检查，尚非原 recorder 根目录原位恢复；中断可能留下空目录。尚不包含全部历史 SQLite 卷、目录账本或自动封存/淘汰。
 
 冻结故障窗口：新增 freeze-fault-window ROOT SESSION_ID RFC3339_TIME（先停止记录并排空队列，故障后 10 秒已结束），固定前 30 秒后 10 秒内已校验且已关联会话的 EVR1/PCAPNG 证据，最多 100000 引用/窗口，超限整体拒绝。frozen_fault_windows/frozen_fault_refs 持久登记，FrozenSegmentReferences 供未来淘汰门禁，重叠窗口独立引用；无关联/隔离证据不纳入。覆盖状态始终 UNPROVEN，不能由进程聚合 Gap 推断会话完整性。当前无 ERROR_AUTO 自动触发、预触发环形缓存、实时后窗口采集、释放引用或实际淘汰；保留所有原始段。新增重叠与边界测试。
+
+## SQLite 吞吐稳定性整改
+4f2d3c1 同一提交普通 SQLite 两次 9885.1/s（3499 拒收）、10108.1/s（596 拒收）；EVR 10468.1/s 零拒收。移除已显式分配事件 ID 的 RETURNING 回读，直接按事务内保留 ID 映射载荷，复用完整 64 行预编译语句，余数仍单次 SQL；不改变队列、FTS、索引、事务边界或门禁。新增 SQL 批次总耗时/最大耗时、分卷次数/总耗时/最大耗时；根因待实测，优化不是已确认的瓶颈。长时 SQLite 测试可设置 MODBUS_RECORDER_LONG=1（120 秒、126 万条）。
