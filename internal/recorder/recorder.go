@@ -264,6 +264,7 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	}
 	if os.Getenv("MODBUS_LIVE_EVR")=="1" {
 		r.evidence,err=openEVRStore(path)
+		if err==nil { err=r.evidence.locked(context.Background(),func(c *sql.Conn)error{return requireEvidenceOpen(context.Background(),c)}) }
 		if err==nil { r.evidenceRecovery,err=r.evidence.recover(context.Background()) }
 		if err!=nil { if r.evidence!=nil { r.evidence.db.Close() };r.readDB.Close();r.db.Close();return nil,fmt.Errorf("EVR startup recovery: %w",err) }
 	}

@@ -189,7 +189,7 @@ func RestoreEvidenceBundle(ctx context.Context,path,expected,destination string)
  db.SetMaxOpenConns(1)
  store:=&evrStore{db:db,dir:dir}
  // Legacy bundles before network support may omit the network tables.
- if _,err:=db.Exec(networkIndexSchema);err!=nil{db.Close();return out,err}
+ if _,err:=db.Exec(networkIndexSchema+faultWindowSchema+autoFaultSchema+evidenceSealSchema);err!=nil{db.Close();return out,err}
  report,err:=store.recover(ctx)
  if err!=nil{db.Close();return out,err}
  var issues int

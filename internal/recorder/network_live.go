@@ -32,6 +32,7 @@ func(s *evrStore)writeNetwork(ctx context.Context,items []item)error{
  for _,it:=range items{if it.capture!=nil&&it.capture.record.Layer=="NETWORK"&&it.evidenceUID!=(EvidenceUID{}){batch=append(batch,it)}}
  if len(batch)==0{return nil}
  return s.locked(ctx,func(c *sql.Conn)error{
+  if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}
   name:=newEvidenceUID().String()+".pcapng";path:=filepath.Join(s.dir,name)
   f,err:=os.OpenFile(path,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if err!=nil{return err};defer f.Close()
   w:=pcapngWriter{w:f}

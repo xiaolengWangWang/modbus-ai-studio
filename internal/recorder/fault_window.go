@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS frozen_fault_refs(
  PRIMARY KEY(window_uid,kind,capture_uid)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS frozen_fault_segment_refs ON frozen_fault_refs(name);
+CREATE TABLE IF NOT EXISTS frozen_fault_segments(
+ window_uid TEXT NOT NULL REFERENCES frozen_fault_windows(window_uid),kind TEXT NOT NULL CHECK(kind IN ('EVR1','PCAPNG')),
+ name TEXT NOT NULL,segment_sha256 TEXT NOT NULL,matching_count INTEGER NOT NULL CHECK(matching_count>0),
+ PRIMARY KEY(window_uid,kind,name)
+) STRICT;
+CREATE INDEX IF NOT EXISTS frozen_fault_segments_name ON frozen_fault_segments(name);
 `
 type FrozenFaultWindow struct{
  UID string `json:"window_uid"`
@@ -49,6 +55,7 @@ func FreezeFaultWindow(ctx context.Context,root string,session int64,anchor time
  if _,err:=s.recover(ctx);err!=nil{return out,err}
  out=FrozenFaultWindow{newEvidenceUID().String(),session,anchor.UnixNano(),from.UnixNano(),to.UnixNano(),0,"UNPROVEN"}
  err=s.locked(ctx,func(c *sql.Conn)error{
+  if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}
   return pinFaultWindow(ctx,c,&out,false)
  })
  if err!=nil{return FrozenFaultWindow{},fmt.Errorf("freeze fault window: %w",err)}
@@ -62,7 +69,7 @@ func FrozenSegmentReferences(ctx context.Context,root,name string)(int64,error){
  if !bundleNameValid("evidence/"+name){return 0,errors.New("invalid segment name")}
  db,err:=readDatabase(root+".evidence/index.sqlite");if err!=nil{return 0,err};defer db.Close()
  var n int64
- err=db.QueryRowContext(ctx,"SELECT count(DISTINCT window_uid) FROM frozen_fault_refs WHERE name=?",name).Scan(&n)
+ err=db.QueryRowContext(ctx,"SELECT count(*) FROM (SELECT window_uid FROM frozen_fault_refs WHERE name=? UNION SELECT window_uid FROM frozen_fault_segments WHERE name=?)",name,name).Scan(&n)
  return n,err
 }
 

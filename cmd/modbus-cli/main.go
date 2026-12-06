@@ -110,6 +110,9 @@ func runCLI() (status int) {
 	case cmd == "archive-evidence" && len(rest) == 3:
 		result,err:=recorder.CreateEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("证据归档失败：%v",err)}
 		output(result,func(){fmt.Println("证据归档 SHA256：",result.SHA256)})
+	case cmd == "seal-evidence" && len(rest) == 1:
+		result,err:=recorder.SealEvidenceStore(ctx,rest[0]);if err!=nil{fail("证据封存失败：%v",err)}
+		output(result,func(){fmt.Printf("已封存 %d 个证据段；继续采集请使用新记录器根目录\n",result.SegmentCount)})
 	case cmd == "freeze-fault-window" && len(rest) == 3:
 		sid,err:=strconv.ParseInt(rest[1],10,64);if err!=nil{fail("无效会话 ID：%v",err)}
 		at,err:=time.Parse(time.RFC3339Nano,rest[2]);if err!=nil{fail("无效故障时间：%v",err)}
