@@ -1,0 +1,37 @@
+name: SQLite recorder throughput acceptance
+on:
+  push:
+    branches: ['fix/v2.8.1-stability']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  throughput:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Measure recorder throughput and accounting
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+          MODBUS_RECORDER_BENCH: '1'
+        run: |
+          set -o pipefail
+          go test -v -count=1 -timeout 5m -run '^TestRecorderThroughputAcceptance$' ./internal/recorder | tee recorder-throughput.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recorder-throughput
+          path: recorder-throughput.txt
+          if-no-files-found: error
+          retention-days: 14

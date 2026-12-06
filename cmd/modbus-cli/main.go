@@ -98,6 +98,14 @@ func runCLI() (status int) {
 	switch cmd, rest := args[0], args[1:]; {
 	case cmd == "version" && len(rest) == 0:
 		output(map[string]any{"ok": true, "version": version}, func() { fmt.Println("modbus-cli", version) })
+	case cmd == "archive-snapshot" && len(rest) == 2:
+		result, err := recorder.CreateSnapshotArchive(ctx, rest[0], rest[1])
+		if err != nil { fail("归档失败：%v", err) }
+		output(result, func() { fmt.Println("归档 SHA256：", result.SHA256) })
+	case cmd == "restore-snapshot" && len(rest) == 3:
+		result, err := recorder.RestoreSnapshotArchive(ctx, rest[0], rest[1], rest[2])
+		if err != nil { fail("恢复失败：%v", err) }
+		output(result, func() { fmt.Println("已校验并恢复：", rest[2]) })
 	case cmd == "export-unified" && len(rest) == 2:
 		if err := recorder.ExportUnifiedVolume(ctx, rest[0], rest[1]); err != nil {
 			fail("导出统一数据库：%v", err)
