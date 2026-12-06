@@ -211,6 +211,9 @@ func TestIndependentPointProbeReleasesMainSocketForSingleClientDevice(t *testing
 	ws := independentProbeWorkspaceAt(t, simulator.Faults{}, limited)
 	var mainWindow *readWindow
 	locked(func() {
+		// Race-enabled CI can delay a healthy loopback request beyond 100 ms.
+		// This test checks socket ownership, not the minimum device timeout.
+		ws.timeoutE.SetText("1000")
 		d := defaultDef()
 		d.Start, d.Qty, d.Scan = 20, 1, 50*time.Millisecond
 		mainWindow = ws.addWindow(d)

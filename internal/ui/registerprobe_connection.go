@@ -53,7 +53,7 @@ func (ws *Workspace) probeConfig() (connConfig, error) {
 		return connConfig{}, errors.New("正在建立常规连接，请连接完成后检测")
 	}
 	if s := ws.session; s != nil {
-		return connConfig{recID: s.recID, mode: s.mode, target: s.target, timeout: ws.timeout}, nil
+		return connConfig{recID: s.recID, mode: s.mode, target: s.target, timeout: ws.timeout, strictUnitID: s.strictUnitID}, nil
 	}
 	cfg, err := ws.connConfig()
 	if err != nil {
