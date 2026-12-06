@@ -178,3 +178,5 @@ archive-sealed ROOT SOURCE：要求离线且已有封存状态，SOURCE 必须�
 
 ## 低优先级空间保护及 Capture Gap（待 CI）
 新增显式 MODBUS_LOW_PRIORITY_NETWORK=1：调用者将 NETWORK 标为低优先级（非默认），不允许与 ERROR_AUTO 同时启用，APP/STATUS/普通协议报文仍按原路径。后台每2秒采样系统可用空间（Linux/macOS Statfs、Windows GetDiskFreeSpaceEx；其他平台未知）与可选 MODBUS_EVIDENCE_BUDGET_BYTES 逻辑占用；剩余物理空间<128MiB、逻辑预算余量<32MiB或样本错误/超过10秒则拒收该低优先级观察，自动在正常采样后恢复。非实时硬配额，不能保证突发写入不填满磁盘，不会删除源文件。新增 RejectedSpace、ErrCaptureSpace、CaptureSpaceStatus，按 SPACE_BUDGET/SPACE_LOW/SPACE_UNKNOWN 聚合缺口，未接收而非已提交；每批最多7原因，FULL目录账本及应急JSONL/幂等回放支持新原因，旧CHECK约束事务迁移保留记录，目录同步应急文件。仍属进程级拒收统计，未证明精确会话或网卡丢包；未覆盖完整MANUAL_FULL/RING配置及高优先级磁盘耗尽。新增预算/高优先级不受影响及旧账本迁移回放测试。
+
+660c56c 短时 SQLite 10475.0/s、NETWORK 10479.8/s 零拒收；EVR Close 报 evidence checkpoint not in WAL mode（job 146044182895），没有有效吞吐测量。SQLite wal_checkpoint 的负页数还可能表示未执行检查点；BUSY 直接记未完成，负页数且非BUSY重新查询 journal_mode，真正非WAL仍报错。新增新连接与DELETE模式回归。EVR组内段文件分别Sync保持，目录Sync从每段合并到整组索引COMMIT之前一次（错误时也尝试同步目录，索引仍回滚），减少目录同步调用；write_sync_ms 不再包含组级目录同步，组事务时间仍包含。5a08064 120s SQLite 10486.8/s、1404拒收，EVR 10334.9/s、14542拒收，COMMIT 55452.437ms/max226.441ms。未证明共享磁盘长尾已解决。

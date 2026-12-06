@@ -26,3 +26,16 @@ func TestPassiveEvidenceCheckpointKeepsFullAndReader(t *testing.T){
  if err:=s.db.QueryRow("PRAGMA synchronous").Scan(&n);err!=nil||n!=2{t.Fatalf("writer durability changed %d %v",n,err)}
  if err:=s.db.QueryRow("SELECT count(*) FROM evr_records").Scan(&n);err!=nil||n!=1{t.Fatalf("lost index %d %v",n,err)}
 }
+
+func TestPassiveCheckpointDistinguishesNoWALFromNoWork(t *testing.T){
+ ctx:=context.Background()
+ dir:=t.TempDir()
+ // A fresh connection may not yet have opened the WAL.
+ s,err:=openEVRStore(filepath.Join(dir,"packets.sqlite3"));if err!=nil{t.Fatal(err)};defer s.db.Close()
+ db,err:=sql.Open(driverName,fileURI(filepath.Join(s.dir,"index.sqlite"))+"?mode=rw&_pragma=busy_timeout(0)&_pragma=synchronous(FULL)");if err!=nil{t.Fatal(err)};defer db.Close()
+ if err:=s.passiveCheckpoint(ctx,db);err!=nil{t.Fatal(err)}
+ // An actual rollback-journal database must still be rejected.
+ nonWAL,err:=sql.Open(driverName,fileURI(filepath.Join(dir,"rollback.sqlite"))+"?_pragma=journal_mode(DELETE)");if err!=nil{t.Fatal(err)};defer nonWAL.Close()
+ if _,err:=nonWAL.Exec("CREATE TABLE fixture(id INTEGER)");err!=nil{t.Fatal(err)}
+ if err:=s.passiveCheckpoint(ctx,nonWAL);err==nil{t.Fatal("accepted non-WAL database")}
+}

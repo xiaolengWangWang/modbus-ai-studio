@@ -106,9 +106,11 @@ func (s *evrStore) write(ctx context.Context,items []item)error{
  return s.locked(ctx,func(c *sql.Conn)error{
   if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}
   for offset:=0;offset<len(batch);offset+=evrSegmentLimit{
-   if err:=s.writeSegment(ctx,c,batch[offset:min(offset+evrSegmentLimit,len(batch))]);err!=nil{return err}
+   if err:=s.writeSegment(ctx,c,batch[offset:min(offset+evrSegmentLimit,len(batch))]);err!=nil{return errors.Join(err,syncEvidenceDir(s.dir))}
   }
-  return nil
+  // Every segment file has been synced. Publish directory entries together
+  // before the encompassing FULL index transaction can commit.
+  return syncEvidenceDir(s.dir)
  })
 }
 func(s *evrStore)writeSegment(ctx context.Context,c *sql.Conn,batch []item)error{
@@ -127,7 +129,6 @@ func(s *evrStore)writeSegment(ctx context.Context,c *sql.Conn,batch []item)error
   }
   if err:=writer.Flush();err!=nil{return err}
   if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
-  if err:=syncEvidenceDir(s.dir);err!=nil{return err}
   s.writeNS.Add(time.Since(writeStart).Nanoseconds())
   scanStart:=time.Now()
   rows,result,err:=readEVRRows(ctx,path)

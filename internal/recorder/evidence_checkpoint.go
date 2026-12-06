@@ -54,7 +54,17 @@ func(s *evrStore)passiveCheckpoint(ctx context.Context,db *sql.DB)error{
  if busy!=0||log<0||done<0||done<log{s.checkpointBusy.Add(1)}
  if done>=0{s.checkpointFrames.Add(done)}
  if log>=done&&done>=0{s.checkpointBacklog.Store(log-done)}
- if log<0||done<0{return fmt.Errorf("evidence checkpoint not in WAL mode")}
+ // Negative page counts can indicate that no checkpoint ran (including
+ // contention or an unopened WAL on a fresh connection). They are not
+ // by themselves proof that the database left WAL mode.
+ if busy!=0{return nil}
+ if log<0||done<0{
+  var mode string
+  if err:=db.QueryRowContext(ctx,"PRAGMA journal_mode").Scan(&mode);err!=nil{
+   if isBusy(err){return nil};return err
+  }
+  if mode!="wal"{return fmt.Errorf("evidence checkpoint not in WAL mode: %s",mode)}
+ }
  return nil
 }
 func(s *evrStore)stopCheckpointWorker()error{
