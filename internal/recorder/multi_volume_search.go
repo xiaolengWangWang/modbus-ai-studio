@@ -39,20 +39,43 @@ type VolumeSearchPage struct {
 // keyset pagination. New inserts/backfills are excluded by the first page's
 // highwater marks. Deletion is still visible; this is not a frozen DB snapshot.
 // Duplicate volume identities (e.g. source + its backup) are rejected.
+type eventSearchSource struct {
+ name, key string
+ read func(context.Context,func(*UnifiedVolume)error)error
+}
+func fileSearchSource(path string) eventSearchSource {
+ return eventSearchSource{name:filepath.Base(path),key:"file:"+path,read:func(ctx context.Context,fn func(*UnifiedVolume)error)error{
+  if err:=ctx.Err();err!=nil{return err}
+  info,err:=os.Lstat(path);if err!=nil{return err}
+  if !info.Mode().IsRegular(){return errors.New("search volume must be a regular file")}
+  v,err:=OpenEventVolume(path);if err!=nil{return err}
+  defer v.Close()
+  return fn(v)
+ }}
+}
 func SearchEventVolumes(ctx context.Context,paths []string,f UnifiedFilter,term string,cursor *MultiVolumeCursor)(VolumeSearchPage,error){
+ if len(paths)<1||len(paths)>MaxSearchVolumes{return VolumeSearchPage{},fmt.Errorf("select 1..%d volumes",MaxSearchVolumes)}
+ sources:=make([]eventSearchSource,0,len(paths))
+ for _,path:=range paths{sources=append(sources,fileSearchSource(path))}
+ return searchSources(ctx,sources,f,term,cursor)
+}
+func searchSources(ctx context.Context,sources []eventSearchSource,f UnifiedFilter,term string,cursor *MultiVolumeCursor)(VolumeSearchPage,error){
  var page VolumeSearchPage
- if len(paths)<1||len(paths)>MaxSearchVolumes{return page,fmt.Errorf("select 1..%d volumes",MaxSearchVolumes)}
+ if len(sources)<1||len(sources)>MaxSearchVolumes{return page,fmt.Errorf("select 1..%d volumes",MaxSearchVolumes)}
  if f.Cursor!=(UnifiedCursor{}){return page,errors.New("single-volume cursor not allowed")}
  if f.Direction!=""&&f.Direction!="TX"&&f.Direction!="RX"&&f.Direction!="SYS"{return page,errors.New("invalid direction")}
  term=strings.TrimSpace(term)
  if len(term)>1024{return page,errors.New("FTS term too long")}
  if f.Limit<=0{f.Limit=100};f.Limit=min(f.Limit,100)
- filterJSON,err:=json.Marshal(struct{Filter UnifiedFilter;Term string}{f,term});if err!=nil{return page,err}
+ keys:=make([]string,0,len(sources))
+ for _,source:=range sources{keys=append(keys,source.key)}
+ sort.Strings(keys)
+ filterJSON,err:=json.Marshal(struct{Filter UnifiedFilter;Term string;Sources []string}{f,term,keys});if err!=nil{return page,err}
  digest:=sha256.Sum256(filterJSON);key:=hex.EncodeToString(digest[:])
  ctx,cancel:=context.WithTimeout(ctx,15*time.Second);defer cancel()
  bounds:=map[string]int64{}
  if cursor!=nil{
-  if cursor.FilterKey!=key||len(cursor.Bounds)!=len(paths)||cursor.BeforeID<=0||cursor.BeforeVolume==""{return page,errors.New("invalid search cursor; restart search")}
+  if cursor.FilterKey!=key||len(cursor.Bounds)!=len(sources)||cursor.BeforeID<=0||cursor.BeforeVolume==""{return page,errors.New("invalid search cursor; restart search")}
   for _,b:=range cursor.Bounds{
    if b.VolumeID==""||b.Highwater<0{return page,errors.New("invalid volume bound")}
    if _,ok:=bounds[b.VolumeID];ok{return page,errors.New("duplicate cursor volume")}
@@ -63,16 +86,16 @@ func SearchEventVolumes(ctx context.Context,paths []string,f UnifiedFilter,term 
  seen:=map[string]bool{}
  var roster []VolumeSearchBound
  var all []VolumeSearchEvent
- for _,path:=range paths{
+ for _,source:=range sources{
   if err:=ctx.Err();err!=nil{return page,err}
-  info,err:=os.Lstat(path);if err!=nil{return page,err}
-  if !info.Mode().IsRegular(){return page,errors.New("search volume must be a regular file")}
-  v,err:=OpenEventVolume(path);if err!=nil{return page,fmt.Errorf("%s: unified index unavailable: %w",filepath.Base(path),err)}
-  items,bound,err:=searchOneVolume(ctx,v,filepath.Base(path),f,term,cursor,bounds,seen)
-  closeErr:=v.Close()
-  if err!=nil{return page,err};if closeErr!=nil{return page,closeErr}
-  seen[bound.VolumeID]=true
-  roster=append(roster,bound);all=append(all,items...)
+  err:=source.read(ctx,func(v *UnifiedVolume)error{
+   items,bound,err:=searchOneVolume(ctx,v,source.name,f,term,cursor,bounds,seen)
+   if err!=nil{return err}
+   seen[bound.VolumeID]=true
+   roster=append(roster,bound);all=append(all,items...)
+   return nil
+  })
+  if err!=nil{return page,fmt.Errorf("%s: %w",source.name,err)}
  }
  sort.Slice(all,func(i,j int)bool{
   a,b:=all[i],all[j]

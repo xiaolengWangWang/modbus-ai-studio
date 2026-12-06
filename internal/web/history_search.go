@@ -68,11 +68,16 @@ func (s *Server) handleMultiHistorySearch(w http.ResponseWriter,r *http.Request)
   Direction string `json:"direction"`
   ErrorsOnly bool `json:"errorsOnly"`
   Cursor *recorder.MultiVolumeCursor `json:"cursor"`
+  UseSnapshots bool `json:"useSnapshots"`
  }
  if !readJSON(w,r,&req){return}
- files,err:=rec.Files()
- if err!=nil{writeError(w,500,"读取分卷清单失败");return}
- page,err:=recorder.SearchEventVolumes(r.Context(),files,recorder.UnifiedFilter{Direction:req.Direction,ErrorsOnly:req.ErrorsOnly,Limit:100},req.Term,req.Cursor)
+ f:=recorder.UnifiedFilter{Direction:req.Direction,ErrorsOnly:req.ErrorsOnly,Limit:100}
+ var page recorder.VolumeSearchPage
+ var err error
+ if req.UseSnapshots{page,err=rec.SearchHistoryWithSnapshots(r.Context(),f,req.Term,req.Cursor)}else{
+  files,e:=rec.Files();if e!=nil{writeError(w,500,"读取分卷清单失败");return}
+  page,err=recorder.SearchEventVolumes(r.Context(),files,f,req.Term,req.Cursor)
+ }
  if err!=nil{writeError(w,400,"跨卷检索失败：请确认卷数量、统一索引、FTS 表达式及游标；分卷变化后重新检索");return}
  type row struct {
   historyEventView

@@ -70,6 +70,7 @@ func (ws *Workspace) openMultiHistory(parent fyne.Window,r *recorder.Recorder){
  term:=widget.NewEntry();term.SetPlaceHolder("FTS5 检索词，例如 FC03")
  direction:=widget.NewSelect([]string{"全部","TX","RX","SYS"},nil);direction.SetSelected("全部")
  errorsOnly:=widget.NewCheck("仅异常",nil)
+ snapshots:=widget.NewCheck("以最新归档快照替代对应历史卷（可能较旧）",nil)
  status:=widget.NewLabel("最多 32 个本机卷；未回填旧卷需先处理。")
  output:=widget.NewMultiLineEntry();output.Disable()
  scroll:=container.NewScroll(output);scroll.SetMinSize(fyne.NewSize(720,360))
@@ -82,20 +83,23 @@ func (ws *Workspace) openMultiHistory(parent fyne.Window,r *recorder.Recorder){
   if reset{cursor=nil}
   f:=recorder.UnifiedFilter{ErrorsOnly:errorsOnly.Checked,Limit:100}
   if direction.Selected!="全部"{f.Direction=direction.Selected}
-  q:=strings.TrimSpace(term.Text);previous:=cursor
-  busy=true;search.Disable();more.Disable();term.Disable();direction.Disable();errorsOnly.Disable()
+  q:=strings.TrimSpace(term.Text);previous:=cursor;useSnapshots:=snapshots.Checked
+  busy=true;search.Disable();more.Disable();term.Disable();direction.Disable();errorsOnly.Disable();snapshots.Disable()
   status.SetText("查询中…")
   go func(){
-   paths,err:=r.Files()
    var page recorder.VolumeSearchPage
-   if err==nil{page,err=recorder.SearchEventVolumes(ctx,paths,f,q,previous)}
+   var err error
+   if useSnapshots{page,err=r.SearchHistoryWithSnapshots(ctx,f,q,previous)}else{
+    paths,e:=r.Files();err=e
+    if err==nil{page,err=recorder.SearchEventVolumes(ctx,paths,f,q,previous)}
+   }
    var b strings.Builder
    for _,e:=range page.Events{
     fmt.Fprintf(&b,"%s  %s  %s  %s\n%s\n\n",e.Name,time.UnixMilli(e.CreatedAt).Format("2006-01-02 15:04:05.000"),e.Direction,e.Status,e.Summary)
    }
    fyne.Do(func(){
     if closed{return}
-    busy=false;search.Enable();term.Enable();direction.Enable();errorsOnly.Enable()
+    busy=false;search.Enable();term.Enable();direction.Enable();errorsOnly.Enable();snapshots.Enable()
     if err!=nil{cursor=nil;output.SetText("");status.SetText("检索失败："+err.Error());return}
     cursor=page.Next;output.SetText(b.String());status.SetText(fmt.Sprintf("%d 条；仅已投影记录。",len(page.Events)))
     if cursor!=nil{more.Enable()}
@@ -105,8 +109,8 @@ func (ws *Workspace) openMultiHistory(parent fyne.Window,r *recorder.Recorder){
  search=widget.NewButton("检索",func(){load(true)})
  more=widget.NewButton("下一页",func(){load(false)});more.Disable()
  invalidate:=func(){cursor=nil;more.Disable()}
- term.OnChanged=func(string){invalidate()};direction.OnChanged=func(string){invalidate()};errorsOnly.OnChanged=func(bool){invalidate()}
- body:=container.NewBorder(container.NewVBox(term,container.NewHBox(direction,errorsOnly,search,more),status),nil,nil,nil,scroll)
+ term.OnChanged=func(string){invalidate()};direction.OnChanged=func(string){invalidate()};errorsOnly.OnChanged=func(bool){invalidate()};snapshots.OnChanged=func(bool){invalidate()}
+ body:=container.NewBorder(container.NewVBox(term,container.NewHBox(direction,errorsOnly,search,more),snapshots,status),nil,nil,nil,scroll)
  dlg:=dialog.NewCustom("本机跨卷事件检索","关闭",body,parent)
  dlg.SetOnClosed(func(){closed=true;cancel()})
  dlg.Resize(fyne.NewSize(800,510));dlg.Show();load(true)

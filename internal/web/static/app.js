@@ -1243,25 +1243,26 @@ function openHistorySearch(name) {
   const message=h('p',{role:'status'});
   const results=h('div',{style:'max-height:50vh;overflow:auto'});
   const multi=name===null;
+  const snapshots=h('input',{type:'checkbox'});
   let cursor='',volumeID='',busy=false;
   const search=h('button',{},'检索');
   const more=h('button',{},'下一页');more.disabled=true;
   async function load(reset) {
     if(busy)return;
     if(reset){cursor='';volumeID='';results.replaceChildren();}
-    busy=true;search.disabled=true;more.disabled=true;term.disabled=true;direction.disabled=true;errors.disabled=true;message.textContent='查询中…';
+    busy=true;search.disabled=true;more.disabled=true;term.disabled=true;direction.disabled=true;errors.disabled=true;snapshots.disabled=true;message.textContent='查询中…';
     try{
       const filters={term:term.value,direction:direction.value,errorsOnly:errors.checked};
-      const data=multi?await api('POST','/api/history/search',{...filters,cursor:cursor||null}):await api('POST','/api/records/'+encodeURIComponent(name)+'/search',{...filters,volumeID,before:cursor});
+      const data=multi?await api('POST','/api/history/search',{...filters,cursor:cursor||null,useSnapshots:snapshots.checked}):await api('POST','/api/records/'+encodeURIComponent(name)+'/search',{...filters,volumeID,before:cursor});
       volumeID=data.volumeID||'';cursor=data.next;
       results.replaceChildren(h('table',{},h('tr',{},['文件','时间','方向','状态','摘要','RTT µs'].map(x=>h('th',{},x))),data.events.map(e=>h('tr',{},h('td',{},e.name||name),h('td',{},new Date(e.createdAt).toLocaleString()),h('td',{},e.direction),h('td',{},e.status),h('td',{},e.summary),h('td',{},e.rttUS??'—')))));
       message.textContent=data.events.length+' 条；仅显示已投影记录，不含原始报文。';
     }catch(e){cursor='';message.textContent=e.message;}
-    finally{busy=false;search.disabled=false;term.disabled=false;direction.disabled=false;errors.disabled=false;more.disabled=!cursor;}
+    finally{busy=false;search.disabled=false;term.disabled=false;direction.disabled=false;errors.disabled=false;snapshots.disabled=false;more.disabled=!cursor;}
   }
   search.onclick=()=>load(true);more.onclick=()=>load(false);
-  for(const el of [term,direction,errors])el.addEventListener('change',()=>{cursor='';more.disabled=true;});
-  dlg.append(h('h3',{},'统一事件检索 — '+(multi?'本机全部卷':name)),term,direction,h('label',{},errors,'仅异常'),search,more,h('button',{onclick:()=>dlg.close()},'关闭'),message,results);
+  for(const el of [term,direction,errors,snapshots])el.addEventListener('change',()=>{cursor='';more.disabled=true;});
+  dlg.append(h('h3',{},'统一事件检索 — '+(multi?'本机全部卷':name)),term,direction,h('label',{},errors,'仅异常'),multi?h('label',{},snapshots,'以最新归档快照替代对应历史卷（可能较旧）'):null,search,more,h('button',{onclick:()=>dlg.close()},'关闭'),message,results);
   dlg.addEventListener('close',()=>dlg.remove(),{once:true});
   document.body.append(dlg);dlg.showModal();
   load(true);
