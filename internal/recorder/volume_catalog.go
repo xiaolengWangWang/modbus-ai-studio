@@ -28,6 +28,21 @@ CREATE TABLE IF NOT EXISTS snapshot_archives (
  verified_at INTEGER NOT NULL,
  UNIQUE(source_name,source_generation)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS sealed_evidence_archives (
+ archive_uid TEXT PRIMARY KEY,source_name TEXT NOT NULL,sealed_at_ms INTEGER NOT NULL,
+ segment_count INTEGER NOT NULL CHECK(segment_count>=0),relative_path TEXT NOT NULL UNIQUE,
+ archive_sha256 TEXT NOT NULL CHECK(length(archive_sha256)=64),
+ manifest_sha256 TEXT NOT NULL CHECK(length(manifest_sha256)=64),
+ archive_size_bytes INTEGER NOT NULL CHECK(archive_size_bytes>0),
+ verified_at_ms INTEGER NOT NULL,
+ status TEXT NOT NULL CHECK(status='VERIFIED')
+) STRICT;
+CREATE TABLE IF NOT EXISTS sealed_evidence_archive_items (
+ archive_uid TEXT NOT NULL REFERENCES sealed_evidence_archives(archive_uid),
+ relative_path TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>0),
+ sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+ PRIMARY KEY(archive_uid,relative_path)
+) STRICT;
 CREATE TABLE IF NOT EXISTS capture_gap_ledger (
  gap_uid TEXT PRIMARY KEY,
  observed_at_ms INTEGER NOT NULL,
@@ -41,7 +56,7 @@ CREATE TABLE IF NOT EXISTS capture_gap_ledger (
 // exclusive active leases: existing multi-process recording remains supported.
 func (r *Recorder) catalogPath() string {return r.root+".volumes.sqlite"}
 func (r *Recorder) openCatalog()(*sql.DB,error){
- db,err:=sql.Open(driverName,fileURI(r.catalogPath())+"?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)")
+ db,err:=sql.Open(driverName,fileURI(r.catalogPath())+"?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)")
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
  if _,err:=db.Exec(catalogSchema);err!=nil{db.Close();return nil,err}

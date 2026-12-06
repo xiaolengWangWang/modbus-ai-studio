@@ -110,6 +110,12 @@ func runCLI() (status int) {
 	case cmd == "archive-evidence" && len(rest) == 3:
 		result,err:=recorder.CreateEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("证据归档失败：%v",err)}
 		output(result,func(){fmt.Println("证据归档 SHA256：",result.SHA256)})
+	case cmd == "archive-sealed" && len(rest) == 2:
+		result,err:=recorder.RegisterSealedEvidenceArchive(ctx,rest[0],rest[1]);if err!=nil{fail("封存归档登记失败：%v",err)}
+		output(result,func(){fmt.Printf("已恢复验证并登记 %s，SHA256：%s\n",result.RelativePath,result.SHA256)})
+	case cmd == "plan-evidence-retention" && len(rest) == 1:
+		result,err:=recorder.PlanEvidenceRetention(ctx,rest[0]);if err!=nil{fail("保留评估失败：%v",err)}
+		output(result,func(){for _,e:=range result{fmt.Printf("%s %s %s\n",e.Archive.RelativePath,e.Decision,e.Reason)};fmt.Println("仅评估，不删除任何文件")})
 	case cmd == "seal-evidence" && len(rest) == 1:
 		result,err:=recorder.SealEvidenceStore(ctx,rest[0]);if err!=nil{fail("证据封存失败：%v",err)}
 		output(result,func(){fmt.Printf("已封存 %d 个证据段；继续采集请使用新记录器根目录\n",result.SegmentCount)})
