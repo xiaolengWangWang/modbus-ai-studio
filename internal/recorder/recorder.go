@@ -179,6 +179,7 @@ type Recorder struct {
 	autoFault bool
 	autoFaultErr atomic.Pointer[error]
 	writeBatches,writeNS,maxWriteNS,rotationCount,rotationNS,maxRotationNS atomic.Int64
+	pipelineWaitNS,pipelineGroups atomic.Int64
 	archiveCancel context.CancelFunc
 	archiveDone chan struct{}
 	archiveErr atomic.Pointer[error]
@@ -484,6 +485,7 @@ const maxBatchBytes = 16 << 20
 
 func (r *Recorder) loop() {
 	defer close(r.done)
+	if r.evidence!=nil&&os.Getenv("MODBUS_EVR_PIPELINE")!="0" { r.loopEvidencePipeline();return }
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	var batch []item
