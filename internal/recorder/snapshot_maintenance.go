@@ -50,16 +50,24 @@ func (r *Recorder) ArchivePendingSnapshots(ctx context.Context,limit int)([]Snap
  states,err:=r.VolumeStates();if err!=nil{return nil,err}
  existing,err:=r.SnapshotArchives();if err!=nil{return nil,err}
  type generation struct{name string; at int64}
- done:=map[generation]bool{}
+ done:=map[generation]SnapshotArchiveEntry{}
  for _,a:=range existing{
   if filepath.Base(a.RelativePath)!=a.RelativePath{return nil,errors.New("invalid registered archive filename")}
-  done[generation{a.SourceName,a.SourceGeneration}]=true
+  done[generation{a.SourceName,a.SourceGeneration}]=a
  }
  var out []SnapshotArchiveEntry
  for _,s:=range states{
   if len(out)>=limit{break}
   if err:=ctx.Err();err!=nil{return out,err}
-  if s.State!="PUBLISHED"||!s.CheckpointPending||done[generation{s.Name,s.UpdatedAt}]{continue}
+  if s.State!="PUBLISHED"||!s.CheckpointPending{continue}
+  if a,ok:=done[generation{s.Name,s.UpdatedAt}];ok{
+   // A missing registered archive must not be silently treated as a
+   // successful backup or overwritten with a later source snapshot.
+   info,err:=os.Lstat(filepath.Join(r.snapshotDir(),a.RelativePath))
+   if err!=nil{return out,fmt.Errorf("registered snapshot unavailable: %w",err)}
+   if !info.Mode().IsRegular()||info.Size()==0{return out,errors.New("registered snapshot is not a nonempty regular file")}
+   continue
+  }
   if filepath.Base(s.Name)!=s.Name{return out,errors.New("invalid source volume name")}
   source:=filepath.Join(filepath.Dir(r.root),s.Name)
   if _,ok:=r.fileIndex(source);!ok{return out,errors.New("invalid source volume")}
@@ -145,6 +153,7 @@ func (c *RestoreCache) WithRead(ctx context.Context,archive,expectedSHA string,f
  e,ok:=c.entries[key]
  if ok{
   got,_,err:=archiveDigest(ctx,e.path,archiveMaxDB)
+  if ctx.Err()!=nil{return ctx.Err()}
   if err!=nil||got!=e.hash{
    if err:=os.Remove(e.path);err!=nil&&!os.IsNotExist(err){return err}
    delete(c.entries,key);ok=false

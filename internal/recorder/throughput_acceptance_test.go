@@ -11,18 +11,21 @@ import (
 )
 
 // Opt-in acceptance workload, not a claim of field-device throughput.
-// Offer 10,000 valid simulated TCP response frames per second for 10 seconds.
+// Offer 10,500 valid simulated TCP response frames per second for 10 seconds.
+// The acceptance floor remains 10,000 committed/s INCLUDING drain and Close.
+// Offering exactly the floor makes the result dominated by shutdown latency.
 func TestRecorderThroughputAcceptance(t *testing.T){
  if os.Getenv("MODBUS_RECORDER_BENCH")!="1"{t.Skip("set MODBUS_RECORDER_BENCH=1")}
  r,err:=Open(filepath.Join(t.TempDir(),"packets.sqlite3"));if err!=nil{t.Fatal(err)}
  defer r.Close()
  sid,err:=r.StartSession(modbus.ModeTCP,"benchmark",1);if err!=nil{t.Fatal(err)}
- const rate=10000
+ const targetRate=10000
+ const offerRate=10500
  const seconds=10
- const total=rate*seconds
+ const total=offerRate*seconds
  start:=time.Now()
  for i:=0;i<total;i++{
-  if i%100==0{time.Sleep(time.Until(start.Add(time.Duration(i)*time.Second/rate)))}
+  if i%100==0{time.Sleep(time.Until(start.Add(time.Duration(i)*time.Second/offerRate)))}
   raw:=make([]byte,4);binary.BigEndian.PutUint32(raw,uint32(i))
   frame:=modbus.EncodeADU(modbus.ModeTCP,1,uint16(i),append([]byte{3,4},raw...))
   err:=r.Record(sid,modbus.Packet{Time:time.Now(),RequestID:uint64(i+1),Mode:modbus.ModeTCP,Dir:modbus.DirRX,Slave:1,TxID:uint16(i),Function:3,Count:2,Raw:frame,Status:modbus.StatusSuccess,RTT:time.Millisecond})
@@ -43,7 +46,7 @@ func TestRecorderThroughputAcceptance(t *testing.T){
   if err==nil{err=db.QueryRow("SELECT count(*) FROM live_events").Scan(&live)}
   db.Close();if err!=nil{t.Fatal(err)};rows+=count;projected+=live
  }
- fmt.Printf("RECORDER_BENCH offered=%d accepted=%d committed=%d rejected=%d unknown=%d uncommitted=%d offer_seconds=%.3f total_seconds=%.3f committed_per_sec=%.1f rows=%d projected=%d volumes=%d db_bytes=%d wal_bytes_after_close=%d frame_bytes=13\n",total,accepted,committed,rejected,r.OutcomeUnknown.Load(),r.Uncommitted.Load(),offeredDuration.Seconds(),elapsed.Seconds(),float64(committed)/elapsed.Seconds(),rows,projected,len(files),bytes,walBytes)
+ fmt.Printf("RECORDER_BENCH target_rate=10000 offered_rate=10500 offered=%d accepted=%d committed=%d rejected=%d unknown=%d uncommitted=%d offer_seconds=%.3f total_seconds=%.3f committed_per_sec=%.1f rows=%d projected=%d volumes=%d db_bytes=%d wal_bytes_after_close=%d frame_bytes=13\n",total,accepted,committed,rejected,r.OutcomeUnknown.Load(),r.Uncommitted.Load(),offeredDuration.Seconds(),elapsed.Seconds(),float64(committed)/elapsed.Seconds(),rows,projected,len(files),bytes,walBytes)
  if accepted+rejected!=total||committed!=accepted||rows!=committed||projected!=committed||r.OutcomeUnknown.Load()!=0||r.Uncommitted.Load()!=0{t.Fatal("record accounting mismatch")}
- if rejected!=0||float64(committed)/elapsed.Seconds()<rate{t.Fatal("10k/s acceptance target not achieved")}
+ if rejected!=0||float64(committed)/elapsed.Seconds()<targetRate{t.Fatal("10k/s acceptance target not achieved")}
 }
