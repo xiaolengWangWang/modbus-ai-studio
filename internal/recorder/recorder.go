@@ -144,6 +144,7 @@ type item struct {
 	p             modbus.Packet
 	capture       *queuedCapture
 	controlResult *controlResult
+	evidenceUID EvidenceUID
 }
 
 // ErrClosed indicates a synchronous write attempted after recording stopped.
@@ -173,6 +174,7 @@ type Recorder struct {
 	closeErr     error
 	rotationCleanupErr error // guarded by dbMu; old-volume close failures after successful switch
 	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
+	evidence *evrStore // optional independent evidence index; immutable after open
 	archiveCancel context.CancelFunc
 	archiveDone chan struct{}
 	archiveErr atomic.Pointer[error]
@@ -255,6 +257,11 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 		_ = r.readDB.Close()
 		_ = r.db.Close()
 		return nil, fmt.Errorf("publish recorder volume: %w", err)
+	}
+	if os.Getenv("MODBUS_LIVE_EVR")=="1" {
+		r.evidence,err=openEVRStore(path)
+		if err==nil { _,err=r.evidence.recover(context.Background()) }
+		if err!=nil { if r.evidence!=nil { r.evidence.db.Close() };r.readDB.Close();r.db.Close();return nil,fmt.Errorf("EVR startup recovery: %w",err) }
 	}
 	go r.loop()
 	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
@@ -409,7 +416,9 @@ func queryColumns(query func(string, ...any) (*sql.Rows, error), table string) (
 // Record queues a decoded protocol packet. It returns ErrQueueFull when the bounded queue cannot accept it.
 func (r *Recorder) Record(session int64, p modbus.Packet) error {
 	p.Raw = bytes.Clone(p.Raw)
-	return r.enqueue(item{session: session, p: p})
+	it:=item{session:session,p:p}
+	if r.evidence!=nil&&len(p.Raw)>0 { it.evidenceUID=newEvidenceUID();if it.p.Time.IsZero(){it.p.Time=time.Now()} }
+	return r.enqueue(it)
 }
 
 func (r *Recorder) enqueue(it item) error {
@@ -479,7 +488,8 @@ func (r *Recorder) loop() {
 			return
 		}
 		var err error
-		for attempt := 0; attempt < 3; attempt++ {
+		if r.evidence!=nil { err=r.evidence.write(context.Background(),batch) }
+		for attempt := 0; err==nil && attempt < 3; attempt++ {
 			err = r.insert(batch)
 			if err == nil || !isBusy(err) {
 				break
@@ -488,6 +498,7 @@ func (r *Recorder) loop() {
 			// with bounded backoff. Commit errors are wrapped separately and
 			// are never automatically replayed.
 			time.Sleep(time.Duration(25<<attempt) * time.Millisecond)
+			if attempt<2 { err=nil }
 		}
 		if err != nil {
 			failure := batchFailure(batch, err)
@@ -744,7 +755,9 @@ func (r *Recorder) Close() error {
 		if r.readDB != nil {
 			readErr = r.readDB.Close()
 		}
-		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, r.CaptureGapError(), readErr, r.db.Close())
+		var evidenceErr error
+		if r.evidence!=nil { evidenceErr=r.evidence.db.Close() }
+		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, r.CaptureGapError(), readErr, evidenceErr, r.db.Close())
 	})
 	return r.closeErr
 }

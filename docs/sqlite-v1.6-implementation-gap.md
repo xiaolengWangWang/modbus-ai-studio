@@ -121,3 +121,6 @@ RestoreCache 为进程内私有临时目录，最多保留 3 份已验证恢复�
 
 ## Capture Gap 第一阶段（待 CI）
 捕获队列拒收、写入失败后拒收、关闭时未提交与提交不确定的实际捕获观察分别计数；后台每 150 ms 或关闭时聚合写入独立 FULL 同步分卷目录的 capture_gap_ledger，目录写入失败时写独立 emergency JSONL 并 Sync，沿用同一 gap_uid 供后续对账；两处失败保留有限待写批次并通过 CaptureGapError/Close 返回错误。采集线程不直接执行磁盘 I/O。当前为进程级聚合、非精确会话/时间段和 NIC 丢包统计；未落盘计数在强制退出时可能丢失，关闭后拒收只保留既有内存计数，emergency JSONL 尚未自动回放，未完成规范 capture_gaps 与冻结窗口全量接入。新增队满与应急日志测试。
+
+## 第八轮及实时 EVR1 兼容阶段（待 CI）
+第八轮 105000 条零拒收、10479.1 条/秒。新增 opt-in MODBUS_LIVE_EVR=1：Record 入队边界生成 UID；后台每批最多 500 条非空 decoded packet 原字节写独立 EVR1 段（一个批次一个文件），先文件 Sync、POSIX 目录 Sync，再 FULL SQLite 独立索引事务。索引独立于现有分卷，位于 ROOT.evidence/index.sqlite，evr_files/evr_batches/evr_records/evr_integrity_issues；非规范最终专属 DDL，证据卷为每次 recorder 实例独立 UID。原有 SQLite 路径仍双写；索引完成不代表兼容记录已提交，反之不混淆。失败冻结该段并停止接收新批次，不在旧段重试。恢复通过协作式 BEGIN IMMEDIATE 锁扫描，完整孤儿保留 UID 重建，部分批次索引有效前缀、标记缺失，冲突/文件缺失隔离不删除；恢复无法重建 session/connection 时 NULL。检查 quick_check/FK。现阶段没有协议栈捕获 UID 传播、NETWORK 外置索引、完整规范分卷归档、Windows 目录同步保证或掉电验收；不自动把旧 SQLite 记录判定为外置证据。新增启动恢复/缺失/部分批次测试，默认记录性能验收不代表此路径性能。
