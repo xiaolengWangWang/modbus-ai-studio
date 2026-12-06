@@ -155,7 +155,7 @@ var (
 	ErrCommitOutcomeUnknown = errors.New("报文记录提交结果不确定")
 )
 
-// Recorder 写入是异步的：队列默认 4096 条，后台每 150 ms 或满 500 条批量写一次事务。
+// Recorder 写入是异步的：队列默认 8192 条（网络捕获独立限制 4096 条），后台每 150 ms 或满 500 条批量写一次事务。
 // 队列满时明确拒收新记录，调用方可区分队满与关闭。
 type Recorder struct {
 	db           *sql.DB
@@ -218,7 +218,7 @@ func DefaultPath() (string, error) {
 }
 
 // Open 打开（不存在时创建）数据库。WAL 模式，多个进程可以同时写。
-func Open(path string) (*Recorder, error) { return open(path, false, 4096) }
+func Open(path string) (*Recorder, error) { return open(path, false, recorderQueueLimit) }
 
 // OpenDaily 在 dir 下按天记录：packets-YYYYMMDD-001.sqlite3，单个文件写满 50 MB 换下一个编号，
 // 过了零点换新日期的文件。表结构与 Open 相同，桌面版历史报文用“打开文件…”按路径只读查看这些文件。
@@ -226,11 +226,17 @@ func OpenDaily(dir string) (*Recorder, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return open(filepath.Join(dir, "packets.sqlite3"), true, 4096)
+	return open(filepath.Join(dir, "packets.sqlite3"), true, recorderQueueLimit)
 }
 
+// At 10,500 records/s, the old 4096 slots cover only 390 ms, less than
+// measured 414–511 ms writer stalls. Keep a finite 780 ms ingress budget,
+// without raising the independent transport capture limit or retrying drops.
+const recorderQueueLimit = 8192
+const recorderCaptureQueueLimit = 4096
+
 func open(path string, daily bool, buffer int) (*Recorder, error) {
-	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, buffer), done: make(chan struct{})}
+	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, min(buffer, recorderCaptureQueueLimit)), done: make(chan struct{})}
 	files, err := r.Files()
 	if err != nil {
 		return nil, err
@@ -276,7 +282,7 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	r.autoFault=os.Getenv("MODBUS_ERROR_AUTO")=="1"
 	if r.autoFault&&r.evidence==nil { r.readDB.Close();r.db.Close();return nil,errors.New("MODBUS_ERROR_AUTO requires MODBUS_LIVE_EVR=1") }
 	if err:=r.startCaptureSpaceMonitor();err!=nil {if r.evidence!=nil{r.evidence.db.Close()};r.readDB.Close();r.db.Close();return nil,err}
-	if r.evidence!=nil { r.evidence.startCheckpointWorker(func()bool{return len(r.ch)>max(1,cap(r.ch)/8)}) }
+	if r.evidence!=nil { r.evidence.startCheckpointWorker(func()bool{return len(r.ch)>max(1,min(cap(r.ch),recorderCaptureQueueLimit)/8)}) }
 	go r.loop()
 	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
 	return r, nil
