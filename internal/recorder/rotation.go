@@ -205,11 +205,17 @@ func (r *Recorder) rotateLocked() error {
 	// for active queries, allowing WAL readers and the writer to run concurrently.
 	r.readMu.Lock()
 	defer r.readMu.Unlock()
-	old, oldRead := r.db, r.readDB
+	old, oldRead, oldPath := r.db, r.readDB, r.path
 	r.db, r.readDB, r.path = next, nextRead, path
 	var closeErr error
 	if oldRead != nil {
 		closeErr = errors.Join(closeErr, oldRead.Close())
+	}
+	if err := checkpointVolume(old); err != nil {
+		if r.pendingCheckpoints == nil {
+			r.pendingCheckpoints = make(map[string]string)
+		}
+		r.pendingCheckpoints[oldPath] = err.Error()
 	}
 	closeErr = errors.Join(closeErr, old.Close())
 	if closeErr != nil {

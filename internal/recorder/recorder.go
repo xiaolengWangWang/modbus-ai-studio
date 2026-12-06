@@ -171,6 +171,7 @@ type Recorder struct {
 	closeOnce    sync.Once
 	closeErr     error
 	rotationCleanupErr error // guarded by dbMu; old-volume close failures after successful switch
+	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
 	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
 	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
 	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
@@ -358,6 +359,9 @@ func migrate(db *sql.DB) error {
 			}
 			have[c.table][c.name] = true
 		}
+	}
+	if err := migrateIdentity(ctx, conn); err != nil {
+		return err
 	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
