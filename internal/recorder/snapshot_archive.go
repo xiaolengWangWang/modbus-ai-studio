@@ -174,3 +174,9 @@ func RestoreSnapshotArchive(ctx context.Context,archive,expectedSHA,destination 
  if err:=os.Link(path,destination);err!=nil{return result,err}
  return ArchiveResult{Manifest:m,SHA256:strings.ToLower(expectedSHA)},nil
 }
+
+func normalizeArchiveSHA(s string)(string,error){
+ decoded,err:=hex.DecodeString(s)
+ if err!=nil||len(decoded)!=sha256.Size{return "",errors.New("expected archive SHA-256 is required")}
+ return strings.ToLower(s),nil
+}

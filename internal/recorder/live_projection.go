@@ -79,7 +79,31 @@ func projectionSummary(s string) string {
  }
  return s
 }
-func projectPacket(tx *sql.Tx, session, source int64,p modbus.Packet) error {
+type liveProjectionStatements struct {
+ event, payload *sql.Stmt
+}
+
+func prepareLiveProjection(tx *sql.Tx) (*liveProjectionStatements,error) {
+ e,err:=tx.Prepare("INSERT INTO live_events(session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+ if err!=nil{return nil,err}
+ p,err:=tx.Prepare("INSERT INTO live_event_payloads(event_id,raw_bytes) VALUES(?,?)")
+ if err!=nil{e.Close();return nil,err}
+ return &liveProjectionStatements{event:e,payload:p},nil
+}
+func (s *liveProjectionStatements) close(){s.event.Close();s.payload.Close()}
+
+type packetProjectionMetadata struct {
+ LegacyStatus modbus.Status `json:"legacy_status"`
+ ConnectionID string `json:"connection_id"`
+ ControlGroup string `json:"control_group"`
+ Function modbus.FunctionCode `json:"function"`
+ Slave byte `json:"slave"`
+ Address uint16 `json:"address"`
+ Count uint16 `json:"count"`
+ CapturedAtUS int64 `json:"captured_at_us"`
+}
+
+func (s *liveProjectionStatements) packet(session,source int64,p modbus.Packet) error {
  table:="packets";if p.IsControl(){table="control_packets"}
  direction:=string(p.Dir)
  if direction!="TX"&&direction!="RX"{direction="SYS"}
@@ -87,13 +111,13 @@ func projectPacket(tx *sql.Tx, session, source int64,p modbus.Packet) error {
  var rtt any
  if direction=="RX" && p.RTT>0 {rtt=p.RTT.Microseconds()}
  msg:="";if p.Err!=nil{msg=p.Err.Error()}
- meta,err:=json.Marshal(map[string]any{"legacy_status":p.Status,"connection_id":p.ConnectionID,"control_group":p.ControlGroup,"function":p.Function,"slave":p.Slave,"address":p.Address,"count":p.Count,"captured_at_us":p.Time.UnixMicro()})
+ meta,err:=json.Marshal(packetProjectionMetadata{p.Status,p.ConnectionID,p.ControlGroup,p.Function,p.Slave,p.Address,p.Count,p.Time.UnixMicro()})
  if err!=nil{return err}
- res,err:=tx.Exec("INSERT INTO live_events(session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",session,table,source,fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),direction,status,p.Time.UnixMilli(),rtt,len(p.Raw),projectionSummary(fmt.Sprintf("FC%02X %s %s",p.Function,p.Status,msg)),string(meta))
+ res,err:=s.event.Exec(session,table,source,fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),direction,status,p.Time.UnixMilli(),rtt,len(p.Raw),projectionSummary(fmt.Sprintf("FC%02X %s %s",p.Function,p.Status,msg)),string(meta))
  if err!=nil{return err}
  if len(p.Raw)>0 && len(p.Raw)<=4096 {
   id,err:=res.LastInsertId();if err!=nil{return err}
-  _,err=tx.Exec("INSERT INTO live_event_payloads(event_id,raw_bytes) VALUES(?,?)",id,p.Raw)
+  _,err=s.payload.Exec(id,p.Raw)
   return err
  }
  // Oversized diagnostic payload remains available in the original packet row.

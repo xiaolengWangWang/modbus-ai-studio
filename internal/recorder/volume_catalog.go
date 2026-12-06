@@ -18,6 +18,16 @@ CREATE TABLE IF NOT EXISTS volumes (
  checkpoint_pending INTEGER NOT NULL DEFAULT 0 CHECK(checkpoint_pending IN (0,1)),
  updated_at INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS snapshot_archives (
+ archive_uid TEXT PRIMARY KEY,
+ source_name TEXT NOT NULL,
+ source_generation INTEGER NOT NULL,
+ relative_path TEXT NOT NULL UNIQUE,
+ archive_sha256 TEXT NOT NULL CHECK(length(archive_sha256)=64),
+ database_sha256 TEXT NOT NULL CHECK(length(database_sha256)=64),
+ verified_at INTEGER NOT NULL,
+ UNIQUE(source_name,source_generation)
+) STRICT;
 `
 
 // The catalog is separate from packet volumes and uses SQLite transactions,

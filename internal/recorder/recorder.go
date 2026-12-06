@@ -153,7 +153,7 @@ var (
 	ErrCommitOutcomeUnknown = errors.New("报文记录提交结果不确定")
 )
 
-// Recorder 写入是异步的：队列默认 4096 条，后台每 150 ms 或满 100 条批量写一次事务。
+// Recorder 写入是异步的：队列默认 4096 条，后台每 150 ms 或满 500 条批量写一次事务。
 // 队列满时明确拒收新记录，调用方可区分队满与关闭。
 type Recorder struct {
 	db           *sql.DB
@@ -172,6 +172,9 @@ type Recorder struct {
 	closeErr     error
 	rotationCleanupErr error // guarded by dbMu; old-volume close failures after successful switch
 	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
+	archiveCancel context.CancelFunc
+	archiveDone chan struct{}
+	archiveErr atomic.Pointer[error]
 	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
 	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
 	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
@@ -252,6 +255,7 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 		return nil, fmt.Errorf("publish recorder volume: %w", err)
 	}
 	go r.loop()
+	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
 	return r, nil
 }
 
@@ -516,7 +520,7 @@ func (r *Recorder) loop() {
 			}
 			batchBytes += queuedItemBytes(it)
 			batch = append(batch, it)
-			if !failed && (len(batch) >= 100 || batchBytes >= maxBatchBytes) {
+			if !failed && (len(batch) >= 500 || batchBytes >= maxBatchBytes) {
 				flush()
 			}
 		case <-tick.C:
@@ -570,6 +574,9 @@ func (r *Recorder) insertBatch(batch []item) error {
 		return err
 	}
 	defer controls.Close()
+	projection, err := prepareLiveProjection(tx)
+	if err != nil { return err }
+	defer projection.close()
 	// 异常行同时写进 anomalies，和 packets 在同一个事务里，不会只写了一边
 	ast, err := tx.Prepare(`INSERT INTO anomalies (session_id, time, request_id, connection_id, direction, protocol, slave, tx_id,
 		function, address, count, status, error, rtt_us, tx_time, tx_raw, rx_raw,is_control) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)`)
@@ -610,7 +617,7 @@ func (r *Recorder) insertBatch(batch []item) error {
 		if err != nil { return err }
 		legacyID, err := res.LastInsertId()
 		if err != nil { return err }
-		if err := projectPacket(tx, it.session, legacyID, p); err != nil { return err }
+		if err := projection.packet(it.session, legacyID, p); err != nil { return err }
 		key := txKey{it.session, p.ConnectionID, p.RequestID}
 		if err := r.recordControl(tx, it.session, p, key); err != nil {
 			return err
@@ -718,6 +725,7 @@ func (r *Recorder) Close() error {
 		close(r.ch)
 		r.mu.Unlock()
 		<-r.done
+		if r.archiveCancel != nil { r.archiveCancel(); <-r.archiveDone }
 		r.dbMu.Lock()
 		defer r.dbMu.Unlock()
 		r.readMu.Lock()
