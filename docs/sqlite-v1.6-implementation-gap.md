@@ -169,3 +169,6 @@ archive-sealed ROOT SOURCE：要求离线且已有封存状态，SOURCE 必须�
 
 ## 第十九阶段持久化流水线（待 CI）
 9babb19 120s SQLite 10497.9/s、204拒收，最大批401.224ms；EVR 7698.8/s、331656拒收、COMMIT 62215.921ms/max701.368ms，912次提交，不能宣称组提交已解决问题。默认在启用 EVR 时使用两级有界流水线（MODBUS_EVR_PIPELINE=0 可退回同步路径）：前一组兼容SQLite事务与后一组EVR/NETWORK文件+索引可重叠，每组仍先证据 Sync/FULL索引后兼容写入，兼容FIFO单写者，只有兼容成功才增加 Committed。最多一个兼容在途批和一个证据批，额外最多一个16MiB估算批预算（单项超大与队列内存仍单独考虑），150ms/1500条/捕获500条限制；失败计数逐组，保留同步证据，未知兼容提交不重试。新增关闭排空与失败账目测试，流水线不保证消除共享磁盘长尾，待实测；未放宽FULL或零拒收门禁。
+
+## 空间预算及归档引用保护（待 CI）
+新增 evidence-space ROOT LIMIT_BYTES：逻辑字节盘点当前/历史普通及每日卷、WAL/SHM/journal、目录库、EVR/PCAPNG及索引、根目录受管归档/staging/恢复临时目录、应急日志及可选 ROOT.restore-cache；冻结窗口引用的原始文件已计入，不重复加总。归档预留3*512MiB+64MiB=1600MiB保守预算，MODBUS_EVIDENCE_BUDGET_BYTES 可选启用 archive-sealed 前置拒绝；不承诺真实磁盘剩余空间、跨进程配额、实时写入硬限制或系统临时目录缓存计量，外部缓存明确未计入。未实现空间不足自动降级捕获/Capture Gap。新增 sealed_archive_holds（READER/DIAGNOSTIC/MANUAL 持久引用，无自动过期），hold/list/release CLI；WithRegisteredEvidenceRead 在恢复及回调期间持有引用，异常进程退出留待人工核查。保留评估验证目录逐项哈希并优先 KEEP 引用；显式诊断包引用仍由使用者登记，既有非受管读取未全面接入，不授权删除。新增预算拒绝、读者/诊断引用及释放回归测试。

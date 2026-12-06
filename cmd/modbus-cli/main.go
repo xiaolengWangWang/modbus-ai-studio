@@ -110,6 +110,19 @@ func runCLI() (status int) {
 	case cmd == "archive-evidence" && len(rest) == 3:
 		result,err:=recorder.CreateEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("证据归档失败：%v",err)}
 		output(result,func(){fmt.Println("证据归档 SHA256：",result.SHA256)})
+	case cmd == "evidence-space" && len(rest) == 2:
+		limit,err:=strconv.ParseInt(rest[1],10,64);if err!=nil{fail("无效空间预算：%v",err)}
+		result,err:=recorder.PlanEvidenceSpace(ctx,rest[0],limit);if err!=nil{fail("空间预算失败：%v",err)}
+		output(result,func(){fmt.Printf("已计入 %d 字节，归档预算余量是否足够：%t；外部缓存未计量\n",result.UsedBytes,result.ArchiveAllowed)})
+	case cmd == "hold-evidence-archive" && len(rest) == 3:
+		result,err:=recorder.HoldEvidenceArchive(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("引用登记失败：%v",err)}
+		output(result,func(){fmt.Println("归档引用 UID：",result.UID)})
+	case cmd == "list-evidence-holds" && len(rest) == 1:
+		result,err:=recorder.ListEvidenceArchiveHolds(ctx,rest[0]);if err!=nil{fail("引用查询失败：%v",err)}
+		output(result,func(){for _,h:=range result{fmt.Printf("%s %s %s\n",h.UID,h.ArchiveUID,h.Kind)}})
+	case cmd == "release-evidence-hold" && len(rest) == 2:
+		if err:=recorder.ReleaseEvidenceArchiveHold(ctx,rest[0],rest[1]);err!=nil{fail("引用释放失败：%v",err)}
+		output(map[string]any{"ok":true},func(){fmt.Println("已释放指定引用，不删除归档")})
 	case cmd == "archive-sealed" && len(rest) == 2:
 		result,err:=recorder.RegisterSealedEvidenceArchive(ctx,rest[0],rest[1]);if err!=nil{fail("封存归档登记失败：%v",err)}
 		output(result,func(){fmt.Printf("已恢复验证并登记 %s，SHA256：%s\n",result.RelativePath,result.SHA256)})

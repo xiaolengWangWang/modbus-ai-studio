@@ -43,6 +43,13 @@ CREATE TABLE IF NOT EXISTS sealed_evidence_archive_items (
  sha256 TEXT NOT NULL CHECK(length(sha256)=64),
  PRIMARY KEY(archive_uid,relative_path)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS sealed_archive_holds (
+ hold_uid TEXT PRIMARY KEY,
+ archive_uid TEXT NOT NULL REFERENCES sealed_evidence_archives(archive_uid) ON DELETE RESTRICT,
+ kind TEXT NOT NULL CHECK(kind IN ('READER','DIAGNOSTIC','MANUAL')),
+ created_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS sealed_archive_holds_archive ON sealed_archive_holds(archive_uid);
 CREATE TABLE IF NOT EXISTS capture_gap_ledger (
  gap_uid TEXT PRIMARY KEY,
  observed_at_ms INTEGER NOT NULL,

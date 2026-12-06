@@ -12,6 +12,7 @@ import (
  "os"
  "path/filepath"
  "strings"
+ "strconv"
  "time"
 )
 
@@ -72,6 +73,11 @@ func RegisterSealedEvidenceArchive(ctx context.Context,root,source string)(Seale
  dir:=sealedArchiveDir(root)
  if err:=os.MkdirAll(dir,0700);err!=nil{return a,err}
  if err:=checkSealedArchiveDir(dir);err!=nil{return a,err}
+ if value:=os.Getenv("MODBUS_EVIDENCE_BUDGET_BYTES");value!=""{
+  limit,err:=strconv.ParseInt(value,10,64);if err!=nil||limit<=0{return a,errors.New("invalid evidence space budget")}
+  budget,err:=PlanEvidenceSpace(ctx,root,limit);if err!=nil{return a,err}
+  if !budget.ArchiveAllowed{return a,errors.New("configured evidence budget cannot accommodate archive staging and verification")}
+ }
  a.UID=rand.Text();a.RelativePath=a.UID+".tar.gz";a.SourceName=filepath.Base(source)
  path:=filepath.Join(dir,a.RelativePath)
  bundle,err:=CreateEvidenceBundle(ctx,root,source,path);if err!=nil{return a,err}
@@ -138,13 +144,17 @@ func PlanEvidenceRetention(ctx context.Context,root string)([]EvidenceRetentionE
   verified,err:=VerifyEvidenceBundle(ctx,path,a.SHA256);if err!=nil{return nil,err}
   mh,err:=manifestDigest(verified.Manifest);if err!=nil{return nil,err}
   if mh!=a.ManifestSHA256{return nil,errors.New("registered manifest mismatch")}
+  if err:=verifyRegisteredItems(ctx,db,a.UID,verified.Manifest);err!=nil{return nil,err}
  }
  seen:=map[string]bool{}
  for i:=range entries{
   e:=&entries[i];key:=e.Archive.SourceName
   first:=!seen[key];seen[key]=true
   e.Decision="KEEP"
+  var holds int
+  if err:=db.QueryRowContext(ctx,"SELECT count(*) FROM sealed_archive_holds WHERE archive_uid=?",e.Archive.UID).Scan(&holds);err!=nil{return nil,err}
   switch{
+  case holds>0:e.Reason="ARCHIVE_REFERENCE_HOLD"
   case held>0||gaps>0||len(emergency)>0:e.Reason="FAULT_OR_GAP_HOLD"
   case i<EvidenceRetentionCount:e.Reason="NEWEST_VERIFIED_10"
   case first:e.Reason="LAST_VERIFIED_FOR_SOURCE"
