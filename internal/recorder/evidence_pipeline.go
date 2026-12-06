@@ -86,6 +86,20 @@ func(r *Recorder)loopEvidencePipeline(){
    p.done<-err
   }()
  }
+ consume:=func(it item){
+  if it.capture!=nil{<-r.captureSlots}
+  if failed{
+   r.accountPipelineFailure([]item{it},nil,false)
+   return
+  }
+  // External segment writers split each type into at most 500 records.
+  // Keep the overall group and estimated byte bounds unchanged.
+  n:=queuedItemBytes(it)
+  if len(batch)>0&&bytes+n>maxBatchBytes{flush()}
+  if failed{r.accountPipelineFailure([]item{it},nil,false);return}
+  batch=append(batch,it);bytes+=n
+  if len(batch)>=evrGroupLimit||bytes>=maxBatchBytes{flush()}
+ }
  for{
   select{
   case it,ok:=<-r.ch:
@@ -96,23 +110,19 @@ func(r *Recorder)loopEvidencePipeline(){
     if r.autoFault&&!failed{r.finishAutoFaults()}
     return
    }
-   if it.capture!=nil{<-r.captureSlots}
-   if failed{
-    r.accountPipelineFailure([]item{it},nil,false)
-    continue
-   }
-   // External segment writers split each type into at most 500 records.
-   // Keep the overall group and estimated byte bounds unchanged.
-   n:=queuedItemBytes(it)
-   if len(batch)>0&&bytes+n>maxBatchBytes{flush()}
-   if failed{r.accountPipelineFailure([]item{it},nil,false);continue}
-   batch=append(batch,it);bytes+=n
-   if len(batch)>=evrGroupLimit||bytes>=maxBatchBytes{flush()}
+   consume(it)
   case <-tick.C:
-   // If the complete group is already queued, consume it immediately
-   // instead of paying another FULL commit for a short group. Never wait
-   // for future arrivals; byte/count checks still flush during draining.
-   if !canFillEvidenceGroup(len(batch),len(r.ch))||failed{flush()}
+   // Coalesce the already queued partial group before a timed commit.
+   // Snapshot the ready count: never wait for future arrivals, and keep
+   // the existing record/byte bounds and FIFO accounting.
+   queued:=len(r.ch)
+   if !failed&&len(batch)>0&&!canFillEvidenceGroup(len(batch),queued){
+    for i:=0;i<queued;i++{
+     consume(<-r.ch) // this loop is the only receiver
+     if failed||len(batch)==0{break}
+    }
+    flush()
+   }else if failed||len(batch)==0{flush()}
    // When the input queue drains, resolve the last group before finalizing
    // windows, so a fault never sees only an in-flight compatibility commit.
    if len(r.ch)==0{await();if r.autoFault&&!failed{r.finishAutoFaults()}}
