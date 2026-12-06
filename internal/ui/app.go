@@ -98,6 +98,8 @@ type Workspace struct {
 	bar           *fyne.Container
 	pauseAllBtn   *widget.Button
 	readOnlyCheck *widget.Check
+	strictUnitID bool // applies to the next logical TCP connection
+	strictUnitItem *fyne.MenuItem
 
 	session      *session
 	connecting   bool
@@ -488,6 +490,8 @@ func (ws *Workspace) setMenu() {
 		}
 	}
 	ws.roItem = item("只读模式（禁止写入）", func() { ws.setReadOnly(!ws.readOnly) })
+	ws.strictUnitItem = item("严格校验 TCP Unit ID（下次连接生效）", func() { ws.setStrictUnitID(!ws.strictUnitID) })
+	ws.strictUnitItem.Checked = ws.strictUnitID
 	ws.autoUpdItem = item("自动检查更新", ws.toggleAutoUpdate)
 	ws.autoUpdItem.Checked = autoUpdate(ws.app)
 	ws.winMenu = fyne.NewMenu("窗口", ws.windowMenuItems()...)
@@ -505,6 +509,7 @@ func (ws *Workspace) setMenu() {
 		fyne.NewMenu("连接",
 			key(item("连接 / 断开", ws.toggleConnect), fyne.KeyK, false),
 			item("响应超时…", modal(ws.showResponseTimeout)),
+			ws.strictUnitItem,
 			item("通信质量统计…", modal(ws.showCommunicationQuality)),
 			key(item("识别协议", modal(ws.detectProtocol)), fyne.KeyD, false),
 			item("扫描串口参数…", modal(ws.scanSerialDialog)),
@@ -574,6 +579,7 @@ func (ws *Workspace) openNew() *Workspace {
 	n.baud.SetText(ws.baud.Text)
 	n.frameFmt.SetSelected(ws.frameFmt.Selected)
 	n.setReadOnly(ws.readOnly)
+	n.setStrictUnitID(ws.strictUnitID)
 	return n
 }
 

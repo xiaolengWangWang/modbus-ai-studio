@@ -42,6 +42,7 @@ var (
 	jsonOut     = flag.Bool("json", false, "结果按 JSON 打印到标准输出（一个对象，ok 表示是否成功），方便脚本和 AI 解析")
 	trace       = flag.Bool("trace", false, "把收发报文打印到标准错误")
 	echo        = flag.Bool("echo", false, "丢弃 RS485 转换器回显的发送帧")
+	strictUnitID = flag.Bool("strict-unit-id", false, "严格校验 Modbus TCP 响应的 Unit ID")
 )
 
 var cliRecorder *recorder.Recorder
@@ -164,6 +165,7 @@ func connect(ctx context.Context, retries int, observe ...func(modbus.Packet)) *
 	m := mode()
 	opts := modbus.DefaultOptions(m)
 	opts.Timeout, opts.DiscardEcho, opts.ReadRetries = *timeout, *echo, retries
+	opts.StrictUnitID = *strictUnitID
 	opts.Observer = observer(observe...)
 	var t modbus.Transport
 	var err error

@@ -178,6 +178,7 @@ function fillConn(cfg) {
     $('c-target').value = endpoint ? endpoint[1] || endpoint[2] : target || remembered?.host || '';
     $('c-network-port').value = endpoint ? endpoint[3] : remembered?.port ?? '502';
     $('c-sim').checked = !!cfg.simulator;
+    $('c-strict-unit').checked = !!cfg.strictUnitID;
     if (cfg.baud) $('c-baud').value = String(cfg.baud);
     if (cfg.dataBits) $('c-databits').value = String(cfg.dataBits);
     if (cfg.parity) $('c-parity').value = cfg.parity;
@@ -199,6 +200,7 @@ function connConfig() {
     parity: $('c-parity').value,
     stopBits: +$('c-stop').value,
     timeoutMs: +$('c-timeout').value,
+    strictUnitID: $('c-strict-unit').checked,
     simulator,
   };
 }
@@ -226,6 +228,7 @@ function updateModeFields() {
   document.querySelectorAll('.connbar .serial-only').forEach((el) => { el.hidden = !serial; });
   $('c-target').disabled = $('c-sim').checked;
   $('c-network-port').disabled = $('c-sim').checked;
+  $('c-strict-unit').disabled = $('c-mode').value !== 'tcp';
 }
 
 function setMsg(text, bad) {

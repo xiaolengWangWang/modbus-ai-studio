@@ -27,6 +27,7 @@ type ConnConfig struct {
 	Parity    string `json:"parity"`    // N、E、O
 	StopBits  int    `json:"stopBits"`  // 1 或 2
 	TimeoutMs int    `json:"timeoutMs"` // 响应超时，默认 1000
+	StrictUnitID bool `json:"strictUnitID,omitempty"`
 	Simulator bool   `json:"simulator"` // 连接内置换热站模拟器，忽略 Target
 }
 
@@ -251,6 +252,7 @@ func (d *device) dial(ctx, owner context.Context) (c *modbus.Client, local, remo
 	}
 	opts := modbus.DefaultOptions(mode)
 	opts.Timeout = timeout
+	opts.StrictUnitID = cfg.StrictUnitID
 	opts.Observer = modbus.ObserverFunc(func(p modbus.Packet) {
 		if p.Status == modbus.StatusConnectionError && p.Err != nil {
 			d.mu.Lock()

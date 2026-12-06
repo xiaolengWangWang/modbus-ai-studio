@@ -54,6 +54,7 @@
     <label class="serial-only">校验 <select id="c-parity"><option value="N">无</option><option value="E">偶</option><option value="O">奇</option></select></label>
     <label class="serial-only">停止位 <select id="c-stop"><option>1</option><option>2</option></select></label>
     <label>超时 <input id="c-timeout" type="number" class="num" min="50" max="60000" step="50" value="1000"> ms</label>
+    <label class="tcp-only check"><input type="checkbox" id="c-strict-unit"> 严格 Unit ID</label>
     <button id="connect" class="primary">连接</button>
     <button id="disconnect">断开</button>
     <button id="detect" class="tcp-only" title="依次尝试 Modbus TCP、RTU over TCP、ASCII over TCP">识别协议</button>

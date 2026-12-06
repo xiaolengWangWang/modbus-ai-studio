@@ -104,6 +104,7 @@ func (s *stats) reset() {
 // session 是一次连接。只在 UI 线程读写 Workspace.session。
 type session struct {
 	client *modbus.Client
+	strictUnitID bool
 	mode   modbus.Mode
 	desc   string
 	port   string // 串口名，关闭时释放占用
@@ -145,6 +146,7 @@ func (s *session) close() {
 
 type connConfig struct {
 	recID   int64
+	strictUnitID bool
 	mode    modbus.Mode
 	target  string
 	useSim  bool
@@ -172,7 +174,7 @@ func dialTCP(ctx context.Context, target string, capture devicecapture.Session) 
 }
 
 func (ws *Workspace) connConfig() (connConfig, error) {
-	cfg := connConfig{mode: protoModes[ws.proto.Selected], target: ws.networkTarget(), useSim: ws.useSim.Checked}
+	cfg := connConfig{mode: protoModes[ws.proto.Selected], target: ws.networkTarget(), useSim: ws.useSim.Checked, strictUnitID: ws.strictUnitID}
 	t, err := parseTimeout(ws.timeoutE.Text)
 	if err != nil {
 		return cfg, err
@@ -334,7 +336,7 @@ func (ws *Workspace) disconnect() {
 // open 建立连接；勾选内置模拟器时先在本机随机端口启动换热站模拟器，
 // 其中 40601–40604 约 1013 ms 才应答，用来演示超时、晚到响应和自动诊断。
 func (ws *Workspace) open(cfg connConfig) (*session, error) {
-	s := &session{mode: cfg.mode, recID: cfg.recID}
+	s := &session{mode: cfg.mode, recID: cfg.recID, strictUnitID: cfg.strictUnitID}
 	capture := devicecapture.Session{Recorder: currentRecorder(), ID: cfg.recID, Mode: cfg.mode, Window: ws.no}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	fail := func(err error) (*session, error) {
@@ -578,6 +580,7 @@ const (
 	prefConnBaud    = "conn.baud"
 	prefConnFormat  = "conn.format"
 	prefConnTimeout = "conn.timeoutMs"
+	prefStrictUnitID = "conn.strictUnitID"
 )
 
 func (ws *Workspace) saveConnPrefs() {
@@ -588,10 +591,12 @@ func (ws *Workspace) saveConnPrefs() {
 	p.SetString(prefConnBaud, strings.TrimSpace(ws.baud.Text))
 	p.SetString(prefConnFormat, ws.frameFmt.Selected)
 	p.SetInt(prefConnTimeout, int(ws.timeout.Milliseconds()))
+	p.SetBool(prefStrictUnitID, ws.strictUnitID)
 }
 
 func (ws *Workspace) restoreConnPrefs() {
 	p := ws.app.Preferences()
+	ws.strictUnitID = p.Bool(prefStrictUnitID)
 	if name := protoName(modbus.Mode(p.String(prefConnMode))); name != "" {
 		ws.proto.SetSelected(name)
 	}
@@ -671,4 +676,14 @@ func (ws *Workspace) detectProtocol() {
 			}
 		})
 	}()
+}
+
+// setStrictUnitID changes the next connection only; reconnect retains the active session policy.
+func (ws *Workspace) setStrictUnitID(on bool) {
+	ws.strictUnitID = on
+	ws.app.Preferences().SetBool(prefStrictUnitID, on)
+	if ws.strictUnitItem != nil {
+		ws.strictUnitItem.Checked = on
+		if m := ws.win.MainMenu(); m != nil { m.Refresh() }
+	}
 }
