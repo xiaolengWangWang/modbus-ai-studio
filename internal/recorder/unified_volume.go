@@ -35,6 +35,7 @@ type UnifiedSession struct {
 type UnifiedVolume struct {
  db *sql.DB
  ID string
+ live bool
 }
 
 func (v *UnifiedVolume) Close() error { return v.db.Close() }
@@ -95,7 +96,9 @@ func (v *UnifiedVolume) query(ctx context.Context,f UnifiedFilter,term string) (
  if f.Limit<=0 { f.Limit=100 }
  f.Limit=min(f.Limit,500)
  ctx,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
- q:="SELECT e.id,s.session_uid,e.request_id,e.direction,e.status,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json FROM events e JOIN sessions s ON s.id=e.session_id WHERE 1=1"
+ table,fts:="events","events_fts"
+ if v.live{table,fts="live_events","live_events_fts"}
+ q:="SELECT e.id,s.session_uid,e.request_id,e.direction,e.status,e.created_at,e.rtt_us,e.payload_len,e.summary,e.meta_json FROM "+table+" e JOIN sessions s ON s.id=e.session_id WHERE 1=1"
  var args []any
  if f.Cursor.EventID>0 { q+=" AND e.id<?";args=append(args,f.Cursor.EventID) }
  if f.SessionUID!="" { q+=" AND s.session_uid=?";args=append(args,f.SessionUID) }
@@ -103,7 +106,7 @@ func (v *UnifiedVolume) query(ctx context.Context,f UnifiedFilter,term string) (
  if f.ErrorsOnly { q+=" AND e.status != 'SUCCESS'" }
  if f.FromMS!=nil { q+=" AND e.created_at>=?";args=append(args,*f.FromMS) }
  if f.ToMS!=nil { q+=" AND e.created_at<=?";args=append(args,*f.ToMS) }
- if term!="" { q+=" AND e.id IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)";args=append(args,term) }
+ if term!="" { q+=" AND e.id IN (SELECT rowid FROM "+fts+" WHERE "+fts+" MATCH ?)";args=append(args,term) }
  q+=" ORDER BY e.id DESC LIMIT ?";args=append(args,f.Limit)
  rows,err:=v.db.QueryContext(ctx,q,args...)
  if err!=nil{return nil,err};defer rows.Close()
@@ -119,7 +122,8 @@ func (v *UnifiedVolume) GetEventPayload(ctx context.Context,volumeID string,even
  if volumeID!=v.ID || eventID<=0{return nil,errors.New("invalid payload volume or event ID")}
  ctx,cancel:=context.WithTimeout(ctx,5*time.Second);defer cancel()
  var raw []byte
- err:=v.db.QueryRowContext(ctx,"SELECT raw_bytes FROM event_payloads WHERE event_id=?",eventID).Scan(&raw)
+ table:="event_payloads";if v.live{table="live_event_payloads"}
+ err:=v.db.QueryRowContext(ctx,"SELECT raw_bytes FROM "+table+" WHERE event_id=?",eventID).Scan(&raw)
  return raw,err
 }
 
@@ -210,4 +214,24 @@ func convertLegacy(ctx context.Context,read,write *sql.Tx) error {
   }
  }
  return rr.Err()
+}
+
+// OpenEventVolume supports both exported v1.6 and compatibility live volumes.
+// Legacy volumes without a projection must be explicitly exported first.
+func OpenEventVolume(path string)(*UnifiedVolume,error){
+ db,err:=readDatabase(path);if err!=nil{return nil,err}
+ v,err:=eventVolumeFromDB(db)
+ if err!=nil{db.Close();return nil,err}
+ return v,nil
+}
+
+func eventVolumeFromDB(db *sql.DB)(*UnifiedVolume,error){
+ var live int
+ if err:=db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='live_volume_identity'").Scan(&live);err!=nil{return nil,err}
+ v:=&UnifiedVolume{db:db,live:live==1}
+ q:="SELECT id FROM volume_identity"
+ if v.live{q="SELECT id FROM live_volume_identity WHERE singleton=1"}
+ if err:=db.QueryRow(q).Scan(&v.ID);err!=nil{return nil,fmt.Errorf("event volume identity unavailable: %w",err)}
+ if v.ID==""{return nil,errors.New("empty event volume identity")}
+ return v,nil
 }

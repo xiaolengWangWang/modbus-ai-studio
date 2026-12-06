@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -375,6 +376,7 @@ func migrate(db *sql.DB) error {
 	if _, err := conn.ExecContext(ctx, liveProjectionSchema); err != nil {
 		return err
 	}
+	if _, err := conn.ExecContext(ctx, "INSERT OR IGNORE INTO live_volume_identity(singleton,id) VALUES(1,?)",rand.Text()); err != nil { return err }
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
 }
@@ -642,6 +644,7 @@ func (r *Recorder) insertBatch(batch []item) error {
 			return err
 		}
 	}
+	if err := projection.flush(); err != nil { return err }
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("%w: %v", ErrCommitOutcomeUnknown, err)
 	}

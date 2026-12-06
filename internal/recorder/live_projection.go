@@ -12,6 +12,7 @@ import (
 // the original row in the SAME volume/transaction. The original tables remain
 // authoritative; large SYS evidence stays there, never duplicated in the hot table.
 const liveProjectionSchema = `
+CREATE TABLE IF NOT EXISTS live_volume_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL UNIQUE) STRICT;
 CREATE TABLE IF NOT EXISTS live_events (
  id INTEGER PRIMARY KEY,
  session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -79,18 +80,46 @@ func projectionSummary(s string) string {
  }
  return s
 }
+// Keep SQL parameter counts below even the older SQLite limit of 999.
+const liveProjectionChunk = 64
+type projectionKey struct { table string; source int64 }
 type liveProjectionStatements struct {
- event, payload *sql.Stmt
+ tx *sql.Tx
+ args []any
+ raw map[projectionKey][]byte
+}
+func prepareLiveProjection(tx *sql.Tx) (*liveProjectionStatements,error) {
+ return &liveProjectionStatements{tx:tx,args:make([]any,0,liveProjectionChunk*11),raw:make(map[projectionKey][]byte)},nil
+}
+func (s *liveProjectionStatements) close(){ clear(s.args);clear(s.raw) }
+
+func multiValues(row string,n int) string {
+ return strings.TrimSuffix(strings.Repeat(row+",",n),",")
 }
 
-func prepareLiveProjection(tx *sql.Tx) (*liveProjectionStatements,error) {
- e,err:=tx.Prepare("INSERT INTO live_events(session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
- if err!=nil{return nil,err}
- p,err:=tx.Prepare("INSERT INTO live_event_payloads(event_id,raw_bytes) VALUES(?,?)")
- if err!=nil{e.Close();return nil,err}
- return &liveProjectionStatements{event:e,payload:p},nil
+func (s *liveProjectionStatements) flush() error {
+ n:=len(s.args)/11
+ if n==0{return nil}
+ rows,err:=s.tx.Query("INSERT INTO live_events(session_id,source_table,source_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?)",n)+" RETURNING id,source_table,source_id",s.args...)
+ if err!=nil{return err}
+ defer rows.Close()
+ payload:=make([]any,0,n*2)
+ seen:=0
+ for rows.Next(){
+  var id int64;var key projectionKey
+  if err:=rows.Scan(&id,&key.table,&key.source);err!=nil{return err}
+  seen++
+  if data,ok:=s.raw[key];ok{payload=append(payload,id,data);delete(s.raw,key)}
+ }
+ if err:=rows.Err();err!=nil{return err}
+ if err:=rows.Close();err!=nil{return err}
+ if seen!=n||len(s.raw)!=0{return fmt.Errorf("live projection mapping mismatch: %d/%d",seen,n)}
+ if len(payload)>0{
+  if _,err:=s.tx.Exec("INSERT INTO live_event_payloads(event_id,raw_bytes) VALUES "+multiValues("(?,?)",len(payload)/2),payload...);err!=nil{return err}
+ }
+ clear(s.args);s.args=s.args[:0]
+ return nil
 }
-func (s *liveProjectionStatements) close(){s.event.Close();s.payload.Close()}
 
 type packetProjectionMetadata struct {
  LegacyStatus modbus.Status `json:"legacy_status"`
@@ -113,14 +142,9 @@ func (s *liveProjectionStatements) packet(session,source int64,p modbus.Packet) 
  msg:="";if p.Err!=nil{msg=p.Err.Error()}
  meta,err:=json.Marshal(packetProjectionMetadata{p.Status,p.ConnectionID,p.ControlGroup,p.Function,p.Slave,p.Address,p.Count,p.Time.UnixMicro()})
  if err!=nil{return err}
- res,err:=s.event.Exec(session,table,source,fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),direction,status,p.Time.UnixMilli(),rtt,len(p.Raw),projectionSummary(fmt.Sprintf("FC%02X %s %s",p.Function,p.Status,msg)),string(meta))
- if err!=nil{return err}
- if len(p.Raw)>0 && len(p.Raw)<=4096 {
-  id,err:=res.LastInsertId();if err!=nil{return err}
-  _,err=s.payload.Exec(id,p.Raw)
-  return err
- }
- // Oversized diagnostic payload remains available in the original packet row.
+ s.args=append(s.args,session,table,source,fmt.Sprintf("%s:%d",p.ConnectionID,p.RequestID),direction,status,p.Time.UnixMilli(),rtt,len(p.Raw),projectionSummary(fmt.Sprintf("FC%02X %s %s",p.Function,p.Status,msg)),string(meta))
+ if len(p.Raw)>0 && len(p.Raw)<=4096 {s.raw[projectionKey{table,source}]=p.Raw}
+ if len(s.args)/11>=liveProjectionChunk{return s.flush()}
  return nil
 }
 func projectLog(tx *sql.Tx,session,source int64,e Event)error{

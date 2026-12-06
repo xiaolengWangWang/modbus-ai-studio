@@ -180,3 +180,15 @@ func (c *RestoreCache) Close()error{
  c.closed=true
  return os.RemoveAll(c.dir)
 }
+
+// SearchArchiveEvents uses a verified cached snapshot, without retaining a
+// reader after the callback. Returned rows never include raw bytes.
+func (c *RestoreCache) SearchArchiveEvents(ctx context.Context,archive,sha string,f UnifiedFilter,term string)(id string,events []UnifiedEvent,err error){
+ err=c.WithRead(ctx,archive,sha,func(db *sql.DB)error{
+  v,e:=eventVolumeFromDB(db);if e!=nil{return e}
+  id=v.ID
+  if term==""{events,e=v.QueryEventsCursor(ctx,f)}else{events,e=v.SearchEventsFTS(ctx,f,term)}
+  return e
+ })
+ return
+}
