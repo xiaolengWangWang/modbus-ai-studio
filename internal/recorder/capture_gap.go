@@ -2,6 +2,9 @@ package recorder
 
 import (
  "crypto/rand"
+ "bytes"
+ "io"
+ "strings"
  "database/sql"
  "encoding/json"
  "errors"
@@ -48,12 +51,14 @@ func (r *Recorder) flushCaptureGaps(){
   }
  }
  g.pending=nil;g.lastError.Store(nil)
+ // If a pending retry succeeded, drain counters accumulated while it failed.
+ // During regular operation let the next tick handle new observations.
 }
 func (r *Recorder) persistCaptureGaps(gaps []CaptureGap)error{
  db,err:=r.openCatalog();if err!=nil{return err};defer db.Close()
  tx,err:=db.Begin();if err!=nil{return err};defer tx.Rollback()
  for _,g:=range gaps{
-  if _,err:=tx.Exec("INSERT OR IGNORE INTO capture_gap_ledger(gap_uid,observed_at_ms,reason,affected_count) VALUES(?,?,?,?)",g.UID,g.ObservedAtMS,g.Reason,g.Count);err!=nil{return err}
+  if _,err:=insertGap(tx,g);err!=nil{return err}
  }
  return tx.Commit()
 }
@@ -77,4 +82,56 @@ func readCaptureGaps(db *sql.DB)([]CaptureGap,error){
  var out []CaptureGap
  for rows.Next(){var g CaptureGap;if err:=rows.Scan(&g.UID,&g.ObservedAtMS,&g.Reason,&g.Count);err!=nil{return nil,fmt.Errorf("capture gap: %w",err)};out=append(out,g)}
  return out,rows.Err()
+}
+
+func insertGap(tx *sql.Tx,g CaptureGap)(bool,error){
+ res,err:=tx.Exec("INSERT INTO capture_gap_ledger(gap_uid,observed_at_ms,reason,affected_count) VALUES(?,?,?,?) ON CONFLICT(gap_uid) DO NOTHING",g.UID,g.ObservedAtMS,g.Reason,g.Count)
+ if err!=nil{return false,err}
+ n,err:=res.RowsAffected();if err!=nil{return false,err}
+ if n==1{return true,nil}
+ var stored CaptureGap
+ if err:=tx.QueryRow("SELECT gap_uid,observed_at_ms,reason,affected_count FROM capture_gap_ledger WHERE gap_uid=?",g.UID).Scan(&stored.UID,&stored.ObservedAtMS,&stored.Reason,&stored.Count);err!=nil{return false,err}
+ if stored!=g{return false,errors.New("capture gap UID conflicts with existing ledger")}
+ return false,nil
+}
+func validGap(g CaptureGap)bool{
+ if len(g.UID)<16||len(g.UID)>64||g.Count<=0||g.ObservedAtMS<=0{return false}
+ for _,c:=range g.UID{if !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')){return false}}
+ switch g.Reason{case "QUEUE_FULL","WRITE_FAILED","UNCOMMITTED","COMMIT_UNKNOWN":return true}
+ return false
+}
+type GapReplayResult struct{
+ Inserted int `json:"inserted"`
+ AlreadyPresent int `json:"already_present"`
+}
+// ReplayCaptureGapFile imports one complete emergency log. No original file is
+// changed or removed. Conflicting UID/content rolls back the whole import.
+func ReplayCaptureGapFile(root,path string)(GapReplayResult,error){
+ var result GapReplayResult
+ info,err:=os.Lstat(path);if err!=nil{return result,err}
+ if !info.Mode().IsRegular()||info.Size()>65536{return result,errors.New("invalid emergency gap log")}
+ if !strings.HasPrefix(filepath.Base(path),filepath.Base(root)+".capture-gaps-")||!strings.HasSuffix(path,".jsonl"){return result,errors.New("unexpected emergency gap filename")}
+ f,err:=os.Open(path);if err!=nil{return result,err};defer f.Close()
+ data,err:=io.ReadAll(io.LimitReader(f,65537));if err!=nil{return result,err}
+ if len(data)==0||len(data)>65536||data[len(data)-1]!='\n'{return result,errors.New("incomplete or oversized emergency gap log")}
+ var entries []CaptureGap
+ for _,line:=range bytes.Split(data[:len(data)-1],[]byte{'\n'}){
+  var g CaptureGap
+  dec:=json.NewDecoder(bytes.NewReader(line));dec.DisallowUnknownFields()
+  if err:=dec.Decode(&g);err!=nil{return result,err}
+  var trailing any
+  if err:=dec.Decode(&trailing);err!=io.EOF{return result,errors.New("extra gap JSON content")}
+  if !validGap(g){return result,errors.New("invalid gap record")}
+  entries=append(entries,g)
+  if len(entries)>4{return result,errors.New("too many gap records")}
+ }
+ r:=&Recorder{root:root}
+ db,err:=r.openCatalog();if err!=nil{return result,err};defer db.Close()
+ tx,err:=db.Begin();if err!=nil{return result,err};defer tx.Rollback()
+ for _,g:=range entries{
+  inserted,err:=insertGap(tx,g);if err!=nil{return GapReplayResult{},err}
+  if inserted{result.Inserted++}else{result.AlreadyPresent++}
+ }
+ if err:=tx.Commit();err!=nil{return GapReplayResult{},err}
+ return result,nil
 }

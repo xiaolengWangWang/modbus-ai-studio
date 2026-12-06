@@ -175,6 +175,7 @@ type Recorder struct {
 	rotationCleanupErr error // guarded by dbMu; old-volume close failures after successful switch
 	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
 	evidence *evrStore // optional independent evidence index; immutable after open
+	evidenceRecovery EVRRecoveryReport
 	archiveCancel context.CancelFunc
 	archiveDone chan struct{}
 	archiveErr atomic.Pointer[error]
@@ -260,7 +261,7 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	}
 	if os.Getenv("MODBUS_LIVE_EVR")=="1" {
 		r.evidence,err=openEVRStore(path)
-		if err==nil { _,err=r.evidence.recover(context.Background()) }
+		if err==nil { r.evidenceRecovery,err=r.evidence.recover(context.Background()) }
 		if err!=nil { if r.evidence!=nil { r.evidence.db.Close() };r.readDB.Close();r.db.Close();return nil,fmt.Errorf("EVR startup recovery: %w",err) }
 	}
 	go r.loop()
@@ -532,6 +533,8 @@ func (r *Recorder) loop() {
 					clear(batch)
 				}
 				r.flushCaptureGaps()
+				// A successful pending retry may leave a second set of counters.
+				if r.CaptureGapError()==nil { r.flushCaptureGaps() }
 				return
 			}
 			if it.capture != nil {
@@ -1069,3 +1072,6 @@ func (r *Recorder) Prune(before time.Time) error {
 		AND NOT EXISTS (SELECT 1 FROM capture_blocks WHERE session_id = sessions.id)`, before.UnixMilli())
 	return err
 }
+
+// EvidenceRecovery reports startup reconciliation results for optional EVR.
+func (r *Recorder) EvidenceRecovery() EVRRecoveryReport { return r.evidenceRecovery }

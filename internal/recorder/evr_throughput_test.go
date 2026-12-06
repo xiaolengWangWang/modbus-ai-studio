@@ -1,0 +1,37 @@
+package recorder
+
+import (
+ "fmt"
+ "os"
+ "path/filepath"
+ "testing"
+ "time"
+
+ "modbus-ai-studio/internal/modbus"
+)
+func TestEVRThroughputAcceptance(t *testing.T){
+ if os.Getenv("MODBUS_EVR_BENCH")!="1"{t.Skip("set MODBUS_EVR_BENCH=1")}
+ t.Setenv("MODBUS_LIVE_EVR","1")
+ root:=filepath.Join(t.TempDir(),"packets.sqlite3")
+ r,err:=Open(root);if err!=nil{t.Fatal(err)};defer r.Close()
+ sid,err:=r.StartSession(modbus.ModeTCP,"benchmark",1);if err!=nil{t.Fatal(err)}
+ const rate=10500
+ const total=rate*10
+ start:=time.Now()
+ for i:=0;i<total;i++{
+  if i%100==0{time.Sleep(time.Until(start.Add(time.Duration(i)*time.Second/rate)))}
+  raw:=modbus.EncodeADU(modbus.ModeTCP,1,uint16(i),[]byte{3,4,0,0,byte(i>>8),byte(i)})
+  err:=r.Record(sid,modbus.Packet{Time:time.Now(),Mode:modbus.ModeTCP,Dir:modbus.DirRX,Status:modbus.StatusSuccess,RequestID:uint64(i+1),Function:3,Slave:1,TxID:uint16(i),Raw:raw})
+  if err!=nil&&err!=ErrQueueFull{t.Fatal(err)}
+ }
+ if err:=r.Close();err!=nil{t.Fatal(err)}
+ elapsed:=time.Since(start)
+ s,err:=openEVRStore(root);if err!=nil{t.Fatal(err)};defer s.db.Close()
+ var rows,segments int64
+ if err:=s.db.QueryRow("SELECT count(*) FROM evr_records").Scan(&rows);err!=nil{t.Fatal(err)}
+ if err:=s.db.QueryRow("SELECT count(*) FROM evr_files WHERE status='INDEXED'").Scan(&segments);err!=nil{t.Fatal(err)}
+ committed:=r.Committed.Load();rejected:=r.RejectedFull.Load()
+ actual:=float64(rows)/elapsed.Seconds()
+ fmt.Printf("EVR_BENCH offered=%d accepted=%d committed=%d rejected=%d indexed=%d segments=%d elapsed=%.3f indexed_per_sec=%.1f\n",total,r.Accepted.Load(),committed,rejected,rows,segments,elapsed.Seconds(),actual)
+ if rows!=committed||rows!=total||rejected!=0||r.OutcomeUnknown.Load()!=0||r.Uncommitted.Load()!=0||actual<10000{t.Fatal("EVR 10k/s acceptance target not achieved")}
+}

@@ -106,6 +106,12 @@ func runCLI() (status int) {
 		result, err := recorder.RestoreSnapshotArchive(ctx, rest[0], rest[1], rest[2])
 		if err != nil { fail("恢复失败：%v", err) }
 		output(result, func() { fmt.Println("已校验并恢复：", rest[2]) })
+	case cmd == "recover-evr" && len(rest) == 1:
+		result,err:=recorder.RecoverEVREvidence(ctx,rest[0]);if err!=nil{fail("EVR1 恢复失败：%v",err)}
+		output(result,func(){fmt.Printf("已核对 %d 段，重建 %d 段，部分 %d 段，隔离 %d 段\n",result.Indexed,result.Recovered,result.Partial,result.Quarantined)})
+	case cmd == "replay-capture-gaps" && len(rest) == 2:
+		result,err:=recorder.ReplayCaptureGapFile(rest[0],rest[1]);if err!=nil{fail("缺口回放失败：%v",err)}
+		output(result,func(){fmt.Printf("已新增 %d 条缺口，已有 %d 条\n",result.Inserted,result.AlreadyPresent)})
 	case cmd == "export-evr" && len(rest) == 2:
 		result,err:=recorder.ExportEVR1(ctx,rest[0],rest[1]);if err!=nil{fail("EVR1 导出失败：%v",err)}
 		output(result,func(){fmt.Printf("已验证 %d 条 EVR1 记录\n",result.Records)})
