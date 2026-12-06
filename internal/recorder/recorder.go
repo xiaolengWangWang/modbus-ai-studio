@@ -276,7 +276,7 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	r.autoFault=os.Getenv("MODBUS_ERROR_AUTO")=="1"
 	if r.autoFault&&r.evidence==nil { r.readDB.Close();r.db.Close();return nil,errors.New("MODBUS_ERROR_AUTO requires MODBUS_LIVE_EVR=1") }
 	if err:=r.startCaptureSpaceMonitor();err!=nil {if r.evidence!=nil{r.evidence.db.Close()};r.readDB.Close();r.db.Close();return nil,err}
-	if r.evidence!=nil { r.evidence.startCheckpointWorker() }
+	if r.evidence!=nil { r.evidence.startCheckpointWorker(func()bool{return len(r.ch)>max(1,cap(r.ch)/8)}) }
 	go r.loop()
 	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
 	return r, nil
@@ -557,6 +557,11 @@ func (r *Recorder) loop() {
 			}
 			if it.capture != nil {
 				<-r.captureSlots
+			}
+			if failed {
+				r.Uncommitted.Add(1);r.Dropped.Add(1)
+				if it.capture!=nil{r.captureGaps.noteSession(it.session,"UNCOMMITTED")}
+				continue
 			}
 			batchBytes += queuedItemBytes(it)
 			batch = append(batch, it)

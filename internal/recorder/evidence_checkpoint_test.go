@@ -39,3 +39,11 @@ func TestPassiveCheckpointDistinguishesNoWALFromNoWork(t *testing.T){
  if _,err:=nonWAL.Exec("CREATE TABLE fixture(id INTEGER)");err!=nil{t.Fatal(err)}
  if err:=s.passiveCheckpoint(ctx,nonWAL);err==nil{t.Fatal("accepted non-WAL database")}
 }
+
+func TestCheckpointSchedulingUsesProgressAndRetry(t *testing.T){
+ for _,tc:=range []struct{since time.Duration;commits int64;incomplete,want bool}{
+  {20*time.Second,0,false,false},{2*time.Second,64,false,false},
+  {4*time.Second,32,false,true},{4*time.Second,1,false,false},
+  {10*time.Second,1,false,true},{10*time.Second,0,true,true},
+ }{if got:=checkpointDue(tc.since,tc.commits,tc.incomplete);got!=tc.want{t.Fatalf("schedule %+v got %v",tc,got)}}
+}

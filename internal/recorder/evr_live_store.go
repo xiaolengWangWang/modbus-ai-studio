@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS evr_integrity_issues(
  observed_at_ms INTEGER NOT NULL
 ) STRICT;
 `
-type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS,maxCommitNS,slowCommits,commitCount atomic.Int64; checkpointCount,checkpointNS,maxCheckpointNS,checkpointBusy,checkpointFrames,checkpointBacklog atomic.Int64; checkpointCancel context.CancelFunc;checkpointDone chan struct{};checkpointErr atomic.Pointer[error]}
+type evrStore struct{db *sql.DB;dir string;volume EvidenceUID; writeNS,scanNS,indexNS,transactionNS,beginNS,commitNS,maxCommitNS,slowCommits,commitCount atomic.Int64; checkpointCount,checkpointNS,maxCheckpointNS,checkpointBusy,checkpointFrames,checkpointBacklog,checkpointDeferred atomic.Int64; checkpointCancel context.CancelFunc;checkpointDone chan struct{};checkpointErr atomic.Pointer[error]}
 type EVRRecoveryReport struct{Indexed,Recovered,Partial,Quarantined int `json:",omitempty"`}
 
 // All cooperating writers and recovery scans serialize through a SQLite

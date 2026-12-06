@@ -15,7 +15,7 @@ import (
 // for every index commit and for the checkpoint connection. A larger
 // connection-local auto-checkpoint threshold is a fallback, not a WAL cap.
 const evidenceCheckpointTrigger int64=8<<20
-func(s *evrStore)startCheckpointWorker(){
+func(s *evrStore)startCheckpointWorker(queuePressure func()bool){
  ctx,cancel:=context.WithCancel(context.Background())
  s.checkpointCancel=cancel;s.checkpointDone=make(chan struct{})
  go func(){
@@ -25,6 +25,9 @@ func(s *evrStore)startCheckpointWorker(){
   defer db.Close()
   db.SetMaxOpenConns(1)
   tick:=time.NewTicker(2*time.Second);defer tick.Stop()
+  var lastAttempt time.Time
+  var lastCommits int64
+  incomplete:=false
   for{
    select{
    case <-ctx.Done():return
@@ -33,10 +36,16 @@ func(s *evrStore)startCheckpointWorker(){
     if errors.Is(err,os.ErrNotExist){continue}
     if err!=nil{s.checkpointErr.Store(&err);continue}
     if info.Size()<evidenceCheckpointTrigger{continue}
+    commits:=s.commitCount.Load()
+    if queuePressure!=nil&&queuePressure(){s.checkpointDeferred.Add(1);continue}
+    if !checkpointDue(time.Since(lastAttempt),commits-lastCommits,incomplete){s.checkpointDeferred.Add(1);continue}
+    lastAttempt=time.Now();lastCommits=commits
+    before:=s.checkpointBusy.Load()
     if err:=s.passiveCheckpoint(ctx,db);err!=nil{
      if ctx.Err()!=nil{return}
      s.checkpointErr.Store(&err)
     }
+    incomplete=s.checkpointBusy.Load()>before
    }
   }
  }()
@@ -71,4 +80,12 @@ func(s *evrStore)stopCheckpointWorker()error{
  if s.checkpointCancel!=nil{s.checkpointCancel();<-s.checkpointDone}
  if err:=s.checkpointErr.Load();err!=nil{return *err}
  return nil
+}
+
+ // Allocated WAL bytes can remain large after a complete checkpoint. Avoid
+ // redundant checks if no further commits occurred. The auto-checkpoint
+ // fallback still handles growth, including changes from other processes.
+func checkpointDue(since time.Duration,commits int64,incomplete bool)bool{
+ if commits>=32&&since>=4*time.Second{return true}
+ return since>=10*time.Second&&(commits>0||incomplete)
 }
