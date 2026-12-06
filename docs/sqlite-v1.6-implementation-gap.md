@@ -150,3 +150,5 @@ archive-evidence ROOT SOURCE NEW.tar.gz：要求调用者停止所有记录进�
 
 ## ERROR_AUTO 与长时验收（待 CI）
 新增 MODBUS_ERROR_AUTO=1（要求 MODBUS_LIVE_EVR=1）。已提交异常报文每批每会话最早异常以及 CONNECT_FAIL/READ_FAIL/DISCONNECT 日志触发独立 pending_fault_windows；同一已登记窗口后 10 秒内触发合并，故障前 30 秒后 10 秒固定引用；后台排空时及关闭时处理已结束窗口（每次最多 8 个，未结束/未处理的待办保留，重启后继续）。窗口与引用/待办删除同事务，空证据也标记 UNPROVEN。触发登记失败由 sticky AutoFaultError/Close 报告，原有兼容记录已经提交不虚报回滚；兼容提交至触发登记的崩溃间隙仍未闭合。不是完整 RING/ERROR_AUTO 捕获模式：原证据全留，无自动淘汰、精确覆盖证明或配置窗口时长。跨进程/迟到记录可能未纳入。新增 120s 126 万记录 SQLite 和 EVR 双长时门禁及 10s 105000 条 64B 合成 NETWORK 存储路径专项，要求 >=10000/s 零拒收、计数一致，NETWORK 完整重扫描；不是 NIC 或现场验收。新增 ERROR_AUTO 重叠/待办重启式恢复回归测试。
+
+CI 编译回归：长时可配置后 total 为 int，与原子计数 int64 比较失败；两项基准显式转换 int64，未改变计数或负载，需重跑。此前两条短时性能失败属于编译失败，不是新的实测吞吐。

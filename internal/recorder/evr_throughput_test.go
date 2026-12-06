@@ -36,5 +36,5 @@ func TestEVRThroughputAcceptance(t *testing.T){
  committed:=r.Committed.Load();rejected:=r.RejectedFull.Load()
  actual:=float64(rows)/elapsed.Seconds()
  fmt.Printf("EVR_BENCH offered=%d accepted=%d committed=%d rejected=%d indexed=%d segments=%d elapsed=%.3f indexed_per_sec=%.1f\n",total,r.Accepted.Load(),committed,rejected,rows,segments,elapsed.Seconds(),actual)
- if rows!=committed||rows!=total||rejected!=0||r.OutcomeUnknown.Load()!=0||r.Uncommitted.Load()!=0||actual<10000{t.Fatal("EVR 10k/s acceptance target not achieved")}
+ if rows!=committed||rows!=int64(total)||rejected!=0||r.OutcomeUnknown.Load()!=0||r.Uncommitted.Load()!=0||actual<10000{t.Fatal("EVR 10k/s acceptance target not achieved")}
 }
