@@ -59,3 +59,29 @@ func (s *Server) handleHistorySearch(w http.ResponseWriter,r *http.Request){
  if len(out)==100{next=out[len(out)-1].ID}
  writeJSON(w,200,map[string]any{"volumeID":v.ID,"events":out,"next":next})
 }
+
+func (s *Server) handleMultiHistorySearch(w http.ResponseWriter,r *http.Request){
+ rec:=s.opts.Recorder
+ if rec==nil{writeError(w,404,"没有记录文件");return}
+ var req struct{
+  Term string `json:"term"`
+  Direction string `json:"direction"`
+  ErrorsOnly bool `json:"errorsOnly"`
+  Cursor *recorder.MultiVolumeCursor `json:"cursor"`
+ }
+ if !readJSON(w,r,&req){return}
+ files,err:=rec.Files()
+ if err!=nil{writeError(w,500,"读取分卷清单失败");return}
+ page,err:=recorder.SearchEventVolumes(r.Context(),files,recorder.UnifiedFilter{Direction:req.Direction,ErrorsOnly:req.ErrorsOnly,Limit:100},req.Term,req.Cursor)
+ if err!=nil{writeError(w,400,"跨卷检索失败：请确认卷数量、统一索引、FTS 表达式及游标；分卷变化后重新检索");return}
+ type row struct {
+  historyEventView
+  VolumeID string `json:"volumeID"`
+  Name string `json:"name"`
+ }
+ out:=make([]row,0,len(page.Events))
+ for _,e:=range page.Events{
+  out=append(out,row{historyEventView:historyEventView{ID:strconv.FormatInt(e.ID,10),SessionUID:e.SessionUID,CreatedAt:e.CreatedAt,Direction:e.Direction,Status:e.Status,Summary:e.Summary,RTTUS:e.RTTUS},VolumeID:e.VolumeID,Name:e.Name})
+ }
+ writeJSON(w,200,map[string]any{"events":out,"next":page.Next})
+}

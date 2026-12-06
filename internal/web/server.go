@@ -130,6 +130,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/records", s.handleRecords)
 	api("GET /api/records/{name}", s.handleDownload)
 	api("POST /api/records/{name}/search", s.handleHistorySearch)
+	api("POST /api/history/search", s.handleMultiHistorySearch)
 	return secure(mux)
 }
 

@@ -1029,6 +1029,7 @@ async function loadRecords() {
           h('td', {}, size(f.size)), h('td', {}, f.modified),
           h('td', {}, h('a', { href: '/api/records/' + encodeURIComponent(f.name), download: f.name }, '下载'), ' ', h('button', {onclick:()=>openHistorySearch(f.name)}, '事件检索')))))
       : h('p', { class: 'muted' }, '还没有记录文件。'));
+    if(r.files.length) box.prepend(h('button',{onclick:()=>openHistorySearch(null)},'跨卷事件检索'));
   } catch (e) {
     box.replaceChildren(h('p', { class: 'error' }, e.message));
   }
@@ -1241,6 +1242,7 @@ function openHistorySearch(name) {
   const errors=h('input',{type:'checkbox'});
   const message=h('p',{role:'status'});
   const results=h('div',{style:'max-height:50vh;overflow:auto'});
+  const multi=name===null;
   let cursor='',volumeID='',busy=false;
   const search=h('button',{},'检索');
   const more=h('button',{},'下一页');more.disabled=true;
@@ -1249,16 +1251,17 @@ function openHistorySearch(name) {
     if(reset){cursor='';volumeID='';results.replaceChildren();}
     busy=true;search.disabled=true;more.disabled=true;term.disabled=true;direction.disabled=true;errors.disabled=true;message.textContent='查询中…';
     try{
-      const data=await api('POST','/api/records/'+encodeURIComponent(name)+'/search',{term:term.value,direction:direction.value,errorsOnly:errors.checked,volumeID,before:cursor});
-      volumeID=data.volumeID;cursor=data.next;
-      results.replaceChildren(h('table',{},h('tr',{},['时间','方向','状态','摘要','RTT µs'].map(x=>h('th',{},x))),data.events.map(e=>h('tr',{},h('td',{},new Date(e.createdAt).toLocaleString()),h('td',{},e.direction),h('td',{},e.status),h('td',{},e.summary),h('td',{},e.rttUS??'—')))));
+      const filters={term:term.value,direction:direction.value,errorsOnly:errors.checked};
+      const data=multi?await api('POST','/api/history/search',{...filters,cursor:cursor||null}):await api('POST','/api/records/'+encodeURIComponent(name)+'/search',{...filters,volumeID,before:cursor});
+      volumeID=data.volumeID||'';cursor=data.next;
+      results.replaceChildren(h('table',{},h('tr',{},['文件','时间','方向','状态','摘要','RTT µs'].map(x=>h('th',{},x))),data.events.map(e=>h('tr',{},h('td',{},e.name||name),h('td',{},new Date(e.createdAt).toLocaleString()),h('td',{},e.direction),h('td',{},e.status),h('td',{},e.summary),h('td',{},e.rttUS??'—')))));
       message.textContent=data.events.length+' 条；仅显示已投影记录，不含原始报文。';
     }catch(e){cursor='';message.textContent=e.message;}
     finally{busy=false;search.disabled=false;term.disabled=false;direction.disabled=false;errors.disabled=false;more.disabled=!cursor;}
   }
   search.onclick=()=>load(true);more.onclick=()=>load(false);
   for(const el of [term,direction,errors])el.addEventListener('change',()=>{cursor='';more.disabled=true;});
-  dlg.append(h('h3',{},'统一事件检索 — '+name),term,direction,h('label',{},errors,'仅异常'),search,more,h('button',{onclick:()=>dlg.close()},'关闭'),message,results);
+  dlg.append(h('h3',{},'统一事件检索 — '+(multi?'本机全部卷':name)),term,direction,h('label',{},errors,'仅异常'),search,more,h('button',{onclick:()=>dlg.close()},'关闭'),message,results);
   dlg.addEventListener('close',()=>dlg.remove(),{once:true});
   document.body.append(dlg);dlg.showModal();
   load(true);
