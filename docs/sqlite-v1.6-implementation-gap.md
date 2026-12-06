@@ -132,3 +132,6 @@ b343fa9：普通 SQLite 10492.5/s、105000 条全提交；EVR 10438.8/s、104697
 
 ## PCAPNG 恢复索引（待 CI）
 新增 recover-pcapng SOURCE NEW.sqlite3；仅接受本产品导出的 LE 单 section、纳秒时间分辨率 SHB/IDB/EPB 子集；验证块长度、尾部、接口、捕获/原始长度、时间戳、偏移，计算逐包 SHA256，原件不改。完整扫描输出 VERIFIED 索引（仅结构有效，并非外部真实性证明），截断尾部输出 PARTIAL 与有效前缀，拒绝覆盖已有目标；前后整文件 SHA 对比，检测扫描期间变化。未实现任意 PCAPNG 方言或实时网络段。
+
+## 外置证据联合归档（待 CI）
+archive-evidence ROOT SOURCE NEW.tar.gz：要求调用者停止所有记录进程，协作式索引锁下生成 recorder.sqlite 与 evidence/index.sqlite 独立一致性快照，并复制已索引 EVR1 段，核对已登记大小/哈希。任何历史完整性问题或隔离/部分段均拒绝标记为正常归档；包大小 512 MiB、最多 4096 项；逐项 SHA256 与外部 SHA256，验证通过后无覆盖发布。verify-evidence-archive ARCHIVE SHA256 只读验证，不自动解压/删除；并非完整规范封存包、无跨库原子性、仅一个显式兼容 SQLite 卷加独立 EVR 索引及段，不包含外部 PCAPNG 文件、缺口目录或所有历史卷，不自动登记/淘汰。不声称密码学签名。需要后续恢复工具和真实断电验收。

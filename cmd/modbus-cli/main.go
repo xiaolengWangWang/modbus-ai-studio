@@ -106,6 +106,12 @@ func runCLI() (status int) {
 		result, err := recorder.RestoreSnapshotArchive(ctx, rest[0], rest[1], rest[2])
 		if err != nil { fail("恢复失败：%v", err) }
 		output(result, func() { fmt.Println("已校验并恢复：", rest[2]) })
+	case cmd == "archive-evidence" && len(rest) == 3:
+		result,err:=recorder.CreateEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("证据归档失败：%v",err)}
+		output(result,func(){fmt.Println("证据归档 SHA256：",result.SHA256)})
+	case cmd == "verify-evidence-archive" && len(rest) == 2:
+		result,err:=recorder.VerifyEvidenceBundle(ctx,rest[0],rest[1]);if err!=nil{fail("证据归档校验失败：%v",err)}
+		output(result,func(){fmt.Printf("已校验 %d 个文件\n",len(result.Manifest.Files))})
 	case cmd == "recover-evr" && len(rest) == 1:
 		result,err:=recorder.RecoverEVREvidence(ctx,rest[0]);if err!=nil{fail("EVR1 恢复失败：%v",err)}
 		output(result,func(){fmt.Printf("已核对 %d 段，重建 %d 段，部分 %d 段，隔离 %d 段\n",result.Indexed,result.Recovered,result.Partial,result.Quarantined)})
