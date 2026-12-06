@@ -106,6 +106,15 @@ func runCLI() (status int) {
 		result, err := recorder.RestoreSnapshotArchive(ctx, rest[0], rest[1], rest[2])
 		if err != nil { fail("恢复失败：%v", err) }
 		output(result, func() { fmt.Println("已校验并恢复：", rest[2]) })
+	case cmd == "export-evr" && len(rest) == 2:
+		result,err:=recorder.ExportEVR1(ctx,rest[0],rest[1]);if err!=nil{fail("EVR1 导出失败：%v",err)}
+		output(result,func(){fmt.Printf("已验证 %d 条 EVR1 记录\n",result.Records)})
+	case cmd == "verify-evr" && len(rest) == 1:
+		result,err:=recorder.ScanEVR1(ctx,rest[0],nil);if err!=nil{fail("EVR1 验证失败：%v",err)}
+		output(result,func(){fmt.Printf("已验证 %d 条 EVR1 记录\n",result.Records)})
+	case cmd == "export-pcapng" && len(rest) == 2:
+		result,err:=recorder.ExportPCAPNG(ctx,rest[0],rest[1]);if err!=nil{fail("PCAPNG 导出失败：%v",err)}
+		output(result,func(){fmt.Printf("已导出 %d 个实际网络包，截断 %d 个\n",result.Packets,result.TruncatedPackets)})
 	case cmd == "export-ai" && len(rest) == 2:
 		if err:=recorder.ExportDiagnosticPackage(ctx,rest[0],rest[1]);err!=nil{fail("诊断包导出失败：%v",err)}
 		output(map[string]any{"ok":true,"path":rest[1]},func(){fmt.Println("已本地导出默认脱敏诊断包：",rest[1])})
