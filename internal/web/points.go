@@ -40,6 +40,12 @@ type importView struct {
 // handleImportPoints 解析点表文件（CSV / xlsx，本程序的点表或平台导出的设备属性表），按地址把相近的点合成读取表，
 // 替换现有的读取表。解析最多一分钟，浏览器断开时停止。
 func (s *Server) handleImportPoints(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		writeError(w, http.StatusUnsupportedMediaType, "请求格式应为 JSON")
 		return
@@ -97,19 +103,18 @@ func (s *Server) handleImportPoints(w http.ResponseWriter, r *http.Request) {
 	out.Tables, out.Left = len(tables), len(cfgs)-len(tables)
 	s.mu.Lock()
 	old := s.tables
-	s.tables = nil
-	s.mu.Unlock()
+	for _, t := range tables {
+		s.tableID++
+		t.id = s.tableID
+	}
 	for _, t := range old {
 		t.stop()
 	}
+	s.tables = tables
 	for _, t := range tables {
-		s.mu.Lock()
-		s.tableID++
-		t.id = s.tableID
-		s.tables = append(s.tables, t)
-		s.mu.Unlock()
 		s.startTable(t)
 	}
+	s.mu.Unlock()
 	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "IMPORT", Detail: fmt.Sprintf("导入点表 %s：%d 个点，%d 个读取表，Slave %d", in.Name, out.Points, out.Tables, slave)})
 	s.changed()
 	writeJSON(w, http.StatusOK, out)
@@ -122,6 +127,12 @@ type slaveRequest struct {
 }
 
 func (s *Server) handleSetSlave(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	var in slaveRequest
 	if !readJSON(w, r, &in) {
 		return
@@ -159,7 +170,7 @@ func (s *Server) replaceTable(old, t *table) {
 	s.mu.Lock()
 	if i := slices.Index(s.tables, old); i >= 0 {
 		s.tables[i] = t
+		s.startTable(t)
 	}
 	s.mu.Unlock()
-	s.startTable(t)
 }

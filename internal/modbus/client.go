@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,6 +83,7 @@ type Options struct {
 	Guard           time.Duration // 超时后的保护间隔，默认串口 RTU 50 ms、TCP 类 100 ms
 	CharGap         time.Duration // 功能码未知或需要重新对齐时的字符间隔，默认 20 ms
 	ReadRetries     int           // 读请求超时或 CRC 错误后的重试次数；写请求从不重试
+	StrictUnitID    bool // require matching Unit ID for TCP responses; legacy devices may need compatibility mode
 	DiscardEcho     bool          // 丢弃 RS485 转换器回显的发送帧
 	Observer        Observer
 	OnControlResult func(connectionID, groupID, result, detail string)
@@ -96,6 +98,7 @@ func DefaultOptions(mode Mode) Options {
 // 响应必须通过严格校验才与请求匹配，校验不过的字节只记录、不采用。
 type Client struct {
 	mu           sync.Mutex
+	controlGate  chan struct{} // serialize verified control operations for this connection
 	t            Transport
 	r            frameReader
 	opts         Options
@@ -139,7 +142,7 @@ func NewClient(t Transport, opts Options) *Client {
 		})
 		opts.OnControlResult = capture.RecordControlResult
 	}
-	c := &Client{t: t, r: frameReader{t: t}, opts: opts, connectionID: connectionID}
+	c := &Client{controlGate: make(chan struct{}, 1), t: t, r: frameReader{t: t}, opts: opts, connectionID: connectionID}
 	c.timeout.Store(int64(opts.Timeout))
 	return c
 }
@@ -165,6 +168,28 @@ func (c *Client) Close() error { return c.t.Close() }
 
 // Do 发送请求并等待匹配的响应。读请求在超时或 CRC 错误后按 ReadRetries 重试；
 // 写请求不重试，因为超时不代表设备没有执行（设计文档 5.7）。
+// LockControl serializes multi-request Verify and Restore operations on this client.
+// The returned release function must be called exactly once.
+func (c *Client) LockControl(ctx context.Context) (func(), error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case c.controlGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-c.controlGate
+			return nil, err
+		}
+		return func() { <-c.controlGate }, nil
+	}
+}
+
+// DoWithTiming returns the last successful attempt's wire RTT, excluding queueing and retries.
+func (c *Client) DoWithTiming(ctx context.Context, req Request) (*Response, time.Duration, error) {
+	var id requestIdentity
+	resp, err := c.do(ctx, req, &id)
+	return resp, id.rtt, err
+}
+
 func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 	return c.do(ctx, req, nil)
 }
@@ -172,6 +197,7 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 type requestIdentity struct {
 	connection string
 	request    uint64
+	rtt        time.Duration
 }
 
 // DoWithIdentity returns the identity of the last attempt, including retries.
@@ -279,7 +305,7 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 	c.reqID++
 	base.RequestID, base.Mode = c.reqID, c.opts.Mode
 	if id != nil {
-		id.connection, id.request = c.connectionID, c.reqID
+		id.connection, id.request, id.rtt = c.connectionID, c.reqID, 0
 	}
 	if c.opts.Mode.mbap() {
 		base.TxID = c.txID
@@ -313,8 +339,16 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 	}
 
 	c.r.ctx = ctx
-	stop := context.AfterFunc(ctx, func() { _ = c.t.SetReadDeadline(time.Now()) })
-	defer stop()
+	cancelDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cancelDone)
+		_ = c.t.SetReadDeadline(time.Now())
+	})
+	defer func() {
+		if !stop() {
+			<-cancelDone // do not let a previous request cancel the next request's read
+		}
+	}()
 
 	// 发送前清掉上一次遗留的字节，避免被当成本次响应。它们在上一次读连接之后才到（请求读到自己的响应就结束，
 	// 之后到的字节留在连接里）；上一次请求里已经读进缓冲的，说不清什么时候到的
@@ -326,12 +360,19 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 		c.late(stale, from, time.Now(), result)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	adu := EncodeADU(c.opts.Mode, base.Slave, c.txID, pdu)
 	if timeout <= 0 {
 		timeout = c.Timeout()
 	}
 	start = time.Now()
-	if _, err := c.t.Write(adu); err != nil {
+	n, writeErr := c.t.Write(adu)
+	if writeErr == nil && n != len(adu) {
+		writeErr = io.ErrShortWrite
+	}
+	if err := writeErr; err != nil {
 		p := base
 		p.Dir, p.Raw, p.Status, p.Err = DirTX, adu, StatusConnectionError, err
 		c.emit(p)
@@ -394,7 +435,7 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 			result(f.Raw, StatusLate, c.lateError(f.Raw, now, now))
 			continue
 		}
-		if !c.opts.Mode.mbap() && f.Slave != base.Slave {
+		if (!c.opts.Mode.mbap() || c.opts.StrictUnitID || base.ControlGroup != "") && f.Slave != base.Slave {
 			result(f.Raw, StatusUnexpected, nil)
 			continue
 		}
@@ -432,6 +473,9 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 		}
 		p := base
 		p.Dir, p.Raw, p.Status, p.RTT = DirRX, f.Raw, StatusSuccess, time.Since(start)
+		if id != nil {
+			id.rtt = p.RTT
+		}
 		c.emit(p)
 		return f.PDU, nil
 	}

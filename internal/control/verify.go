@@ -285,11 +285,17 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		rep.Result, rep.Hint = ResultProtocolError, err.Error()
 		return rep
 	}
+	release, err := c.LockControl(ctx)
+	if err != nil {
+		rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, "等待控制锁时已取消，未写入", err
+		return rep
+	}
+	defer release()
 	group := rand.Text()
 	defer func() { c.RecordControlResult(group, string(rep.Result), rep.Hint) }()
 	orig, origVal, err := t.read(ctx, c, group, true)
 	if err != nil {
-		rep.Result, rep.Hint = ResultProtocolError, "读取原值失败："+err.Error()
+		rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, "读取原值失败："+err.Error(), err
 		return rep
 	}
 	rep.OriginalRegs, rep.Original = orig, origVal
@@ -312,7 +318,7 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		ack = true
 	}
 	if rep.WriteErr != nil && !ack && !errors.Is(rep.WriteErr, modbus.ErrTimeout) && !errors.Is(rep.WriteErr, modbus.ErrCRC) && !errors.Is(rep.WriteErr, modbus.ErrLRC) {
-		rep.Result, rep.Hint = ResultProtocolError, rep.WriteErr.Error()
+		rep.Result, rep.Hint = ResultUnknown, "写入未能确认，设备可能已执行；请重新读取，不要盲目重发："+rep.WriteErr.Error()
 		return rep
 	}
 
@@ -402,6 +408,11 @@ func Restore(ctx context.Context, c *modbus.Client, t Target, original []uint16)
 	if err := validateControl(ctx, c, t, original, true); err != nil {
 		return err
 	}
+	release, err := c.LockControl(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	t.WriteOrder = t.ReadOrder
 	written := append([]uint16(nil), original...)
 	group := rand.Text()
@@ -413,7 +424,7 @@ func Restore(ctx context.Context, c *modbus.Client, t Target, original []uint16)
 		written[0] = withBit(current[0], b, original[0]>>b&1 != 0)
 	}
 	if err := t.write(ctx, c, written, group); err != nil {
-		return err
+		return fmt.Errorf("恢复结果未确认，请重新读取后再操作：%w", err)
 	}
 	got, _, err := t.read(ctx, c, group, false)
 	if err != nil {

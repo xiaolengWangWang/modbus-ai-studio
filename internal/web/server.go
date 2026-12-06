@@ -49,6 +49,7 @@ type Server struct {
 	dirty   atomic.Bool // 状态有变化，下一次推送时发给浏览器
 
 	mu      sync.Mutex
+	tableMut sync.Mutex // serialize table lifecycle mutations and shutdown
 	tables  []*table
 	tableID int
 	probe   *probeJob // 最近一次检测寄存器（进行中或已结束）
@@ -82,11 +83,13 @@ func New(opts Options) (*Server, error) {
 // Close 停止全部读取表、断开连接。报文记录由调用方关闭。
 func (s *Server) Close() {
 	s.cancel()
+	s.tableMut.Lock()
 	s.mu.Lock()
 	for _, t := range s.tables {
 		t.stop()
 	}
 	s.mu.Unlock()
+	s.tableMut.Unlock()
 	s.dev.disconnect()
 	s.wg.Wait()
 }
