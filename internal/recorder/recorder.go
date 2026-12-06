@@ -177,6 +177,7 @@ type Recorder struct {
 	archiveDone chan struct{}
 	archiveErr atomic.Pointer[error]
 	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
+ 	captureGaps captureGapCounters
 	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
 	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
 	Accepted     atomic.Int64          // 成功入队数
@@ -420,6 +421,7 @@ func (r *Recorder) enqueue(it item) error {
 		return ErrClosed
 	}
 	if r.writeErr.Load() != nil {
+		if it.capture != nil { r.captureGaps.writeFailed.Add(1) }
 		r.RejectedWriteFailed.Add(1)
 		r.Dropped.Add(1)
 		return ErrWriteFailed
@@ -429,6 +431,7 @@ func (r *Recorder) enqueue(it item) error {
 		r.Accepted.Add(1)
 		return nil
 	default:
+		if it.capture != nil { r.captureGaps.full.Add(1) }
 		r.RejectedFull.Add(1)
 		r.Dropped.Add(1)
 		return ErrQueueFull
@@ -514,8 +517,10 @@ func (r *Recorder) loop() {
 						r.Uncommitted.Add(uncommitted)
 					}
 					r.Dropped.Add(int64(len(batch)))
+					for i,it := range batch { if it.capture != nil { if int64(i)<unknownInBatch { r.captureGaps.unknown.Add(1) } else { r.captureGaps.uncommitted.Add(1) } } }
 					clear(batch)
 				}
+				r.flushCaptureGaps()
 				return
 			}
 			if it.capture != nil {
@@ -528,6 +533,7 @@ func (r *Recorder) loop() {
 			}
 		case <-tick.C:
 			flush()
+			r.flushCaptureGaps()
 		}
 	}
 }
@@ -738,7 +744,7 @@ func (r *Recorder) Close() error {
 		if r.readDB != nil {
 			readErr = r.readDB.Close()
 		}
-		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, readErr, r.db.Close())
+		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, r.CaptureGapError(), readErr, r.db.Close())
 	})
 	return r.closeErr
 }

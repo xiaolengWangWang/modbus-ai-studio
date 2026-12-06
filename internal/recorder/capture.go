@@ -21,6 +21,10 @@ func (r *Recorder) Capture(session int64, connection string, p transport.Capture
 	select {
 	case r.captureSlots <- struct{}{}:
 	default:
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		if r.closed.Load() { r.RejectedClosed.Add(1); r.Dropped.Add(1); return ErrClosed }
+		r.captureGaps.full.Add(1)
 		r.RejectedFull.Add(1)
 		r.Dropped.Add(1)
 		return ErrQueueFull

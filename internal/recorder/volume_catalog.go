@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS snapshot_archives (
  verified_at INTEGER NOT NULL,
  UNIQUE(source_name,source_generation)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS capture_gap_ledger (
+ gap_uid TEXT PRIMARY KEY,
+ observed_at_ms INTEGER NOT NULL,
+ reason TEXT NOT NULL CHECK(reason IN ('QUEUE_FULL','WRITE_FAILED','UNCOMMITTED','COMMIT_UNKNOWN')),
+ affected_count INTEGER NOT NULL CHECK(affected_count>0)
+) STRICT;
 `
 
 // The catalog is separate from packet volumes and uses SQLite transactions,

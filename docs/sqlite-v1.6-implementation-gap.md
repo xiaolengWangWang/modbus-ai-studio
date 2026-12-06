@@ -118,3 +118,6 @@ RestoreCache 为进程内私有临时目录，最多保留 3 份已验证恢复�
 
 ## 第七轮实测与证据导出阶段（待 CI）
 第七轮 105000 条全部持久化、零拒收、10459.1 条/秒，现有 SQLite 路径通过。新增 export-evr SOURCE NEW.mbraw、verify-evr FILE、export-pcapng SOURCE NEW.pcapng。EVR1 按第 13.2 节 72/88/12 字节格式、LE、UUID、CRC32C、SHA256、偏移验证；历史导出每批一条，基于历史卷/行/时间/载荷哈希生成迁移 UID，原微秒时间只换算为纳秒单位，非捕获边界生成或原始纳秒精度。扫描器回调提供索引字段，截断/损坏时保留原件并返回有效前缀，尚不支持多记录批次、SQLite 原始索引对账和自动恢复。PCAPNG 从 capture_blocks 的 NETWORK 记录生成 SHB/IDB/EPB，保留原字节、链路类型、纳秒时间和原始/截获长度；APP/STATUS 不伪造网络包，统计跳过数和截断数。新文件同目录暂存、Sync、无覆盖发布，未同步父目录；上限 256 MiB。两者为本地显式导出，含敏感原始证据，不自动发送。尚未接入实时外置段写入、完整封存、PCAPNG 恢复扫描、掉电测试。
+
+## Capture Gap 第一阶段（待 CI）
+捕获队列拒收、写入失败后拒收、关闭时未提交与提交不确定的实际捕获观察分别计数；后台每 150 ms 或关闭时聚合写入独立 FULL 同步分卷目录的 capture_gap_ledger，目录写入失败时写独立 emergency JSONL 并 Sync，沿用同一 gap_uid 供后续对账；两处失败保留有限待写批次并通过 CaptureGapError/Close 返回错误。采集线程不直接执行磁盘 I/O。当前为进程级聚合、非精确会话/时间段和 NIC 丢包统计；未落盘计数在强制退出时可能丢失，关闭后拒收只保留既有内存计数，emergency JSONL 尚未自动回放，未完成规范 capture_gaps 与冻结窗口全量接入。新增队满与应急日志测试。
