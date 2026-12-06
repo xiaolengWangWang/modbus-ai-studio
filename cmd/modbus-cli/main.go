@@ -109,6 +109,9 @@ func runCLI() (status int) {
 	case cmd == "archive-evidence" && len(rest) == 3:
 		result,err:=recorder.CreateEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("证据归档失败：%v",err)}
 		output(result,func(){fmt.Println("证据归档 SHA256：",result.SHA256)})
+	case cmd == "restore-evidence" && len(rest) == 3:
+		result,err:=recorder.RestoreEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("联合归档恢复失败：%v",err)}
+		output(result,func(){fmt.Println("已恢复至：",rest[2]+"/data")})
 	case cmd == "verify-evidence-archive" && len(rest) == 2:
 		result,err:=recorder.VerifyEvidenceBundle(ctx,rest[0],rest[1]);if err!=nil{fail("证据归档校验失败：%v",err)}
 		output(result,func(){fmt.Printf("已校验 %d 个文件\n",len(result.Manifest.Files))})

@@ -41,6 +41,7 @@ func bundleSnapshot(ctx context.Context,source,target string)error{
 }
 func bundleNameValid(name string)bool{
  if name=="recorder.sqlite"||name=="evidence/index.sqlite"{return true}
+ if strings.HasSuffix(name,".pcapng"){return bundleNetworkName(name)}
  if !strings.HasPrefix(name,"evidence/")||!strings.HasSuffix(name,".mbraw"){return false}
  base:=strings.TrimPrefix(name,"evidence/")
  if len(base)!=42||filepath.Base(base)!=base{return false}
@@ -80,7 +81,7 @@ func CreateEvidenceBundle(ctx context.Context,root,source,destination string)(Ev
   if _,err:=inspectArchiveDB(ctx,filepath.Join(dir,"recorder.sqlite"));err!=nil{return err}
   if err:=add("recorder.sqlite",filepath.Join(dir,"recorder.sqlite"));err!=nil{return err}
   if err:=add("evidence/index.sqlite",filepath.Join(dir,"evidence","index.sqlite"));err!=nil{return err}
-  rows,err:=c.QueryContext(ctx,"SELECT name,sha256,size_bytes FROM evr_files WHERE status IN ('INDEXED','RECOVERED') ORDER BY name");if err!=nil{return err};defer rows.Close()
+  rows,err:=c.QueryContext(ctx,"SELECT name,sha256,size_bytes FROM evr_files WHERE status IN ('INDEXED','RECOVERED') UNION ALL SELECT name,sha256,size_bytes FROM network_files WHERE status='INDEXED' ORDER BY name");if err!=nil{return err};defer rows.Close()
   for rows.Next(){
    var name,hash string;var size int64
    if err:=rows.Scan(&name,&hash,&size);err!=nil{return err}
@@ -124,6 +125,9 @@ func CreateEvidenceBundle(ctx context.Context,root,source,destination string)(Ev
 // Verify checks outer trusted digest plus each ordered, regular entry.
 // No extraction occurs; a matching checksum is not a digital signature.
 func VerifyEvidenceBundle(ctx context.Context,path,expected string)(EvidenceBundleResult,error){
+ return readEvidenceBundle(ctx,path,expected,"")
+}
+func readEvidenceBundle(ctx context.Context,path,expected,stage string)(EvidenceBundleResult,error){
  var out EvidenceBundleResult
  key,err:=normalizeArchiveSHA(expected);if err!=nil{return out,err}
  f,err:=os.Open(path);if err!=nil{return out,err};defer f.Close()
@@ -144,7 +148,15 @@ func VerifyEvidenceBundle(ctx context.Context,path,expected string)(EvidenceBund
   hd,err:=tr.Next();if err!=nil{return out,err}
   if hd.Name!=e.Name||hd.Typeflag!=tar.TypeReg||hd.Size!=e.Size||len(hd.PAXRecords)!=0{return out,errors.New("unexpected bundle entry")}
   digest:=sha256.New()
-  n,err:=io.Copy(digest,archiveContextReader{ctx,tr});if err!=nil{return out,err}
+  var writer io.Writer=digest
+  var dst *os.File
+  if stage!=""{
+   dst,err=os.OpenFile(filepath.Join(stage,e.Name),os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if err!=nil{return out,err}
+   writer=io.MultiWriter(digest,dst)
+  }
+  n,err:=io.Copy(writer,archiveContextReader{ctx,tr})
+  if dst!=nil{err=errors.Join(err,dst.Sync(),dst.Close())}
+  if err!=nil{return out,err}
   if n!=e.Size||hex.EncodeToString(digest.Sum(nil))!=e.SHA256{return out,fmt.Errorf("bundle entry checksum mismatch: %s",e.Name)}
  }
  if !seen["recorder.sqlite"]||!seen["evidence/index.sqlite"]{return out,errors.New("missing required databases")}
@@ -155,4 +167,44 @@ func VerifyEvidenceBundle(ctx context.Context,path,expected string)(EvidenceBund
  if n,err:=io.ReadFull(gz,one[:]);n!=0||err!=io.EOF{return out,errors.New("extra or corrupt gzip content")}
  if lr.N<=0||hex.EncodeToString(h.Sum(nil))!=key{return out,errors.New("bundle outer checksum mismatch")}
  return EvidenceBundleResult{key,m},nil
+}
+
+// RestoreEvidenceBundle extracts only manifest-listed files into a private
+// sibling staging directory, then validates databases and all segment indexes.
+// The destination must be new. Its data child is published by directory rename;
+// an interrupted publication can leave an empty destination, never an old
+// directory overwritten. The bundle layout is preserved for offline inspection.
+func RestoreEvidenceBundle(ctx context.Context,path,expected,destination string)(EvidenceBundleResult,error){
+ var out EvidenceBundleResult
+ if err:=archiveNoDestination(destination);err!=nil{return out,err}
+ stage,err:=os.MkdirTemp(filepath.Dir(destination),".bundle-restore-");if err!=nil{return out,err}
+ defer os.RemoveAll(stage)
+ if err:=os.Mkdir(filepath.Join(stage,"evidence"),0700);err!=nil{return out,err}
+ out,err=readEvidenceBundle(ctx,path,expected,stage);if err!=nil{return out,err}
+ if _,err:=inspectArchiveDB(ctx,filepath.Join(stage,"recorder.sqlite"));err!=nil{return out,err}
+ // Open the staged index directly; do not run schema creation on the archive.
+ dir:=filepath.Join(stage,"evidence")
+ db,err:=sql.Open(driverName,fileURI(filepath.Join(dir,"index.sqlite"))+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)")
+ if err!=nil{return out,err}
+ db.SetMaxOpenConns(1)
+ store:=&evrStore{db:db,dir:dir}
+ // Legacy bundles before network support may omit the network tables.
+ if _,err:=db.Exec(networkIndexSchema);err!=nil{db.Close();return out,err}
+ report,err:=store.recover(ctx)
+ if err!=nil{db.Close();return out,err}
+ var issues int
+ err=db.QueryRowContext(ctx,"SELECT count(*) FROM evr_integrity_issues").Scan(&issues)
+ err=errors.Join(err,db.Close());if err!=nil{return out,err}
+ if issues!=0||report.Recovered!=0||report.Partial!=0||report.Quarantined!=0{return out,errors.New("restored evidence does not match committed index")}
+ // Reconciliation runs only on staging. Old bundles may receive empty
+ // NETWORK tables, so the restored index need not be byte-identical.
+ if err:=archiveSync(filepath.Join(dir,"index.sqlite"));err!=nil{return out,err}
+ if err:=syncEvidenceDir(dir);err!=nil{return out,err}
+ if err:=syncEvidenceDir(stage);err!=nil{return out,err}
+ if err:=ctx.Err();err!=nil{return out,err}
+ if err:=os.Mkdir(destination,0700);err!=nil{return out,err}
+ if err:=os.Rename(stage,filepath.Join(destination,"data"));err!=nil{_ = os.Remove(destination);return out,err}
+ if err:=syncEvidenceDir(destination);err!=nil{return out,err}
+ if err:=syncEvidenceDir(filepath.Dir(destination));err!=nil{return out,err}
+ return out,nil
 }
