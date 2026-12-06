@@ -189,6 +189,8 @@ type Recorder struct {
 	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
 	Accepted     atomic.Int64          // 成功入队数
 	RejectedFull atomic.Int64          // 队列已满拒收数
+	RejectedSpace atomic.Int64 // explicitly suppressed low-priority network observations
+	captureSpace *captureSpaceMonitor
 	RejectedClosed atomic.Int64        // 关闭后拒收数
 	RejectedWriteFailed atomic.Int64   // 写入故障后拒收数
 	Committed    atomic.Int64          // 已提交记录数
@@ -271,6 +273,7 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 	}
 	r.autoFault=os.Getenv("MODBUS_ERROR_AUTO")=="1"
 	if r.autoFault&&r.evidence==nil { r.readDB.Close();r.db.Close();return nil,errors.New("MODBUS_ERROR_AUTO requires MODBUS_LIVE_EVR=1") }
+	if err:=r.startCaptureSpaceMonitor();err!=nil {if r.evidence!=nil{r.evidence.db.Close()};r.readDB.Close();r.db.Close();return nil,err}
 	if r.evidence!=nil { r.evidence.startCheckpointWorker() }
 	go r.loop()
 	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
@@ -767,6 +770,7 @@ func (r *Recorder) Close() error {
 		close(r.ch)
 		r.mu.Unlock()
 		<-r.done
+		if r.captureSpace!=nil{r.captureSpace.cancel();<-r.captureSpace.done}
 		if r.archiveCancel != nil { r.archiveCancel(); <-r.archiveDone }
 		r.dbMu.Lock()
 		defer r.dbMu.Unlock()

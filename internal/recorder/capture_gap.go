@@ -18,9 +18,9 @@ import (
 // Counts are process-wide capture observations, not decoded Modbus packets.
 // They deliberately do not claim exact session/time attribution or NIC loss.
 type captureGapCounters struct {
- full,writeFailed,uncommitted,unknown atomic.Int64
+ full,writeFailed,uncommitted,unknown,spaceBudget,spaceLow,spaceUnknown atomic.Int64
  lastError atomic.Pointer[error]
- pending []CaptureGap // recorder loop only, bounded by four reasons
+ pending []CaptureGap // recorder loop only, bounded by seven reasons
 }
 type CaptureGap struct {
  UID string `json:"gap_uid"`
@@ -37,7 +37,7 @@ func (r *Recorder) flushCaptureGaps(){
  // If both storage targets failed, retry the same IDs before draining more
  // counters. This bounds memory and permits later deduplication.
  if len(g.pending)==0{
-  for _,x:=range []struct{reason string;n *atomic.Int64}{{"QUEUE_FULL",&g.full},{"WRITE_FAILED",&g.writeFailed},{"UNCOMMITTED",&g.uncommitted},{"COMMIT_UNKNOWN",&g.unknown}}{
+  for _,x:=range []struct{reason string;n *atomic.Int64}{{"QUEUE_FULL",&g.full},{"WRITE_FAILED",&g.writeFailed},{"UNCOMMITTED",&g.uncommitted},{"COMMIT_UNKNOWN",&g.unknown},{"SPACE_BUDGET",&g.spaceBudget},{"SPACE_LOW",&g.spaceLow},{"SPACE_UNKNOWN",&g.spaceUnknown}}{
    if n:=x.n.Swap(0);n>0{g.pending=append(g.pending,CaptureGap{rand.Text(),time.Now().UnixMilli(),x.reason,n})}
   }
  }
@@ -69,7 +69,7 @@ func (r *Recorder) emergencyCaptureGaps(gaps []CaptureGap)error{
  if err!=nil{return err}
  enc:=json.NewEncoder(f)
  for _,g:=range gaps{if err:=enc.Encode(g);err!=nil{return errors.Join(err,f.Close())}}
- return errors.Join(f.Sync(),f.Close())
+ return errors.Join(f.Sync(),f.Close(),syncEvidenceDir(filepath.Dir(r.root)))
 }
 // CaptureGaps returns catalog rows only. Emergency JSONL files require
 // independent reconciliation; they are not silently treated as imported.
@@ -97,7 +97,7 @@ func insertGap(tx *sql.Tx,g CaptureGap)(bool,error){
 func validGap(g CaptureGap)bool{
  if len(g.UID)<16||len(g.UID)>64||g.Count<=0||g.ObservedAtMS<=0{return false}
  for _,c:=range g.UID{if !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')){return false}}
- switch g.Reason{case "QUEUE_FULL","WRITE_FAILED","UNCOMMITTED","COMMIT_UNKNOWN":return true}
+ switch g.Reason{case "QUEUE_FULL","WRITE_FAILED","UNCOMMITTED","COMMIT_UNKNOWN","SPACE_BUDGET","SPACE_LOW","SPACE_UNKNOWN":return true}
  return false
 }
 type GapReplayResult struct{
@@ -123,7 +123,7 @@ func ReplayCaptureGapFile(root,path string)(GapReplayResult,error){
   if err:=dec.Decode(&trailing);err!=io.EOF{return result,errors.New("extra gap JSON content")}
   if !validGap(g){return result,errors.New("invalid gap record")}
   entries=append(entries,g)
-  if len(entries)>4{return result,errors.New("too many gap records")}
+  if len(entries)>7{return result,errors.New("too many gap records")}
  }
  r:=&Recorder{root:root}
  db,err:=r.openCatalog();if err!=nil{return result,err};defer db.Close()

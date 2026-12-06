@@ -175,3 +175,6 @@ archive-sealed ROOT SOURCE：要求离线且已有封存状态，SOURCE 必须�
 
 ## 独立 EVR WAL 检查点（待 CI）
 5a08064 短时 SQLite/EVR/NETWORK 均零拒收；120s 结果单独记录。活跃 recorder 的证据索引新增独立连接 PASSIVE checkpoint worker：每2秒检查 WAL >=8MiB 才尝试，busy_timeout=0，不在活跃期 RESTART/TRUNCATE，不更改 FULL。连接自动检查点阈值16384页作为后备，非WAL硬上限；关闭先停止 worker 再关闭索引，非BUSY故障通过Close报告。累计/最大检查点耗时、未完成次数及页数/剩余页数写入压测日志（累计页数可能包含重复检查点观察）。新增固定读快照与FULL不变回归。独立checkpoint仍共享物理磁盘，可能竞争I/O，效果待实际复验；未降低验收门禁。
+
+## 低优先级空间保护及 Capture Gap（待 CI）
+新增显式 MODBUS_LOW_PRIORITY_NETWORK=1：调用者将 NETWORK 标为低优先级（非默认），不允许与 ERROR_AUTO 同时启用，APP/STATUS/普通协议报文仍按原路径。后台每2秒采样系统可用空间（Linux/macOS Statfs、Windows GetDiskFreeSpaceEx；其他平台未知）与可选 MODBUS_EVIDENCE_BUDGET_BYTES 逻辑占用；剩余物理空间<128MiB、逻辑预算余量<32MiB或样本错误/超过10秒则拒收该低优先级观察，自动在正常采样后恢复。非实时硬配额，不能保证突发写入不填满磁盘，不会删除源文件。新增 RejectedSpace、ErrCaptureSpace、CaptureSpaceStatus，按 SPACE_BUDGET/SPACE_LOW/SPACE_UNKNOWN 聚合缺口，未接收而非已提交；每批最多7原因，FULL目录账本及应急JSONL/幂等回放支持新原因，旧CHECK约束事务迁移保留记录，目录同步应急文件。仍属进程级拒收统计，未证明精确会话或网卡丢包；未覆盖完整MANUAL_FULL/RING配置及高优先级磁盘耗尽。新增预算/高优先级不受影响及旧账本迁移回放测试。

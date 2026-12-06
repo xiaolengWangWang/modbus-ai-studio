@@ -2,6 +2,8 @@ package recorder
 
 import (
  "cmp"
+ "context"
+ "strings"
  "database/sql"
  "slices"
  "errors"
@@ -50,13 +52,14 @@ CREATE TABLE IF NOT EXISTS sealed_archive_holds (
  created_at_ms INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS sealed_archive_holds_archive ON sealed_archive_holds(archive_uid);
-CREATE TABLE IF NOT EXISTS capture_gap_ledger (
+` + captureGapLedgerDDL
+
+const captureGapLedgerDDL = `CREATE TABLE IF NOT EXISTS capture_gap_ledger (
  gap_uid TEXT PRIMARY KEY,
  observed_at_ms INTEGER NOT NULL,
- reason TEXT NOT NULL CHECK(reason IN ('QUEUE_FULL','WRITE_FAILED','UNCOMMITTED','COMMIT_UNKNOWN')),
+ reason TEXT NOT NULL CHECK(reason IN ('QUEUE_FULL','WRITE_FAILED','UNCOMMITTED','COMMIT_UNKNOWN','SPACE_BUDGET','SPACE_LOW','SPACE_UNKNOWN')),
  affected_count INTEGER NOT NULL CHECK(affected_count>0)
-) STRICT;
-`
+) STRICT;`
 
 // The catalog is separate from packet volumes and uses SQLite transactions,
 // rather than a non-atomic overwritten JSON file. Published volumes are not
@@ -67,6 +70,7 @@ func (r *Recorder) openCatalog()(*sql.DB,error){
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
  if _,err:=db.Exec(catalogSchema);err!=nil{db.Close();return nil,err}
+ if err:=migrateCaptureGapLedger(db);err!=nil{db.Close();return nil,err}
  return db,nil
 }
 func (r *Recorder) registerCandidate(path string)error{
@@ -142,4 +146,29 @@ func (r *Recorder) VolumeStates()([]VolumeState,error){
  var out []VolumeState
  for rows.Next(){var v VolumeState;if err:=rows.Scan(&v.Name,&v.State,&v.CheckpointPending,&v.UpdatedAt);err!=nil{return nil,err};out=append(out,v)}
  return out,rows.Err()
+}
+
+// Upgrade the old CHECK constraint without losing previously recorded gaps.
+// Recheck after acquiring the write transaction to handle concurrent opens.
+func migrateCaptureGapLedger(db *sql.DB)error{
+ var ddl string
+ if err:=db.QueryRow("SELECT sql FROM sqlite_master WHERE type='table' AND name='capture_gap_ledger'").Scan(&ddl);err!=nil{return err}
+ if strings.Contains(ddl,"'SPACE_UNKNOWN'"){return nil}
+ ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel()
+ conn,err:=db.Conn(ctx);if err!=nil{return err};defer conn.Close()
+ if _,err:=conn.ExecContext(ctx,"BEGIN IMMEDIATE");err!=nil{return err}
+ committed:=false
+ defer func(){if !committed{conn.ExecContext(context.Background(),"ROLLBACK")}}()
+ if err:=conn.QueryRowContext(ctx,"SELECT sql FROM sqlite_master WHERE type='table' AND name='capture_gap_ledger'").Scan(&ddl);err!=nil{return err}
+ if !strings.Contains(ddl,"'SPACE_UNKNOWN'"){
+  for _,q:=range []string{
+   "ALTER TABLE capture_gap_ledger RENAME TO capture_gap_ledger_legacy",
+   captureGapLedgerDDL,
+   "INSERT INTO capture_gap_ledger(gap_uid,observed_at_ms,reason,affected_count) SELECT gap_uid,observed_at_ms,reason,affected_count FROM capture_gap_ledger_legacy",
+   "DROP TABLE capture_gap_ledger_legacy",
+  }{if _,err:=conn.ExecContext(ctx,q);err!=nil{return err}}
+ }
+ if _,err:=conn.ExecContext(ctx,"COMMIT");err!=nil{return err}
+ committed=true
+ return nil
 }
