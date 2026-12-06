@@ -1,6 +1,7 @@
 package recorder
 
 import (
+ "bufio"
  "context"
  "database/sql"
  "encoding/json"
@@ -92,13 +93,15 @@ func (s *evrStore) write(ctx context.Context,items []item)error{
   name:=file.String()+".mbraw";path:=filepath.Join(s.dir,name)
   f,err:=os.OpenFile(path,os.O_WRONLY|os.O_CREATE|os.O_EXCL,0600);if err!=nil{return err}
   defer f.Close()
-  if err:=writeEvidenceBytes(f,evrHeader(s.volume,file,time.Now().UnixMilli()));err!=nil{return err}
+  writer:=bufio.NewWriterSize(f,128<<10)
+  if err:=writeEvidenceBytes(writer,evrHeader(s.volume,file,time.Now().UnixMilli()));err!=nil{return err}
   metadata:=map[string]evrMeta{}
   for i,it:=range batch{
    p:=it.p;dir:=byte(0);switch string(p.Dir){case "TX":dir=1;case "RX":dir=2;default:return errors.New("unknown evidence direction")}
-   if err:=evrWriteBatchRecord(f,bid,it.evidenceUID,uint64(i+1),p.Time.UnixNano(),dir,uint32(i),uint32(len(batch)),p.Raw);err!=nil{return err}
+   if err:=evrWriteBatchRecord(writer,bid,it.evidenceUID,uint64(i+1),p.Time.UnixNano(),dir,uint32(i),uint32(len(batch)),p.Raw);err!=nil{return err}
    metadata[it.evidenceUID.String()]=evrMeta{it.session,p.ConnectionID}
   }
+  if err:=writer.Flush();err!=nil{return err}
   if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
   if err:=syncEvidenceDir(s.dir);err!=nil{return err}
   rows,result,err:=readEVRRows(ctx,path)
@@ -123,12 +126,17 @@ func (s *evrStore) indexRows(ctx context.Context,c *sql.Conn,name string,rows []
  hash,size,err:=archiveDigest(ctx,filepath.Join(s.dir,name),evrMaxFile);if err!=nil{return err}
  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_files VALUES(?,?,?,?,?,?,?,?,?)",first.FileUID,first.VolumeUID,name,size,result.ValidEnd,result.ValidEnd,len(rows),hash,status);err!=nil{return err}
  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_batches VALUES(?,?,?,?,?,?,?,?)",first.BatchUID,first.FileUID,first.BatchCount,len(rows),first.BatchSHA256,first.RecordOffset,result.ValidEnd,time.Now().UnixMilli());err!=nil{return err}
- stmt,err:=c.PrepareContext(ctx,"INSERT INTO evr_records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");if err!=nil{return err};defer stmt.Close()
- for _,row:=range rows{
-  data,err:=json.Marshal(row);if err!=nil{return err}
-  var session,connection any
-  if m,ok:=meta[row.CaptureUID];ok{session=m.session;connection=m.connection}
-  if _,err:=stmt.ExecContext(ctx,row.CaptureUID,row.FileUID,row.BatchUID,row.Seq,row.RecordOffset,row.FileOffset,row.RecordLen,row.RawLen,row.CapturedAtNS,row.Direction,row.CRC,row.SHA256,session,connection,string(data));err!=nil{return err}
+ // 64*15 = 960 bound variables; keep the old SQLite parameter limit.
+ for offset:=0;offset<len(rows);offset+=64{
+  chunk:=rows[offset:min(offset+64,len(rows))]
+  args:=make([]any,0,len(chunk)*15)
+  for _,row:=range chunk{
+   data,err:=json.Marshal(row);if err!=nil{return err}
+   var session,connection any
+   if m,ok:=meta[row.CaptureUID];ok{session=m.session;connection=m.connection}
+   args=append(args,row.CaptureUID,row.FileUID,row.BatchUID,row.Seq,row.RecordOffset,row.FileOffset,row.RecordLen,row.RawLen,row.CapturedAtNS,row.Direction,row.CRC,row.SHA256,session,connection,string(data))
+  }
+  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_records VALUES "+multiValues("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",len(chunk)),args...);err!=nil{return err}
  }
  return nil
 }

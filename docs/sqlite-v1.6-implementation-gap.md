@@ -126,3 +126,6 @@ RestoreCache 为进程内私有临时目录，最多保留 3 份已验证恢复�
 第八轮 105000 条零拒收、10479.1 条/秒。新增 opt-in MODBUS_LIVE_EVR=1：Record 入队边界生成 UID；后台每批最多 500 条非空 decoded packet 原字节写独立 EVR1 段（一个批次一个文件），先文件 Sync、POSIX 目录 Sync，再 FULL SQLite 独立索引事务。索引独立于现有分卷，位于 ROOT.evidence/index.sqlite，evr_files/evr_batches/evr_records/evr_integrity_issues；非规范最终专属 DDL，证据卷为每次 recorder 实例独立 UID。原有 SQLite 路径仍双写；索引完成不代表兼容记录已提交，反之不混淆。失败冻结该段并停止接收新批次，不在旧段重试。恢复通过协作式 BEGIN IMMEDIATE 锁扫描，完整孤儿保留 UID 重建，部分批次索引有效前缀、标记缺失，冲突/文件缺失隔离不删除；恢复无法重建 session/connection 时 NULL。检查 quick_check/FK。现阶段没有协议栈捕获 UID 传播、NETWORK 外置索引、完整规范分卷归档、Windows 目录同步保证或掉电验收；不自动把旧 SQLite 记录判定为外置证据。新增启动恢复/缺失/部分批次测试，默认记录性能验收不代表此路径性能。
 
 新增 recover-evr ROOT（协作锁扫描 ROOT.evidence），replay-capture-gaps ROOT LOG.jsonl（显式回放完整应急日志，最多 4 条/64 KiB；校验内容，重复 UID 且字段一致幂等、冲突整批回滚、原文件不删除），修正关闭时成功回放待写批后再排空新计数。新增独立 EVR 性能 CI：10 秒、105000 条、10000/s 实际索引速率和零拒收硬门禁，不改变旧路径性能测试；这不是已经通过的结果。启动恢复报告可通过 EvidenceRecovery 获取，CLI 输出恢复/隔离计数。仍缺精确会话 gap、自动回放、外置段联合归档与真实进程强退/断电测试。
+
+## EVR 第二轮复验
+b343fa9：普通 SQLite 10492.5/s、105000 条全提交；EVR 10438.8/s、104697 条索引、303 拒收，未通过。采用 128 KiB 文件缓冲（Flush 成功后仍执行 Sync）和 64 行索引批量插入；不改变队列、FULL 同步、输入负载或验收阈值。实际瓶颈尚未分项测量，优化须由 CI 复验。
