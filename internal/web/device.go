@@ -27,6 +27,7 @@ type ConnConfig struct {
 	Parity    string `json:"parity"`    // N、E、O
 	StopBits  int    `json:"stopBits"`  // 1 或 2
 	TimeoutMs int    `json:"timeoutMs"` // 响应超时，默认 1000
+	StrictUnitID bool `json:"strictUnitID,omitempty"`
 	Simulator bool   `json:"simulator"` // 连接内置换热站模拟器，忽略 Target
 }
 
@@ -102,6 +103,7 @@ var reconnectEvery = 3 * time.Second
 type device struct {
 	s *Server
 
+	lifecycle     sync.Mutex // serialize connection setup and teardown
 	mu            sync.Mutex
 	cfg           ConnConfig
 	mode          modbus.Mode
@@ -149,7 +151,12 @@ func (d *device) connect(cfg ConnConfig) error {
 	if err != nil {
 		return err
 	}
-	d.disconnect()
+	d.lifecycle.Lock()
+	if d.s.ctx.Err() != nil {
+		d.lifecycle.Unlock()
+		return context.Canceled
+	}
+	d.disconnectLocked()
 	d.evidence.Reset()
 	ctx, cancel := context.WithCancel(d.s.ctx)
 	target := cfg.Target
@@ -157,6 +164,7 @@ func (d *device) connect(cfg ConnConfig) error {
 		addr, err := startSimulator(ctx, mode)
 		if err != nil {
 			cancel()
+			d.lifecycle.Unlock()
 			return fmt.Errorf("内置模拟器启动失败：%w", err)
 		}
 		target = addr
@@ -166,6 +174,7 @@ func (d *device) connect(cfg ConnConfig) error {
 		session, err = r.StartSession(mode, cfg.describe(target), 0)
 		if err != nil {
 			cancel()
+			d.lifecycle.Unlock()
 			return err
 		}
 	}
@@ -173,6 +182,7 @@ func (d *device) connect(cfg ConnConfig) error {
 	d.cfg, d.mode, d.target, d.session, d.ctx, d.cancel = cfg, mode, target, session, ctx, cancel
 	d.state, d.err, d.since = stateConnecting, "", time.Now()
 	d.mu.Unlock()
+	d.lifecycle.Unlock()
 	d.s.changed()
 
 	client, local, remote, err := d.dial(ctx, ctx)
@@ -242,6 +252,7 @@ func (d *device) dial(ctx, owner context.Context) (c *modbus.Client, local, remo
 	}
 	opts := modbus.DefaultOptions(mode)
 	opts.Timeout = timeout
+	opts.StrictUnitID = cfg.StrictUnitID
 	opts.Observer = modbus.ObserverFunc(func(p modbus.Packet) {
 		if p.Status == modbus.StatusConnectionError && p.Err != nil {
 			d.mu.Lock()
@@ -334,6 +345,12 @@ func (d *device) reconnectOnce(parent context.Context) bool {
 
 // disconnect 断开连接、停止重连和内置模拟器，结束这次记录会话；正在检测寄存器就停止检测。
 func (d *device) disconnect() {
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
+	d.disconnectLocked()
+}
+
+func (d *device) disconnectLocked() {
 	d.s.stopProbe()
 	d.mu.Lock()
 	client, cancel, session, state := d.client, d.cancel, d.session, d.state

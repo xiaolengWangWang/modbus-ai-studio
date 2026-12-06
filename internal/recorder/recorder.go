@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -143,6 +144,7 @@ type item struct {
 	p             modbus.Packet
 	capture       *queuedCapture
 	controlResult *controlResult
+	evidenceUID EvidenceUID
 }
 
 // ErrClosed indicates a synchronous write attempted after recording stopped.
@@ -153,7 +155,7 @@ var (
 	ErrCommitOutcomeUnknown = errors.New("报文记录提交结果不确定")
 )
 
-// Recorder 写入是异步的：队列默认 4096 条，后台每 150 ms 或满 100 条批量写一次事务。
+// Recorder 写入是异步的：队列默认 8192 条（网络捕获独立限制 4096 条），后台每 150 ms 或满 500 条批量写一次事务。
 // 队列满时明确拒收新记录，调用方可区分队满与关闭。
 type Recorder struct {
 	db           *sql.DB
@@ -170,11 +172,27 @@ type Recorder struct {
 	done         chan struct{}
 	closeOnce    sync.Once
 	closeErr     error
+	rotationCleanupErr error // guarded by dbMu; old-volume close failures after successful switch
+	rotationPending chan rotationCleanupResult // guarded by dbMu, max one detached volume
+	rotationPrepareNS,rotationPublishNS,rotationWaitNS,rotationOldCleanupNS,maxRotationOldCleanupNS atomic.Int64
+	pendingCheckpoints map[string]string // guarded by dbMu; never a license to delete or archive a source
+	evidence *evrStore // optional independent evidence index; immutable after open
+	evidenceRecovery EVRRecoveryReport
+	autoFault bool
+	autoFaultErr atomic.Pointer[error]
+	writeBatches,writeNS,maxWriteNS,rotationCount,rotationNS,maxRotationNS atomic.Int64
+	pipelineWaitNS,pipelineGroups atomic.Int64
+	archiveCancel context.CancelFunc
+	archiveDone chan struct{}
+	archiveErr atomic.Pointer[error]
 	writeErr     atomic.Pointer[error] // most recent failed batch; available during recording
+ 	captureGaps captureGapCounters
 	captureSlots chan struct{}         // bounds queued network buffers independently of small decoded packets
 	Dropped      atomic.Int64          // 拒收或写盘失败记录数，状态栏会提示
 	Accepted     atomic.Int64          // 成功入队数
 	RejectedFull atomic.Int64          // 队列已满拒收数
+	RejectedSpace atomic.Int64 // explicitly suppressed low-priority network observations
+	captureSpace *captureSpaceMonitor
 	RejectedClosed atomic.Int64        // 关闭后拒收数
 	RejectedWriteFailed atomic.Int64   // 写入故障后拒收数
 	Committed    atomic.Int64          // 已提交记录数
@@ -200,7 +218,7 @@ func DefaultPath() (string, error) {
 }
 
 // Open 打开（不存在时创建）数据库。WAL 模式，多个进程可以同时写。
-func Open(path string) (*Recorder, error) { return open(path, false, 4096) }
+func Open(path string) (*Recorder, error) { return open(path, false, recorderQueueLimit) }
 
 // OpenDaily 在 dir 下按天记录：packets-YYYYMMDD-001.sqlite3，单个文件写满 50 MB 换下一个编号，
 // 过了零点换新日期的文件。表结构与 Open 相同，桌面版历史报文用“打开文件…”按路径只读查看这些文件。
@@ -208,11 +226,17 @@ func OpenDaily(dir string) (*Recorder, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	return open(filepath.Join(dir, "packets.sqlite3"), true, 4096)
+	return open(filepath.Join(dir, "packets.sqlite3"), true, recorderQueueLimit)
 }
 
+// At 10,500 records/s, the old 4096 slots cover only 390 ms, less than
+// measured 414–511 ms writer stalls. Keep a finite 780 ms ingress budget,
+// without raising the independent transport capture limit or retrying drops.
+const recorderQueueLimit = 8192
+const recorderCaptureQueueLimit = 4096
+
 func open(path string, daily bool, buffer int) (*Recorder, error) {
-	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, buffer), done: make(chan struct{})}
+	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, min(buffer, recorderCaptureQueueLimit)), done: make(chan struct{})}
 	files, err := r.Files()
 	if err != nil {
 		return nil, err
@@ -244,7 +268,23 @@ func open(path string, daily bool, buffer int) (*Recorder, error) {
 		_ = r.db.Close()
 		return nil, fmt.Errorf("打开报文只读连接池 %s 失败：%w", r.path, err)
 	}
+	if err := r.publishVolume(r.path, ""); err != nil {
+		_ = r.readDB.Close()
+		_ = r.db.Close()
+		return nil, fmt.Errorf("publish recorder volume: %w", err)
+	}
+	if os.Getenv("MODBUS_LIVE_EVR")=="1" {
+		r.evidence,err=openEVRStore(path)
+		if err==nil { err=r.evidence.locked(context.Background(),func(c *sql.Conn)error{return requireEvidenceOpen(context.Background(),c)}) }
+		if err==nil { r.evidenceRecovery,err=r.evidence.recover(context.Background()) }
+		if err!=nil { if r.evidence!=nil { r.evidence.db.Close() };r.readDB.Close();r.db.Close();return nil,fmt.Errorf("EVR startup recovery: %w",err) }
+	}
+	r.autoFault=os.Getenv("MODBUS_ERROR_AUTO")=="1"
+	if r.autoFault&&r.evidence==nil { r.readDB.Close();r.db.Close();return nil,errors.New("MODBUS_ERROR_AUTO requires MODBUS_LIVE_EVR=1") }
+	if err:=r.startCaptureSpaceMonitor();err!=nil {if r.evidence!=nil{r.evidence.db.Close()};r.readDB.Close();r.db.Close();return nil,err}
+	if r.evidence!=nil { r.evidence.startCheckpointWorker(func()bool{return len(r.ch)>max(1,min(cap(r.ch),recorderCaptureQueueLimit)/8)}) }
 	go r.loop()
+	if os.Getenv("MODBUS_AUTO_SNAPSHOT") == "1" { r.startSnapshotMaintenance() }
 	return r, nil
 }
 
@@ -358,6 +398,14 @@ func migrate(db *sql.DB) error {
 			have[c.table][c.name] = true
 		}
 	}
+	if err := migrateIdentity(ctx, conn); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, liveProjectionSchema); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT OR IGNORE INTO live_volume_identity(singleton,id) VALUES(1,?)",rand.Text()); err != nil { return err }
+	if err := migrateLiveCursor(ctx, conn); err != nil { return err }
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
 }
@@ -388,7 +436,9 @@ func queryColumns(query func(string, ...any) (*sql.Rows, error), table string) (
 // Record queues a decoded protocol packet. It returns ErrQueueFull when the bounded queue cannot accept it.
 func (r *Recorder) Record(session int64, p modbus.Packet) error {
 	p.Raw = bytes.Clone(p.Raw)
-	return r.enqueue(item{session: session, p: p})
+	it:=item{session:session,p:p}
+	if r.evidence!=nil&&len(p.Raw)>0 { it.evidenceUID=newEvidenceUID();if it.p.Time.IsZero(){it.p.Time=time.Now()} }
+	return r.enqueue(it)
 }
 
 func (r *Recorder) enqueue(it item) error {
@@ -400,6 +450,7 @@ func (r *Recorder) enqueue(it item) error {
 		return ErrClosed
 	}
 	if r.writeErr.Load() != nil {
+		if it.capture != nil { r.captureGaps.noteSession(it.session,"WRITE_FAILED") }
 		r.RejectedWriteFailed.Add(1)
 		r.Dropped.Add(1)
 		return ErrWriteFailed
@@ -409,6 +460,7 @@ func (r *Recorder) enqueue(it item) error {
 		r.Accepted.Add(1)
 		return nil
 	default:
+		if it.capture != nil { r.captureGaps.noteSession(it.session,"QUEUE_FULL") }
 		r.RejectedFull.Add(1)
 		r.Dropped.Add(1)
 		return ErrQueueFull
@@ -443,12 +495,25 @@ func queuedItemBytes(it item) int {
 
 const maxBatchBytes = 16 << 20
 
+// The synchronous fallback must check the incoming item before append: a
+// capture may lower the count limit of an already accumulated decoded group.
+func synchronousBatchLimit(evidence,hasCapture bool) int {
+	if evidence && !hasCapture { return evrGroupLimit }
+	return 500
+}
+
+func synchronousBatchNeedsFlush(count, batchBytes, nextBytes, limit int) bool {
+	return count > 0 && (count >= limit || nextBytes > maxBatchBytes-batchBytes)
+}
+
 func (r *Recorder) loop() {
 	defer close(r.done)
+	if r.evidence!=nil&&os.Getenv("MODBUS_EVR_PIPELINE")!="0" { r.loopEvidencePipeline();return }
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	var batch []item
 	var batchBytes int
+	var batchHasCapture bool
 	failed := false
 	unknownInBatch := int64(0)
 	flush := func() {
@@ -456,7 +521,8 @@ func (r *Recorder) loop() {
 			return
 		}
 		var err error
-		for attempt := 0; attempt < 3; attempt++ {
+		if r.evidence!=nil { err=r.evidence.write(context.Background(),batch);if err==nil{err=r.evidence.writeNetwork(context.Background(),batch)} }
+		for attempt := 0; err==nil && attempt < 3; attempt++ {
 			err = r.insert(batch)
 			if err == nil || !isBusy(err) {
 				break
@@ -465,6 +531,7 @@ func (r *Recorder) loop() {
 			// with bounded backoff. Commit errors are wrapped separately and
 			// are never automatically replayed.
 			time.Sleep(time.Duration(25<<attempt) * time.Millisecond)
+			if attempt<2 { err=nil }
 		}
 		if err != nil {
 			failure := batchFailure(batch, err)
@@ -477,9 +544,11 @@ func (r *Recorder) loop() {
 			return // Keep the failed batch in memory; never replay an uncertain commit.
 		}
 		r.Committed.Add(int64(len(batch)))
+		if r.autoFault { r.queuePacketFaults(batch) }
 		clear(batch)
 		batch = batch[:0]
 		batchBytes = 0
+		batchHasCapture = false
 	}
 	for {
 		select {
@@ -494,25 +563,50 @@ func (r *Recorder) loop() {
 						r.Uncommitted.Add(uncommitted)
 					}
 					r.Dropped.Add(int64(len(batch)))
+					for i,it := range batch { if it.capture != nil { if int64(i)<unknownInBatch { r.captureGaps.noteSession(it.session,"COMMIT_UNKNOWN") } else { r.captureGaps.noteSession(it.session,"UNCOMMITTED") } } }
 					clear(batch)
 				}
+				r.flushCaptureGaps()
+				// A successful pending retry may leave a second set of counters.
+				if r.CaptureGapError()==nil { r.flushCaptureGaps() }
+				if r.autoFault&&!failed { r.finishAutoFaults() }
 				return
 			}
 			if it.capture != nil {
 				<-r.captureSlots
 			}
-			batchBytes += queuedItemBytes(it)
+			if failed {
+				r.Uncommitted.Add(1);r.Dropped.Add(1)
+				if it.capture!=nil{r.captureGaps.noteSession(it.session,"UNCOMMITTED")}
+				continue
+			}
+			n := queuedItemBytes(it)
+			limit := synchronousBatchLimit(r.evidence != nil, batchHasCapture || it.capture != nil)
+			if synchronousBatchNeedsFlush(len(batch), batchBytes, n, limit) {
+				flush()
+				if failed {
+					r.Uncommitted.Add(1);r.Dropped.Add(1)
+					if it.capture!=nil{r.captureGaps.noteSession(it.session,"UNCOMMITTED")}
+					continue
+				}
+			}
+			batchBytes += n
 			batch = append(batch, it)
-			if !failed && (len(batch) >= 100 || batchBytes >= maxBatchBytes) {
+			batchHasCapture = batchHasCapture || it.capture != nil
+			limit = synchronousBatchLimit(r.evidence != nil, batchHasCapture)
+			if !failed && (len(batch) >= limit || batchBytes >= maxBatchBytes) {
 				flush()
 			}
 		case <-tick.C:
 			flush()
+			r.flushCaptureGaps()
+			if r.autoFault&&!failed&&len(r.ch)==0 { r.finishAutoFaults() }
 		}
 	}
 }
 
 func (r *Recorder) insert(batch []item) error {
+	started:=time.Now();defer func(){n:=time.Since(started).Nanoseconds();r.writeBatches.Add(1);r.writeNS.Add(n);atomicMax(&r.maxWriteNS,n)}()
 	r.dbMu.Lock()
 	defer r.dbMu.Unlock()
 	return r.insertLocked(batch)
@@ -545,6 +639,15 @@ func (r *Recorder) insertBatch(batch []item) error {
 		return err
 	}
 	defer tx.Rollback()
+	for offset:=0;offset<len(batch);offset+=evrSegmentLimit{
+		if err:=insertCaptures(tx,batch[offset:min(offset+evrSegmentLimit,len(batch))]);err!=nil{return err}
+	}
+	captureOnly:=len(batch)>0
+	for _,it:=range batch{if it.capture==nil{captureOnly=false;break}}
+	if captureOnly{
+		if err:=tx.Commit();err!=nil{return fmt.Errorf("%w: %v",ErrCommitOutcomeUnknown,err)}
+		return nil
+	}
 	const columns = "session_id,time,request_id,direction,protocol,slave,tx_id,function,address,count,raw,status,rtt_us,error,connection_id,raw_codec"
 	const params = "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"
 	st, err := tx.Prepare("INSERT INTO packets (" + columns + ") VALUES (" + params + ")")
@@ -557,6 +660,9 @@ func (r *Recorder) insertBatch(batch []item) error {
 		return err
 	}
 	defer controls.Close()
+	projection, err := prepareLiveProjection(tx)
+	if err != nil { return err }
+	defer projection.close()
 	// 异常行同时写进 anomalies，和 packets 在同一个事务里，不会只写了一边
 	ast, err := tx.Prepare(`INSERT INTO anomalies (session_id, time, request_id, connection_id, direction, protocol, slave, tx_id,
 		function, address, count, status, error, rtt_us, tx_time, tx_raw, rx_raw,is_control) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)`)
@@ -564,9 +670,6 @@ func (r *Recorder) insertBatch(batch []item) error {
 		return err
 	}
 	defer ast.Close()
-	if err := insertCaptures(tx, batch); err != nil {
-		return err
-	}
 	for _, it := range batch {
 		if it.capture != nil {
 			continue
@@ -593,9 +696,11 @@ func (r *Recorder) insertBatch(batch []item) error {
 			stmt = controls
 			args = append(args, p.ControlGroup)
 		}
-		if _, err := stmt.Exec(args...); err != nil {
-			return err
-		}
+		res, err := stmt.Exec(args...)
+		if err != nil { return err }
+		legacyID, err := res.LastInsertId()
+		if err != nil { return err }
+		if err := projection.packet(it.session, legacyID, p); err != nil { return err }
 		key := txKey{it.session, p.ConnectionID, p.RequestID}
 		if err := r.recordControl(tx, it.session, p, key); err != nil {
 			return err
@@ -620,6 +725,7 @@ func (r *Recorder) insertBatch(batch []item) error {
 			return err
 		}
 	}
+	if err := projection.flush(); err != nil { return err }
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("%w: %v", ErrCommitOutcomeUnknown, err)
 	}
@@ -703,15 +809,20 @@ func (r *Recorder) Close() error {
 		close(r.ch)
 		r.mu.Unlock()
 		<-r.done
+		if r.captureSpace!=nil{r.captureSpace.cancel();<-r.captureSpace.done}
+		if r.archiveCancel != nil { r.archiveCancel(); <-r.archiveDone }
 		r.dbMu.Lock()
 		defer r.dbMu.Unlock()
 		r.readMu.Lock()
 		defer r.readMu.Unlock()
+		r.collectRotationCleanup(true)
 		var readErr error
 		if r.readDB != nil {
 			readErr = r.readDB.Close()
 		}
-		r.closeErr = errors.Join(r.LastWriteError(), readErr, r.db.Close())
+		var evidenceErr error
+		if r.evidence!=nil { evidenceErr=errors.Join(r.evidence.stopCheckpointWorker(),r.evidence.db.Close()) }
+		r.closeErr = errors.Join(r.LastWriteError(), r.rotationCleanupErr, r.CaptureGapError(), r.AutoFaultError(), readErr, evidenceErr, r.db.Close())
 	})
 	return r.closeErr
 }
@@ -812,14 +923,24 @@ func (r *Recorder) Log(session int64, e Event) error {
 	if e.Time.IsZero() {
 		e.Time = time.Now()
 	}
-	return r.writeLocked(func() error {
+	err = r.writeLocked(func() error {
 		if err := r.ensureSessionLocked(session); err != nil {
 			return err
 		}
-		_, err := r.db.Exec(`INSERT INTO events (session_id, time, kind, detail, window, analysis, tx, rx, data_codec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		tx, err := r.db.Begin()
+		if err != nil { return err }
+		defer tx.Rollback()
+		res, err := tx.Exec(`INSERT INTO events (session_id, time, kind, detail, window, analysis, tx, rx, data_codec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			session, e.Time.UnixMilli(), e.Kind, stored.text(stored.detail, eventDetail), e.Window, stored.text(stored.analysis, eventAnalysis), stored.tx, stored.rx, stored.codec)
-		return err
+		if err != nil { return err }
+		id, err := res.LastInsertId()
+		if err != nil { return err }
+		if err := projectLog(tx, session, id, e); err != nil { return err }
+		if err := tx.Commit(); err != nil { return fmt.Errorf("%w: %v", ErrCommitOutcomeUnknown, err) }
+		return nil
 	})
+	if err==nil&&r.autoFault&&(e.Kind==EventConnectFail||e.Kind==EventReadFail||e.Kind==EventDisconnect){r.scheduleAutoFault(session,e.Time)}
+	return err
 }
 
 // Events 按时间正序返回会话的日志。
@@ -1015,3 +1136,8 @@ func (r *Recorder) Prune(before time.Time) error {
 		AND NOT EXISTS (SELECT 1 FROM capture_blocks WHERE session_id = sessions.id)`, before.UnixMilli())
 	return err
 }
+
+// EvidenceRecovery reports startup reconciliation results for optional EVR.
+func (r *Recorder) EvidenceRecovery() EVRRecoveryReport { return r.evidenceRecovery }
+
+func atomicMax(target *atomic.Int64,n int64){for old:=target.Load();n>old;old=target.Load(){if target.CompareAndSwap(old,n){return}}}

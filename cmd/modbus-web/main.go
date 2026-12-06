@@ -34,13 +34,13 @@ const usage = `用法：modbus-web [选项]
 
 示例：
   modbus-web
-  modbus-web -listen :8502 -data /var/lib/modbus-web
+  modbus-web -listen :8502 -data /var/lib/modbus-web -cert server.crt -key server.key
   modbus-web -cert server.crt -key server.key      通过 HTTPS 提供服务
 
 选项：`
 
 func main() {
-	listen := flag.String("listen", ":8502", "监听地址；只允许本机访问时写 127.0.0.1:8502")
+	listen := flag.String("listen", "127.0.0.1:8502", "监听地址；非本机监听必须配置 HTTPS")
 	dataDir := flag.String("data", defaultDataDir(), "数据目录：访问口令和报文记录")
 	cert := flag.String("cert", "", "HTTPS 证书文件（PEM），和 -key 一起用")
 	key := flag.String("key", "", "HTTPS 私钥文件（PEM）")
@@ -54,6 +54,13 @@ func main() {
 	}
 	if (*cert == "") != (*key == "") {
 		fail("-cert 和 -key 要一起给")
+	}
+	if *cert == "" {
+		host, _, err := net.SplitHostPort(*listen)
+		ip := net.ParseIP(host)
+		if err != nil || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
+			fail("非本机监听必须配置 -cert / -key")
+		}
 	}
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		fail("创建数据目录失败：%v", err)
@@ -85,13 +92,10 @@ func main() {
 	for _, u := range urls(scheme, ln.Addr().(*net.TCPAddr)) {
 		fmt.Println("  浏览器打开", u)
 	}
-	fmt.Printf("\n  访问口令 %s\n  数据目录 %s\n", password, *dataDir)
-	if *cert == "" && !ln.Addr().(*net.TCPAddr).IP.IsLoopback() {
-		fmt.Println("\n  注意：HTTP 明文传输口令，只在可信的内网使用；跨网访问请加 -cert / -key 用 HTTPS。")
-	}
+	fmt.Printf("\n  口令文件 %s\n  数据目录 %s\n", filepath.Join(*dataDir, "web-password"), *dataDir)
 	fmt.Println()
 
-	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	errc := make(chan error, 1)
 	go func() {

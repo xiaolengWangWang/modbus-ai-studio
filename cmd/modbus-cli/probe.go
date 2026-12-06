@@ -251,6 +251,7 @@ func probeClient(ctx context.Context, m modbus.Mode, log *probe.Log) (probe.Clie
 	}
 	opts := modbus.DefaultOptions(m)
 	opts.Timeout, opts.DiscardEcho, opts.ReadRetries = *timeout, *echo, 0
+	opts.StrictUnitID = *strictUnitID
 	opts.Observer = observer(log.Frame)
 	c := &probe.NetClient{Options: opts, Dial: func(ctx context.Context) (modbus.Transport, error) {
 		if t := first; t != nil {

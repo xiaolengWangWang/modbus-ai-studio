@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"strconv"
 	"testing"
 	"time"
 
@@ -160,15 +161,27 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 		w3.headScroll.ScrollToOffset(fyne.NewPos(0, w3.diagBox.Position().Y))
 	})
 	snapshotPNG(t, ws.win, "modbus-ai-ui.png")
-	tap(w3.actionBtn)
-	// Fyne 的测试驱动会把点击回调投递到 UI 队列；Intel 软件渲染较慢，
-	// 不应在 Tap 返回后立即读取状态，否则会把尚未执行的回调误判为功能失败。
+	// The recommendation is derived from observed latency, not a fixed 2000 ms.
+	// Capture the actual visible recommendation and click within the same UI turn.
+	var suggested time.Duration
+	locked(func() {
+		label := w3.actionBtn.Text
+		if !w3.actionBtn.Visible() || !strings.HasPrefix(label, "超时改为 ") {
+			t.Fatalf("超时建议不可用：%q", label)
+		}
+		ms, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(label, "超时改为 "), " ms"))
+		if err != nil || ms <= 1000 {
+			t.Fatalf("无效超时建议：%q", label)
+		}
+		suggested = time.Duration(ms) * time.Millisecond
+		test.Tap(w3.actionBtn)
+	})
 	waitFor(t, 8*time.Second, "一键调大超时生效", func() bool {
-		return ws.timeout == 2*time.Second && ws.session != nil && ws.session.client.Timeout() == 2*time.Second
+		return ws.timeout == suggested && ws.session != nil && ws.session.client.Timeout() == suggested
 	})
 	locked(func() {
-		if ws.timeout != 2*time.Second || ws.session.client.Timeout() != 2*time.Second {
-			t.Errorf("超时应改为 2000 ms，界面 %v，连接 %v", ws.timeout, ws.session.client.Timeout())
+		if ws.timeout != suggested || ws.session.client.Timeout() != suggested {
+			t.Errorf("超时应改为 %v，界面 %v，连接 %v", suggested, ws.timeout, ws.session.client.Timeout())
 		}
 		// 窗口 3 扫描周期 5 s，缩短后立即重新轮询，不必等下一轮
 		ws.redefine(w3, func(d *readDef) { d.Scan = 300 * time.Millisecond })

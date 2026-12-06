@@ -47,23 +47,26 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 
 // handleDemo 连接内置换热站模拟器，读取表换成示例点表，用来熟悉界面。
 func (s *Server) handleDemo(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	if err := s.dev.connect(ConnConfig{Mode: "tcp", Simulator: true}); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	s.mu.Lock()
-	old := s.tables
-	s.tables = nil
-	s.mu.Unlock()
-	for _, t := range old {
-		t.stop()
-	}
+	var tables []*table
 	for _, cfg := range demoTables() {
-		if _, err := s.addTable(cfg); err != nil {
+		t, err := newTable(cfg)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		tables = append(tables, t)
 	}
+	s.swapTables(tables)
 	writeJSON(w, http.StatusOK, s.state())
 }
 
@@ -115,6 +118,12 @@ func (s *Server) findTable(r *http.Request) (int, *table) {
 }
 
 func (s *Server) handleAddTable(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	var cfg TableConfig
 	if !readJSON(w, r, &cfg) {
 		return
@@ -128,6 +137,12 @@ func (s *Server) handleAddTable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	var cfg TableConfig
 	if !readJSON(w, r, &cfg) {
 		return
@@ -148,6 +163,12 @@ func (s *Server) handleUpdateTable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTable(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	_, t := s.findTable(r)
 	if t == nil {
 		writeError(w, http.StatusNotFound, "读取表不存在")
@@ -162,6 +183,12 @@ func (s *Server) handleDeleteTable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePauseTable(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	var in struct {
 		Paused bool `json:"paused"`
 	}
@@ -179,6 +206,12 @@ func (s *Server) handlePauseTable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePauseAll(w http.ResponseWriter, r *http.Request) {
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	var in struct {
 		Paused bool `json:"paused"`
 	}

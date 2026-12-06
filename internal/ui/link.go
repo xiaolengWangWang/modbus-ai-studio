@@ -184,7 +184,7 @@ func (ws *Workspace) onPacket(s *session, l *linkState, p modbus.Packet) {
 func (ws *Workspace) clientOptions(s *session, timeout time.Duration) modbus.Options {
 	// 每个客户端绑定创建时的 link；旧客户端的迟到错误不能污染恢复后的连接。
 	l := s.link.Load()
-	return modbus.Options{Mode: s.mode, Timeout: timeout, Observer: modbus.ObserverFunc(func(p modbus.Packet) { ws.onPacket(s, l, p) })}
+	return modbus.Options{Mode: s.mode, Timeout: timeout, StrictUnitID: s.strictUnitID, Observer: modbus.ObserverFunc(func(p modbus.Packet) { ws.onPacket(s, l, p) })}
 }
 
 // connLost 处理一次断开：停止轮询（不再刷连接错误），分析原因，TCP 类自动重连。p 是第一条连接错误。

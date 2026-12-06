@@ -166,6 +166,9 @@ func (r *frameReader) fill(n int, deadline time.Time) error {
 		if err := r.t.SetReadDeadline(deadline); err != nil {
 			return err
 		}
+		if r.ctx != nil && r.ctx.Err() != nil {
+			return r.ctx.Err()
+		}
 		k, err := r.t.Read(r.tmp[:])
 		r.last = time.Now()
 		r.buf = append(r.buf, r.tmp[:k]...)
@@ -193,6 +196,9 @@ func (r *frameReader) drain(gap time.Duration, until time.Time) []byte {
 	out := r.buf
 	r.buf = nil
 	for {
+		if r.ctx != nil && r.ctx.Err() != nil {
+			return out
+		}
 		d := time.Now().Add(gap)
 		if d.After(until) {
 			d = until
@@ -201,6 +207,9 @@ func (r *frameReader) drain(gap time.Duration, until time.Time) []byte {
 			return out
 		}
 		if err := r.t.SetReadDeadline(d); err != nil {
+			return out
+		}
+		if r.ctx != nil && r.ctx.Err() != nil {
 			return out
 		}
 		k, err := r.t.Read(r.tmp[:])

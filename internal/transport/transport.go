@@ -90,25 +90,34 @@ func (s *Serial) SetReadDeadline(t time.Time) error {
 	return nil
 }
 
+// Poll the driver in bounded slices so a changed deadline is noticed even
+// while a read is in progress. A slice timeout is not a protocol timeout.
+const serialReadSlice = 50 * time.Millisecond
+
 func (s *Serial) Read(p []byte) (int, error) {
-	s.mu.Lock()
-	deadline := s.deadline
-	s.mu.Unlock()
-	timeout := serial.NoTimeout
-	if !deadline.IsZero() {
-		timeout = time.Until(deadline)
-		if timeout <= 0 {
-			return 0, os.ErrDeadlineExceeded
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for {
+		s.mu.Lock()
+		deadline := s.deadline
+		s.mu.Unlock()
+		timeout := serialReadSlice
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return 0, os.ErrDeadlineExceeded
+			}
+			timeout = min(remaining, timeout)
+		}
+		if err := s.port.SetReadTimeout(timeout); err != nil {
+			return 0, err
+		}
+		n, err := s.port.Read(p)
+		if n != 0 || err != nil {
+			return n, err
 		}
 	}
-	if err := s.port.SetReadTimeout(timeout); err != nil {
-		return 0, err
-	}
-	n, err := s.port.Read(p)
-	if n == 0 && err == nil {
-		return 0, os.ErrDeadlineExceeded
-	}
-	return n, err
 }
 
 func (s *Serial) Write(p []byte) (int, error) { return s.port.Write(p) }

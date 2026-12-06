@@ -1,0 +1,37 @@
+name: EVR1 evidence throughput acceptance
+on:
+  push:
+    branches: ['fix/v2.8.1-stability']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  evr-throughput:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Measure opt-in EVR1 plus legacy recorder
+        env:
+          CGO_ENABLED: '0'
+          MODBUS_EVR_BENCH: '1'
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -v -count=1 -timeout 5m -run '^TestEVRThroughputAcceptance$' ./internal/recorder | tee evr-throughput.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evr-throughput
+          path: evr-throughput.txt
+          if-no-files-found: error
+          retention-days: 14

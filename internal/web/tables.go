@@ -240,6 +240,9 @@ func (s *Server) startTable(t *table) {
 	t.mu.Unlock()
 	s.wg.Go(func() {
 		for {
+			if ctx.Err() != nil {
+				return
+			}
 			s.poll(ctx, t)
 			select {
 			case <-ctx.Done():
@@ -274,9 +277,8 @@ func (s *Server) poll(ctx context.Context, t *table) {
 		return
 	}
 	req := modbus.Request{Slave: byte(t.cfg.Slave), Function: t.fn, Address: t.start, Quantity: uint16(t.cfg.Count)}
-	begin := time.Now()
 	s.pollGate.RLock() // 搜索站号时在这里等
-	resp, err := c.Do(ctx, req)
+	resp, wireRTT, err := c.DoWithTiming(ctx, req)
 	s.pollGate.RUnlock()
 	if ctx.Err() != nil || errors.Is(err, modbus.ErrConnection) && s.probing() {
 		return // 检测开始时让出了连接，在途的读取断开，不算读取失败
@@ -306,7 +308,7 @@ func (s *Server) poll(ctx context.Context, t *table) {
 			logKind, logDetail = recorder.EventReadFail, fmt.Sprintf("%s 读取失败：%s", t.label(), t.err)
 		}
 	} else {
-		t.status, t.err, t.hint, t.rtt = "ok", "", "", float64(time.Since(begin).Microseconds())/1000
+		t.status, t.err, t.hint, t.rtt = "ok", "", "", float64(wireRTT.Microseconds())/1000
 		t.rows = t.decode(resp)
 		if t.lastFail != "" {
 			t.lastFail = ""

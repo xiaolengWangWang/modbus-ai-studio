@@ -49,6 +49,7 @@ type Server struct {
 	dirty   atomic.Bool // 状态有变化，下一次推送时发给浏览器
 
 	mu      sync.Mutex
+	tableMut sync.Mutex // serialize table lifecycle mutations and shutdown
 	tables  []*table
 	tableID int
 	probe   *probeJob // 最近一次检测寄存器（进行中或已结束）
@@ -82,11 +83,13 @@ func New(opts Options) (*Server, error) {
 // Close 停止全部读取表、断开连接。报文记录由调用方关闭。
 func (s *Server) Close() {
 	s.cancel()
+	s.tableMut.Lock()
 	s.mu.Lock()
 	for _, t := range s.tables {
 		t.stop()
 	}
 	s.mu.Unlock()
+	s.tableMut.Unlock()
 	s.dev.disconnect()
 	s.wg.Wait()
 }
@@ -126,6 +129,8 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/serial-ports", s.handleSerialPorts)
 	api("GET /api/records", s.handleRecords)
 	api("GET /api/records/{name}", s.handleDownload)
+	api("POST /api/records/{name}/search", s.handleHistorySearch)
+	api("POST /api/history/search", s.handleMultiHistorySearch)
 	return secure(mux)
 }
 
@@ -203,14 +208,13 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	}
 	a.fails[ip] = recent
 	blocked := len(recent) >= maxFails
-	a.mu.Unlock()
 	if blocked {
+		a.mu.Unlock()
 		writeError(w, http.StatusTooManyRequests, "口令输错次数过多，请 5 分钟后再试")
 		return
 	}
 	sum := sha256.Sum256([]byte(in.Password))
 	if subtle.ConstantTimeCompare(sum[:], a.sum[:]) != 1 {
-		a.mu.Lock()
 		a.fails[ip] = append(a.fails[ip], now)
 		a.mu.Unlock()
 		time.Sleep(failDelay)
@@ -218,7 +222,6 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := rand.Text()
-	a.mu.Lock()
 	delete(a.fails, ip)
 	for t, exp := range a.sessions {
 		if now.After(exp) {

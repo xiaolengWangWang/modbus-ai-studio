@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"strconv"
 	"modbus-ai-studio/internal/devicecapture"
 	"modbus-ai-studio/internal/recorder"
 	"os"
@@ -42,6 +43,7 @@ var (
 	jsonOut     = flag.Bool("json", false, "结果按 JSON 打印到标准输出（一个对象，ok 表示是否成功），方便脚本和 AI 解析")
 	trace       = flag.Bool("trace", false, "把收发报文打印到标准错误")
 	echo        = flag.Bool("echo", false, "丢弃 RS485 转换器回显的发送帧")
+	strictUnitID = flag.Bool("strict-unit-id", false, "严格校验 Modbus TCP 响应的 Unit ID")
 )
 
 var cliRecorder *recorder.Recorder
@@ -97,6 +99,80 @@ func runCLI() (status int) {
 	switch cmd, rest := args[0], args[1:]; {
 	case cmd == "version" && len(rest) == 0:
 		output(map[string]any{"ok": true, "version": version}, func() { fmt.Println("modbus-cli", version) })
+	case cmd == "archive-snapshot" && len(rest) == 2:
+		result, err := recorder.CreateSnapshotArchive(ctx, rest[0], rest[1])
+		if err != nil { fail("归档失败：%v", err) }
+		output(result, func() { fmt.Println("归档 SHA256：", result.SHA256) })
+	case cmd == "restore-snapshot" && len(rest) == 3:
+		result, err := recorder.RestoreSnapshotArchive(ctx, rest[0], rest[1], rest[2])
+		if err != nil { fail("恢复失败：%v", err) }
+		output(result, func() { fmt.Println("已校验并恢复：", rest[2]) })
+	case cmd == "archive-evidence" && len(rest) == 3:
+		result,err:=recorder.CreateEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("证据归档失败：%v",err)}
+		output(result,func(){fmt.Println("证据归档 SHA256：",result.SHA256)})
+	case cmd == "evidence-space" && len(rest) == 2:
+		limit,err:=strconv.ParseInt(rest[1],10,64);if err!=nil{fail("无效空间预算：%v",err)}
+		result,err:=recorder.PlanEvidenceSpace(ctx,rest[0],limit);if err!=nil{fail("空间预算失败：%v",err)}
+		output(result,func(){fmt.Printf("已计入 %d 字节，归档预算余量是否足够：%t；外部缓存未计量\n",result.UsedBytes,result.ArchiveAllowed)})
+	case cmd == "hold-evidence-archive" && len(rest) == 3:
+		result,err:=recorder.HoldEvidenceArchive(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("引用登记失败：%v",err)}
+		output(result,func(){fmt.Println("归档引用 UID：",result.UID)})
+	case cmd == "list-evidence-holds" && len(rest) == 1:
+		result,err:=recorder.ListEvidenceArchiveHolds(ctx,rest[0]);if err!=nil{fail("引用查询失败：%v",err)}
+		output(result,func(){for _,h:=range result{fmt.Printf("%s %s %s\n",h.UID,h.ArchiveUID,h.Kind)}})
+	case cmd == "release-evidence-hold" && len(rest) == 2:
+		if err:=recorder.ReleaseEvidenceArchiveHold(ctx,rest[0],rest[1]);err!=nil{fail("引用释放失败：%v",err)}
+		output(map[string]any{"ok":true},func(){fmt.Println("已释放指定引用，不删除归档")})
+	case cmd == "archive-sealed" && len(rest) == 2:
+		result,err:=recorder.RegisterSealedEvidenceArchive(ctx,rest[0],rest[1]);if err!=nil{fail("封存归档登记失败：%v",err)}
+		output(result,func(){fmt.Printf("已恢复验证并登记 %s，SHA256：%s\n",result.RelativePath,result.SHA256)})
+	case cmd == "plan-evidence-retention" && len(rest) == 1:
+		result,err:=recorder.PlanEvidenceRetention(ctx,rest[0]);if err!=nil{fail("保留评估失败：%v",err)}
+		output(result,func(){for _,e:=range result{fmt.Printf("%s %s %s\n",e.Archive.RelativePath,e.Decision,e.Reason)};fmt.Println("仅评估，不删除任何文件")})
+	case cmd == "seal-evidence" && len(rest) == 1:
+		result,err:=recorder.SealEvidenceStore(ctx,rest[0]);if err!=nil{fail("证据封存失败：%v",err)}
+		output(result,func(){fmt.Printf("已封存 %d 个证据段；继续采集请使用新记录器根目录\n",result.SegmentCount)})
+	case cmd == "freeze-fault-window" && len(rest) == 3:
+		sid,err:=strconv.ParseInt(rest[1],10,64);if err!=nil{fail("无效会话 ID：%v",err)}
+		at,err:=time.Parse(time.RFC3339Nano,rest[2]);if err!=nil{fail("无效故障时间：%v",err)}
+		result,err:=recorder.FreezeFaultWindow(ctx,rest[0],sid,at);if err!=nil{fail("冻结窗口失败：%v",err)}
+		output(result,func(){fmt.Printf("已固定 %d 条证据，完整性覆盖尚无法证明：%s\n",result.EvidenceCount,result.UID)})
+	case cmd == "restore-evidence" && len(rest) == 3:
+		result,err:=recorder.RestoreEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("联合归档恢复失败：%v",err)}
+		output(result,func(){fmt.Println("已恢复至：",rest[2]+"/data")})
+	case cmd == "verify-evidence-archive" && len(rest) == 2:
+		result,err:=recorder.VerifyEvidenceBundle(ctx,rest[0],rest[1]);if err!=nil{fail("证据归档校验失败：%v",err)}
+		output(result,func(){fmt.Printf("已校验 %d 个文件\n",len(result.Manifest.Files))})
+	case cmd == "recover-evr" && len(rest) == 1:
+		result,err:=recorder.RecoverEVREvidence(ctx,rest[0]);if err!=nil{fail("EVR1 恢复失败：%v",err)}
+		output(result,func(){fmt.Printf("已核对 %d 段，重建 %d 段，部分 %d 段，隔离 %d 段\n",result.Indexed,result.Recovered,result.Partial,result.Quarantined)})
+	case cmd == "replay-capture-gaps" && len(rest) == 2:
+		result,err:=recorder.ReplayCaptureGapFile(rest[0],rest[1]);if err!=nil{fail("缺口回放失败：%v",err)}
+		output(result,func(){fmt.Printf("已新增 %d 条缺口，已有 %d 条\n",result.Inserted,result.AlreadyPresent)})
+	case cmd == "export-evr" && len(rest) == 2:
+		result,err:=recorder.ExportEVR1(ctx,rest[0],rest[1]);if err!=nil{fail("EVR1 导出失败：%v",err)}
+		output(result,func(){fmt.Printf("已验证 %d 条 EVR1 记录\n",result.Records)})
+	case cmd == "verify-evr" && len(rest) == 1:
+		result,err:=recorder.ScanEVR1(ctx,rest[0],nil);if err!=nil{fail("EVR1 验证失败：%v",err)}
+		output(result,func(){fmt.Printf("已验证 %d 条 EVR1 记录\n",result.Records)})
+	case cmd == "recover-pcapng" && len(rest) == 2:
+		result,err:=recorder.RecoverPCAPNGIndex(ctx,rest[0],rest[1]);if err!=nil{fail("PCAPNG 索引恢复失败：%v",err)}
+		output(result,func(){fmt.Printf("已索引 %d 个网络包，有效前缀 %d 字节，问题：%s\n",result.Packets,result.ValidEnd,result.Issue)})
+	case cmd == "export-pcapng" && len(rest) == 2:
+		result,err:=recorder.ExportPCAPNG(ctx,rest[0],rest[1]);if err!=nil{fail("PCAPNG 导出失败：%v",err)}
+		output(result,func(){fmt.Printf("已导出 %d 个实际网络包，截断 %d 个\n",result.Packets,result.TruncatedPackets)})
+	case cmd == "export-ai" && len(rest) == 2:
+		if err:=recorder.ExportDiagnosticPackage(ctx,rest[0],rest[1]);err!=nil{fail("诊断包导出失败：%v",err)}
+		output(map[string]any{"ok":true,"path":rest[1]},func(){fmt.Println("已本地导出默认脱敏诊断包：",rest[1])})
+	case cmd == "backfill-live" && len(rest) == 1:
+		n,err:=recorder.BackfillVolume(ctx,rest[0],100)
+		if err!=nil{fail("回填失败：%v",err)}
+		output(map[string]any{"ok":true,"inserted":n},func(){fmt.Printf("本批回填 %d 条；重复执行至 0 条（操作前备份并停止旧版写入者）。\n",n)})
+	case cmd == "export-unified" && len(rest) == 2:
+		if err := recorder.ExportUnifiedVolume(ctx, rest[0], rest[1]); err != nil {
+			fail("导出统一数据库：%v", err)
+		}
+		output(map[string]any{"ok": true, "path": rest[1]}, func() { fmt.Println("已导出统一数据库：", rest[1]) })
 	case cmd == "manual" && len(rest) == 0:
 		fmt.Print(manual())
 	case cmd == "read" && len(rest) == 2:
@@ -164,6 +240,7 @@ func connect(ctx context.Context, retries int, observe ...func(modbus.Packet)) *
 	m := mode()
 	opts := modbus.DefaultOptions(m)
 	opts.Timeout, opts.DiscardEcho, opts.ReadRetries = *timeout, *echo, retries
+	opts.StrictUnitID = *strictUnitID
 	opts.Observer = observer(observe...)
 	var t modbus.Transport
 	var err error

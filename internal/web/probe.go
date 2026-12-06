@@ -438,6 +438,7 @@ func (d *device) probeClient(observe func(modbus.Packet)) (probe.Client, func(),
 	}
 	mode, target, session, owner := d.mode, d.target, d.session, d.ctx
 	timeout := time.Duration(d.cfg.TimeoutMs) * time.Millisecond
+	strictUnitID := d.cfg.StrictUnitID
 	if mode.Serial() {
 		d.mu.Unlock()
 		return sharedClient{d}, func() {}, nil
@@ -449,6 +450,7 @@ func (d *device) probeClient(observe func(modbus.Packet)) (probe.Client, func(),
 	d.s.changed()
 	opts := modbus.DefaultOptions(mode)
 	opts.Timeout, opts.ReadRetries = timeout, 0
+	opts.StrictUnitID = strictUnitID
 	opts.Observer = modbus.ObserverFunc(func(p modbus.Packet) {
 		d.s.packets.add(p)
 		observe(p)

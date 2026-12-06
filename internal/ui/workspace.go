@@ -29,6 +29,7 @@ type workspaceFile struct {
 	Mode      modbus.Mode `json:"mode"`
 	Target    string      `json:"target"`
 	UseSim    bool        `json:"useSim"`
+	StrictUnitID bool `json:"strictUnitID,omitempty"`
 	Port      string      `json:"port,omitempty"`
 	Baud      string      `json:"baud,omitempty"`
 	Format    string      `json:"format,omitempty"`
@@ -41,7 +42,7 @@ type workspaceFile struct {
 const recentKey = "recentWorkspaces"
 
 func (ws *Workspace) encodeWorkspace() ([]byte, error) {
-	f := workspaceFile{Mode: protoModes[ws.proto.Selected], Target: ws.networkTarget(), UseSim: ws.useSim.Checked,
+	f := workspaceFile{Mode: protoModes[ws.proto.Selected], Target: ws.networkTarget(), UseSim: ws.useSim.Checked, StrictUnitID: ws.strictUnitID,
 		Port: ws.port.Selected, Baud: ws.baud.Text, Format: ws.frameFmt.Selected, TimeoutMS: ws.timeout.Milliseconds(),
 		Points: ws.points.List(), ReadOnly: ws.readOnly}
 	for _, w := range ws.windows {
@@ -86,6 +87,7 @@ func (ws *Workspace) applyWorkspaceFile(f workspaceFile) {
 	ws.proto.SetSelected(proto)
 	ws.setNetworkTarget(f.Target)
 	ws.useSim.SetChecked(f.UseSim)
+	ws.setStrictUnitID(f.StrictUnitID)
 	if f.Port != "" {
 		ws.port.SetSelected(f.Port) // 串口没插时不在列表里，也照样显示，插上后能直接连
 	}

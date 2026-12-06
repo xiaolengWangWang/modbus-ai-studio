@@ -129,7 +129,7 @@ func (r *Recorder) fileDay(path string) string {
 
 // Files lists the original database and its numbered successors, oldest first.
 // In daily mode it lists the daily files, oldest day first.
-func (r *Recorder) Files() ([]string, error) {
+func (r *Recorder) diskFiles() ([]string, error) {
 	entries, err := os.ReadDir(filepath.Dir(r.root))
 	if err != nil {
 		return nil, err
@@ -149,7 +149,7 @@ func (r *Recorder) Files() ([]string, error) {
 // packets-000002.sqlite3 after packets-000001.sqlite3 (or a legacy packets-000001.db),
 // or in daily mode the next number for today, packets-20261010-002.sqlite3.
 func (r *Recorder) reserveFile() (string, error) {
-	files, err := r.Files()
+	files, err := r.diskFiles()
 	if err != nil {
 		return "", err
 	}
@@ -183,11 +183,17 @@ func (r *Recorder) reserveFile() (string, error) {
 		if err := file.Close(); err != nil {
 			return "", err
 		}
+		if err := r.registerCandidate(path); err != nil { return "", err }
 		return path, nil
 	}
 }
 
 func (r *Recorder) rotateLocked() error {
+	started:=time.Now();defer func(){n:=time.Since(started).Nanoseconds();r.rotationCount.Add(1);r.rotationNS.Add(n);atomicMax(&r.maxRotationNS,n)}()
+	// Bound old-volume cleanup to one in-flight task. A second rotation
+	// waits for it rather than accumulating open databases.
+	r.collectRotationCleanup(true)
+	prepareStart:=time.Now()
 	path, err := r.reserveFile()
 	if err != nil {
 		return err
@@ -203,16 +209,29 @@ func (r *Recorder) rotateLocked() error {
 	}
 	// The caller holds dbMu to serialize writers. readMu independently waits
 	// for active queries, allowing WAL readers and the writer to run concurrently.
+	r.rotationPrepareNS.Add(time.Since(prepareStart).Nanoseconds())
+	swapStart:=time.Now()
 	r.readMu.Lock()
-	defer r.readMu.Unlock()
-	old, oldRead := r.db, r.readDB
-	r.db, r.readDB, r.path = next, nextRead, path
-	var closeErr error
-	if oldRead != nil {
-		closeErr = errors.Join(closeErr, oldRead.Close())
+	old, oldRead, oldPath := r.db, r.readDB, r.path
+	if err := r.publishVolume(path, oldPath); err != nil {
+		r.readMu.Unlock()
+		_ = nextRead.Close()
+		_ = next.Close()
+		return fmt.Errorf("publish rotated volume: %w", err)
 	}
-	closeErr = errors.Join(closeErr, old.Close())
-	return closeErr
+	r.db, r.readDB, r.path = next, nextRead, path
+	r.readMu.Unlock()
+	r.rotationPublishNS.Add(time.Since(swapStart).Nanoseconds())
+	// No current-pool reader can reference oldRead after the locked swap.
+	// Independent file readers can still pin WAL; keep checkpoint_pending.
+	if r.done==nil {
+		r.applyRotationCleanup(cleanupRotatedVolume(old,oldRead,oldPath))
+	}else{
+		result:=make(chan rotationCleanupResult,1)
+		r.rotationPending=result
+		go func(){result<-cleanupRotatedVolume(old,oldRead,oldPath)}()
+	}
+	return nil
 }
 
 func (r *Recorder) writeLocked(write func() error) error {
@@ -379,4 +398,42 @@ func (r *Recorder) EventsFile(path string, session int64) ([]Event, error) {
 	}
 	defer db.Close()
 	return (&Recorder{db: db}).Events(session)
+}
+
+type rotationCleanupResult struct{
+ path string
+ checkpointErr,closeErr error
+ elapsed int64
+}
+func cleanupRotatedVolume(db,read *sql.DB,path string)rotationCleanupResult{
+ start:=time.Now()
+ result:=rotationCleanupResult{path:path}
+ if read!=nil{result.closeErr=read.Close()}
+ result.checkpointErr=checkpointVolume(db)
+ result.closeErr=errors.Join(result.closeErr,db.Close())
+ result.elapsed=time.Since(start).Nanoseconds()
+ return result
+}
+// Caller holds dbMu. Worker never acquires dbMu/readMu and never mutates
+// Recorder state; a buffered result lets it finish even when the caller is busy.
+func(r *Recorder)collectRotationCleanup(wait bool){
+ if r.rotationPending==nil{return}
+ if wait{
+  start:=time.Now()
+  result:=<-r.rotationPending
+  r.rotationWaitNS.Add(time.Since(start).Nanoseconds())
+  r.rotationPending=nil;r.applyRotationCleanup(result);return
+ }
+ select{
+ case result:=<-r.rotationPending:r.rotationPending=nil;r.applyRotationCleanup(result)
+ default:
+ }
+}
+func(r *Recorder)applyRotationCleanup(result rotationCleanupResult){
+ r.rotationOldCleanupNS.Add(result.elapsed);atomicMax(&r.maxRotationOldCleanupNS,result.elapsed)
+ if result.checkpointErr!=nil{
+  if r.pendingCheckpoints==nil{r.pendingCheckpoints=map[string]string{}}
+  r.pendingCheckpoints[result.path]=result.checkpointErr.Error()
+ }
+ if result.closeErr!=nil{r.rotationCleanupErr=errors.Join(r.rotationCleanupErr,fmt.Errorf("old volume cleanup after successful rotation: %w",result.closeErr))}
 }

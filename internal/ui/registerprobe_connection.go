@@ -33,7 +33,7 @@ func waitProbeHandoff(ctx context.Context) error {
 // 每次连上先看设备是不是马上关闭连接（连接数已满、IP 白名单），是就当没连上。
 func newNetworkProbeClient(cfg connConfig, observer modbus.Observer, waiting func(bool)) *probe.NetClient {
 	return &probe.NetClient{
-		Options: modbus.Options{Mode: cfg.mode, Timeout: cfg.timeout, Observer: observer},
+		Options: modbus.Options{Mode: cfg.mode, Timeout: cfg.timeout, StrictUnitID: cfg.strictUnitID, Observer: observer},
 		Dial: func(ctx context.Context) (modbus.Transport, error) {
 			t, err := (devicecapture.Session{Recorder: currentRecorder(), ID: cfg.recID, Mode: cfg.mode}).DialTCP(ctx, cfg.target, 3*time.Second)
 			if err == nil {
@@ -53,7 +53,7 @@ func (ws *Workspace) probeConfig() (connConfig, error) {
 		return connConfig{}, errors.New("正在建立常规连接，请连接完成后检测")
 	}
 	if s := ws.session; s != nil {
-		return connConfig{recID: s.recID, mode: s.mode, target: s.target, timeout: ws.timeout}, nil
+		return connConfig{recID: s.recID, mode: s.mode, target: s.target, timeout: ws.timeout, strictUnitID: s.strictUnitID}, nil
 	}
 	cfg, err := ws.connConfig()
 	if err != nil {

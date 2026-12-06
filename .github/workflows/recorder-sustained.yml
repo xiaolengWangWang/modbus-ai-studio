@@ -1,0 +1,76 @@
+name: Recorder sustained and NETWORK acceptance
+on:
+  push:
+    branches: ['fix/v2.8.1-stability']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  sustained:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: sqlite
+            test: TestRecorderThroughputAcceptance
+            sqlite: '1'
+            evr: '0'
+          - mode: evr
+            test: TestEVRThroughputAcceptance
+            sqlite: '0'
+            evr: '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: 120-second sustained load
+        env:
+          CGO_ENABLED: '0'
+          MODBUS_RECORDER_BENCH: ${{ matrix.sqlite }}
+          MODBUS_RECORDER_LONG: '1'
+          MODBUS_EVR_BENCH: ${{ matrix.evr }}
+          MODBUS_EVR_LONG: '1'
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -v -count=1 -timeout 10m -run '^${{ matrix.test }}$' ./internal/recorder | tee sustained.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sustained-${{ matrix.mode }}
+          path: sustained.txt
+          retention-days: 14
+  network:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: NETWORK storage throughput and recovery accounting
+        env:
+          CGO_ENABLED: '0'
+          MODBUS_NETWORK_BENCH: '1'
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -v -count=1 -timeout 8m -run '^TestNetworkThroughputAcceptance$' ./internal/recorder | tee network.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: network-throughput
+          path: network.txt
+          retention-days: 14
