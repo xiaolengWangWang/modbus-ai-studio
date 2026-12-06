@@ -62,7 +62,7 @@ func openEVRStore(root string)(*evrStore,error){
  db,err:=sql.Open(driverName,fileURI(path)+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)")
  if err!=nil{return nil,err}
  db.SetMaxOpenConns(1)
- if _,err:=db.Exec(evrIndexSchema+networkIndexSchema);err!=nil{db.Close();return nil,err}
+ if _,err:=db.Exec(evrIndexSchema+networkIndexSchema+faultWindowSchema);err!=nil{db.Close();return nil,err}
  return &evrStore{db:db,dir:dir,volume:newEvidenceUID()},nil
 }
 func (s *evrStore) locked(ctx context.Context,fn func(*sql.Conn)error)error{

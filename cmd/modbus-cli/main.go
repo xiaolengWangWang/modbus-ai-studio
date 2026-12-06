@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"strconv"
 	"modbus-ai-studio/internal/devicecapture"
 	"modbus-ai-studio/internal/recorder"
 	"os"
@@ -109,6 +110,11 @@ func runCLI() (status int) {
 	case cmd == "archive-evidence" && len(rest) == 3:
 		result,err:=recorder.CreateEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("证据归档失败：%v",err)}
 		output(result,func(){fmt.Println("证据归档 SHA256：",result.SHA256)})
+	case cmd == "freeze-fault-window" && len(rest) == 3:
+		sid,err:=strconv.ParseInt(rest[1],10,64);if err!=nil{fail("无效会话 ID：%v",err)}
+		at,err:=time.Parse(time.RFC3339Nano,rest[2]);if err!=nil{fail("无效故障时间：%v",err)}
+		result,err:=recorder.FreezeFaultWindow(ctx,rest[0],sid,at);if err!=nil{fail("冻结窗口失败：%v",err)}
+		output(result,func(){fmt.Printf("已固定 %d 条证据，完整性覆盖尚无法证明：%s\n",result.EvidenceCount,result.UID)})
 	case cmd == "restore-evidence" && len(rest) == 3:
 		result,err:=recorder.RestoreEvidenceBundle(ctx,rest[0],rest[1],rest[2]);if err!=nil{fail("联合归档恢复失败：%v",err)}
 		output(result,func(){fmt.Println("已恢复至：",rest[2]+"/data")})
