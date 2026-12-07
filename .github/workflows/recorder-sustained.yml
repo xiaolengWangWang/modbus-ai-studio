@@ -68,14 +68,7 @@ jobs:
         run: |
           set -o pipefail
           # All three independent runs must pass, not just a successful retry.
-          go test -v -count=3 -timeout 8m -run '^TestNetworkThroughputAcceptance
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: network-throughput
-          path: network.txt
-          retention-days: 14
- ./internal/recorder | tee network.txt
+          go test -v -count=3 -timeout 8m -run '^TestNetworkThroughputAcceptance$' ./internal/recorder | tee network.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
