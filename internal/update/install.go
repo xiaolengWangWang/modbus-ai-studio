@@ -55,7 +55,7 @@ func installZip(pkg, dir string) (string, error) {
 	seen:=map[string]bool{}
 	if len(z.File)>8{return "",errors.New("安装包文件数量超出限制")}
 	for _,f:=range z.File{
-		if strings.ContainsAny(f.Name,"\\\\:\\x00"){return "",errors.New("安装包包含不安全路径")}
+		if strings.ContainsAny(f.Name, "\\:\x00") { return "", errors.New("安装包包含不安全路径") }
 		if f.FileInfo().IsDir(){
 			name:=strings.TrimSuffix(f.Name,"/")
 			if name==""||name=="."||name==".."||strings.Contains(name,"/")||(root!=""&&root!=name){return "",errors.New("安装包目录不安全")}
