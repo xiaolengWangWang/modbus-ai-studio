@@ -25,10 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -o pipefail
           go test -v -count=1 -timeout 10m -run '^${{ matrix.test }}$' ./internal/recorder | tee sustained.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: sustained-${{ matrix.mode }}
@@ -53,10 +53,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -69,7 +69,7 @@ jobs:
           set -o pipefail
           # All three independent runs must pass, not just a successful retry.
           go test -v -count=3 -timeout 8m -run '^TestNetworkThroughputAcceptance$' ./internal/recorder | tee network.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: network-throughput
