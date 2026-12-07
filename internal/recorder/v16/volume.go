@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
 
 const MaxVolumeBytes int64 = 50 << 20
+const volumeReadySuffix = ".ready"
 
 // VolumeWriter creates a new, independently reserved database at startup and
 // rotates before writing on date change or when the current logical page
@@ -54,6 +56,10 @@ func (w *VolumeWriter) rotate(ctx context.Context)error{
 	if pageSize<=0 || pages>w.limit/pageSize{return fail(errors.New("schema exceeds volume page cap"))}
 	if err=s.writer.QueryRowContext(ctx,fmt.Sprintf("PRAGMA max_page_count=%d",w.limit/pageSize)).Scan(&actual);err!=nil{return fail(err)}
 	if actual>w.limit/pageSize{return fail(errors.New("volume page cap not applied"))}
+	// Initialize schema and WAL under the reserved database path first. A
+	// separate, exclusive publication marker makes the entire SQLite file
+	// group discoverable without renaming an open database or its WAL.
+	if err:=publishVolume(path);err!=nil{return fail(err)}
 	if w.active!=nil{
 		if err=w.active.Close();err!=nil {w.active=nil;return fail(err)}
 	}
@@ -98,15 +104,34 @@ func (w *VolumeWriter) Close()error{
 	return nil
 }
 
-// VolumeFiles returns only new-format regular database files. Sort order is
-// lexical, not an event-time guarantee within one day.
+// publishVolume is called only after schema initialization succeeds.
+// The marker has no content and is atomically created. If publication fails,
+// preserve the database and stop writing rather than hide committed events.
+func publishVolume(path string)error{
+	marker:=path+volumeReadySuffix
+	f,err:=os.OpenFile(marker,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
+	if err!=nil{return err}
+	if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
+	if runtime.GOOS=="windows"{return nil}
+	dir,err:=os.Open(filepath.Dir(path));if err!=nil{return err}
+	return errors.Join(dir.Sync(),dir.Close())
+}
+
+// VolumeFiles returns only published regular database files. An unpublished
+// candidate (including a crash remnant) is retained, never opened by queries.
+// Lexical order is not an event-time guarantee within one day.
 func VolumeFiles(dir string)([]string,error){
 	entries,err:=os.ReadDir(dir);if err!=nil{return nil,err}
 	out:=make([]string,0)
 	for _,e:=range entries{
-		if !strings.HasPrefix(e.Name(),"modbus-v1600-")||!strings.HasSuffix(e.Name(),".sqlite3"){continue}
+		if !strings.HasPrefix(e.Name(),"modbus-v1600-")||!strings.HasSuffix(e.Name(),".sqlite3"+volumeReadySuffix){continue}
 		info,err:=e.Info();if err!=nil{return nil,err}
-		if info.Mode().IsRegular(){out=append(out,filepath.Join(dir,e.Name()))}
+		if !info.Mode().IsRegular()||info.Size()!=0{return nil,fmt.Errorf("invalid volume publication marker: %s",e.Name())}
+		path:=filepath.Join(dir,strings.TrimSuffix(e.Name(),volumeReadySuffix))
+		info,err=os.Lstat(path)
+		if err!=nil{return nil,fmt.Errorf("published volume missing: %s: %w",filepath.Base(path),err)}
+		if !info.Mode().IsRegular()||info.Size()==0{return nil,fmt.Errorf("invalid published volume: %s",filepath.Base(path))}
+		out=append(out,path)
 	}
 	sort.Strings(out)
 	return out,nil
