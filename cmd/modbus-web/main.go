@@ -71,7 +71,7 @@ func main() {
 	}
 	var rec *recorder.Recorder
 	if !*noRecord {
-		if rec, err = recorder.OpenDaily(filepath.Join(*dataDir, recorder.ProductionRecordDir)); err != nil {
+		if rec, err = recorder.OpenProductionDaily(filepath.Join(*dataDir, recorder.ProductionRecordDir)); err != nil {
 			fail("打开报文记录失败：%v（加 -no-record 可以不记录）", err)
 		}
 	}

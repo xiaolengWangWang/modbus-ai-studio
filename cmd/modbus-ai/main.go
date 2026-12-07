@@ -80,7 +80,7 @@ func main() {
 	path, err := recorder.DefaultPath()
 	var rec *recorder.Recorder
 	if err == nil {
-		rec, err = recorder.Open(path)
+		rec, err = recorder.OpenProduction(path)
 	}
 	ui.SetRecorder(rec, path, err)
 	log.Printf("startup recorder: %s", time.Since(start))
