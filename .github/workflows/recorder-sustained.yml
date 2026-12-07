@@ -1,7 +1,7 @@
 name: Recorder sustained and NETWORK acceptance
 on:
   push:
-    branches: ['fix/v2.8.1-stability']
+    branches: ['fix/v2.8.1-stability', 'fix/audit-v2.8.2-update-safety']
   workflow_dispatch:
 permissions:
   contents: read
@@ -67,7 +67,15 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          go test -v -count=1 -timeout 8m -run '^TestNetworkThroughputAcceptance$' ./internal/recorder | tee network.txt
+          # All three independent runs must pass, not just a successful retry.
+          go test -v -count=3 -timeout 8m -run '^TestNetworkThroughputAcceptance
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: network-throughput
+          path: network.txt
+          retention-days: 14
+ ./internal/recorder | tee network.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
