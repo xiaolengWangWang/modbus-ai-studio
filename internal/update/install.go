@@ -30,8 +30,8 @@ func installZip(pkg, dir string) (string, error) {
 	defer z.Close()
 
 	stage := filepath.Join(dir, stageDir)
-	os.RemoveAll(stage)
-	if err := os.MkdirAll(stage, 0o755); err != nil {
+	if err := os.RemoveAll(stage); err != nil { return "", err }
+	if err := os.Mkdir(stage, 0o755); err != nil {
 		return "", fmt.Errorf("程序目录不能写入（%w），请手动下载解压", err)
 	}
 	defer os.RemoveAll(stage)
@@ -88,37 +88,32 @@ func installZip(pkg, dir string) (string, error) {
 
 	type moved struct{ target, old string }
 	var done []moved
-	rollback := func() {
-		for i := len(done) - 1; i >= 0; i-- {
+	rollback := func(cause error) error {
+		for i := len(done)-1; i >= 0; i-- {
 			m := done[i]
-			if m.old != "" {
-				os.Remove(m.target)
-				os.Rename(m.old, m.target)
-			} else {
-				os.Remove(m.target)
-			}
+			if err := os.Remove(m.target); err != nil && !os.IsNotExist(err) { cause = errors.Join(cause, fmt.Errorf("回滚删除 %s: %w",m.target,err)); continue }
+			if m.old != "" { if err := os.Rename(m.old,m.target); err != nil { cause = errors.Join(cause,fmt.Errorf("回滚恢复 %s（保留备份 %s）: %w",m.target,m.old,err)) } }
 		}
+		return cause
 	}
 	for _, rel := range files {
-		target := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			rollback()
-			return "", err
+		target := filepath.Join(dir,rel)
+		for p := filepath.Dir(rel); p != "."; p = filepath.Dir(p) {
+			info, err := os.Lstat(filepath.Join(dir,p))
+			if os.IsNotExist(err) { continue }
+			if err != nil { return "", rollback(err) }
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 { return "", rollback(fmt.Errorf("不安全的安装目录: %s",p)) }
 		}
-		m := moved{target: target}
-		if _, err := os.Stat(target); err == nil {
-			m.old = target + oldSuffix
-			os.Remove(m.old) // 上次更新留下、还没删掉的
-			if err := os.Rename(target, m.old); err != nil {
-				rollback()
-				return "", fmt.Errorf("不能替换 %s（%w），请关掉占用它的程序后再试，或手动下载", rel, err)
-			}
-		}
-		done = append(done, m)
-		if err := os.Rename(filepath.Join(stage, rel), target); err != nil {
-			rollback()
-			return "", fmt.Errorf("不能写入 %s：%w", rel, err)
-		}
+		if err := os.MkdirAll(filepath.Dir(target),0o755); err != nil { return "", rollback(err) }
+		m := moved{target:target}
+		if info, err := os.Lstat(target); err == nil {
+			if !info.Mode().IsRegular() { return "", rollback(fmt.Errorf("安装目标不是普通文件: %s",rel)) }
+			m.old = target+oldSuffix
+			if err := os.Remove(m.old); err != nil && !os.IsNotExist(err) { return "", rollback(err) }
+			if err := os.Rename(target,m.old); err != nil { return "", rollback(err) }
+		} else if !os.IsNotExist(err) { return "", rollback(err) }
+		done = append(done,m)
+		if err := os.Rename(filepath.Join(stage,rel),target); err != nil { return "", rollback(err) }
 	}
 	return filepath.Join(dir, mainExe), nil
 }
@@ -141,18 +136,16 @@ func extract(f *zip.File, dst string) error {
 	return w.Close()
 }
 
-// cleanupDir 删除 dir 里上次更新换下来的 *.old 文件和残留的解压目录。
+// cleanupDir removes only known package backups with an existing regular target.
 func cleanupDir(dir string) {
-	os.RemoveAll(filepath.Join(dir, stageDir))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), oldSuffix) {
-			os.Remove(filepath.Join(dir, e.Name()))
-		}
-	}
+ os.RemoveAll(filepath.Join(dir, stageDir))
+ for _, name := range []string{mainExe,"modbus-cli.exe","README.txt","VERSION.txt","opengl32.dll","libgallium_wgl.dll","Mesa-LICENSE.txt"} {
+  target := filepath.Join(dir,name)
+  info, err := os.Lstat(target)
+  if err != nil || !info.Mode().IsRegular() { continue }
+  backup, err := os.Lstat(target+oldSuffix)
+  if err == nil && backup.Mode().IsRegular() { os.Remove(target+oldSuffix) }
+ }
 }
 
 // Restart 启动新安装的程序，env 是给它的环境变量（nil 表示和本进程相同）。调用方随后退出当前进程。
