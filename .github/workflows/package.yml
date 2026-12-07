@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +80,7 @@ jobs:
         include:
           - { os: windows-latest, name: Windows x64 }
           - { os: macos-15-intel, name: macOS Intel }
-          - { os: macos-latest, name: macOS Apple Silicon }
+          - { os: macos-15, name: macOS Apple Silicon }
           - { os: ubuntu-latest, name: Linux x64 }
           - { os: ubuntu-24.04-arm, name: Linux ARM64 }
     name: smoke (${{ matrix.name }})
