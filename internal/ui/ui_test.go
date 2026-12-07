@@ -164,17 +164,23 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 	// The recommendation is derived from observed latency, not a fixed 2000 ms.
 	// Capture the actual visible recommendation and click within the same UI turn.
 	var suggested time.Duration
-	locked(func() {
+	// Screenshot capture and layout can span another polling cycle on slow
+	// runners. Wait for a current, actionable diagnosis again, and click
+	// in the same UI turn as the visibility/label check. Do not tap a stale
+	// hidden button or bypass the actual timeout recommendation.
+	waitFor(t, 12*time.Second, "截图后可操作的超时建议", func() bool {
 		label := w3.actionBtn.Text
-		if !w3.actionBtn.Visible() || !strings.HasPrefix(label, "超时改为 ") {
-			t.Fatalf("超时建议不可用：%q", label)
+		if !w3.diagBox.Visible() || !w3.actionBtn.Visible() || !strings.HasPrefix(label, "超时改为 ") || w3.diagDo == nil {
+			return false
 		}
 		ms, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(label, "超时改为 "), " ms"))
 		if err != nil || ms <= 1000 {
 			t.Fatalf("无效超时建议：%q", label)
 		}
+		w3.headScroll.ScrollToOffset(fyne.NewPos(0, w3.diagBox.Position().Y))
 		suggested = time.Duration(ms) * time.Millisecond
 		test.Tap(w3.actionBtn)
+		return true
 	})
 	waitFor(t, 8*time.Second, "一键调大超时生效", func() bool {
 		return ws.timeout == suggested && ws.session != nil && ws.session.client.Timeout() == suggested
