@@ -119,6 +119,27 @@ func (w *AsyncWriter) loop() {
 	}
 }
 
+// RetainedRecord preserves the session identity required to reconcile a failed
+// event across independently numbered SQLite volumes.
+type RetainedRecord struct {
+	Session Session
+	Event Event
+}
+
+// RetainedRecords returns detached failure evidence with session metadata.
+func (w *AsyncWriter) RetainedRecords() []RetainedRecord {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out:=make([]RetainedRecord,0,len(w.failed))
+	for _,it:=range w.failed {
+		e:=it.event
+		e.Raw=append([]byte(nil),e.Raw...)
+		if e.RTTUS!=nil {v:=*e.RTTUS;e.RTTUS=&v}
+		out=append(out,RetainedRecord{Session:it.session,Event:e})
+	}
+	return out
+}
+
 // RetainedEvents returns a detached copy of events whose persistence failed or
 // is uncertain. The caller must reconcile with SQLite before any recovery.
 func (w *AsyncWriter) RetainedEvents() []Event {
