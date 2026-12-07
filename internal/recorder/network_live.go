@@ -26,49 +26,175 @@ CREATE TABLE IF NOT EXISTS network_packets(
 ) STRICT;
 `
 
+// A group keeps its existing record/byte bounds. At most two segment
+// preparations run concurrently, so independent file syncs can overlap without
+// increasing ingress capacity, sharing a file writer, or weakening durability.
+const networkPrepareWorkers = 2
+const networkIndexChunk = 64 // 15 columns * 64 = 960 SQL parameters
+
+type preparedNetworkSegment struct {
+	name string
+	hash string
+	size int64
+	rows []PCAPNGIndex
+	items []item
+	err error
+}
+
 // writeNetwork persists only genuine NETWORK observations in a separate
 // PCAPNG file. Capture UID and association metadata are in the index, not
 // standard EPBs. A file orphan therefore cannot recreate those identities.
-func(s *evrStore)writeNetwork(ctx context.Context,items []item)error{
- var batch []item
- for _,it:=range items{if it.capture!=nil&&it.capture.record.Layer=="NETWORK"&&it.evidenceUID!=(EvidenceUID{}){batch=append(batch,it)}}
- if len(batch)==0{return nil}
- if len(batch)>networkGroupLimit{return fmt.Errorf("NETWORK group exceeds %d",networkGroupLimit)}
- started:=time.Now();defer func(){s.transactionNS.Add(time.Since(started).Nanoseconds())}()
- return s.locked(ctx,func(c *sql.Conn)error{
-  if err:=requireEvidenceOpen(ctx,c);err!=nil{return err}
-  for offset:=0;offset<len(batch);offset+=evrSegmentLimit{
-   if err:=s.writeNetworkSegment(ctx,c,batch[offset:min(offset+evrSegmentLimit,len(batch))]);err!=nil{return errors.Join(err,syncEvidenceDir(s.dir))}
-  }
-  return syncEvidenceDir(s.dir)
- })
+func (s *evrStore) writeNetwork(ctx context.Context, items []item) error {
+	var batch []item
+	for _, it := range items {
+		if it.capture != nil && it.capture.record.Layer == "NETWORK" && it.evidenceUID != (EvidenceUID{}) {
+			batch = append(batch, it)
+		}
+	}
+	if len(batch) == 0 {
+		return nil
+	}
+	if len(batch) > networkGroupLimit {
+		return fmt.Errorf("NETWORK group exceeds %d", networkGroupLimit)
+	}
+	started := time.Now()
+	defer func() { s.transactionNS.Add(time.Since(started).Nanoseconds()) }()
+	return s.locked(ctx, func(c *sql.Conn) error {
+		if err := requireEvidenceOpen(ctx, c); err != nil {
+			return err
+		}
+		// Hold the existing cross-process transaction lock through file
+		// preparation, directory sync and indexing. Recovery cannot see a
+		// segment while it is still being written. Workers never use SQL.
+		for offset := 0; offset < len(batch); {
+			var prepared [networkPrepareWorkers]preparedNetworkSegment
+			var done [networkPrepareWorkers]chan struct{}
+			n := 0
+			for n < networkPrepareWorkers && offset < len(batch) {
+				end := min(offset+evrSegmentLimit, len(batch))
+				part := batch[offset:end]
+				slot := n
+				done[slot] = make(chan struct{})
+				go func() {
+					defer close(done[slot])
+					prepared[slot] = s.prepareNetworkSegment(ctx, part)
+				}()
+				offset = end
+				n++
+			}
+			// Always join all workers, even on failure, before releasing
+			// the transaction lock or returning to compatibility accounting.
+			var prepareErr error
+			for i := 0; i < n; i++ {
+				<-done[i]
+				prepareErr = errors.Join(prepareErr, prepared[i].err)
+			}
+			if prepareErr != nil {
+				return errors.Join(prepareErr, syncEvidenceDir(s.dir))
+			}
+			for i := 0; i < n; i++ {
+				if err := s.indexNetworkSegment(ctx, c, prepared[i]); err != nil {
+					return errors.Join(err, syncEvidenceDir(s.dir))
+				}
+			}
+		}
+		// Every file is fully synced before the directory and encompassing
+		// FULL index commit. On failure the transaction rolls back; original
+		// PCAPNG files remain available to orphan/integrity recovery.
+		return syncEvidenceDir(s.dir)
+	})
 }
-func(s *evrStore)writeNetworkSegment(ctx context.Context,c *sql.Conn,batch []item)error{
-  started:=time.Now()
-  name:=newEvidenceUID().String()+".pcapng";path:=filepath.Join(s.dir,name)
-  f,err:=os.OpenFile(path,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600);if err!=nil{return err};defer f.Close()
-  writer:=bufio.NewWriterSize(f,128<<10)
-  w:=pcapngWriter{w:writer}
-  if err:=w.start();err!=nil{return err}
-  for _,it:=range batch{if err:=w.record(it.capture.record);err!=nil{return err}}
-  if err:=writer.Flush();err!=nil{return err}
-  if err:=errors.Join(f.Sync(),f.Close());err!=nil{return err}
-  s.writeNS.Add(time.Since(started).Nanoseconds())
-  scanStart:=time.Now()
-  var rows []PCAPNGIndex
-  result,err:=ScanPCAPNG(ctx,path,func(p PCAPNGIndex)error{rows=append(rows,p);return nil})
-  if err!=nil{return err}
-  if result.Packets!=int64(len(batch)){return errors.New("network index count mismatch")}
-  hash,size,err:=archiveDigest(ctx,path,evrMaxFile);if err!=nil{return err}
-  s.scanNS.Add(time.Since(scanStart).Nanoseconds())
-  indexStart:=time.Now();defer func(){s.indexNS.Add(time.Since(indexStart).Nanoseconds())}()
-  if _,err:=c.ExecContext(ctx,"INSERT INTO network_files VALUES(?,?,?,?,'INDEXED')",name,hash,size,len(rows));err!=nil{return err}
-  stmt,err:=c.PrepareContext(ctx,"INSERT INTO network_packets VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");if err!=nil{return err};defer stmt.Close()
-  for i,p:=range rows{
-   it:=batch[i]
-   if _,err:=stmt.ExecContext(ctx,it.evidenceUID.String(),name,p.Seq,it.session,it.capture.connection,it.capture.record.Direction,p.BlockOffset,p.PayloadOffset,p.BlockLen,p.CapturedLen,p.OriginalLen,p.InterfaceID,p.LinkType,p.TimestampNS,p.SHA256);err!=nil{return err}
-  }
-  return nil
+
+func (s *evrStore) prepareNetworkSegment(ctx context.Context, batch []item) (out preparedNetworkSegment) {
+	out.items = batch
+	out.err = func() error {
+		started := time.Now()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		out.name = newEvidenceUID().String() + ".pcapng"
+		path := filepath.Join(s.dir, out.name)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		writer := bufio.NewWriterSize(f, 128<<10)
+		w := pcapngWriter{w: writer}
+		if err := w.start(); err != nil {
+			return err
+		}
+		for _, it := range batch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := w.record(it.capture.record); err != nil {
+				return err
+			}
+		}
+		if err := writer.Flush(); err != nil {
+			return err
+		}
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
+			return err
+		}
+		s.writeNS.Add(time.Since(started).Nanoseconds())
+		scanStart := time.Now()
+		defer func() { s.scanNS.Add(time.Since(scanStart).Nanoseconds()) }()
+		out.rows = make([]PCAPNGIndex, 0, len(batch))
+		result, err := ScanPCAPNG(ctx, path, func(p PCAPNGIndex) error {
+			if len(out.rows) >= len(batch) {
+				return errors.New("network index count exceeds batch")
+			}
+			out.rows = append(out.rows, p)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if result.Packets != int64(len(batch)) || len(out.rows) != len(batch) {
+			return errors.New("network index count mismatch")
+		}
+		out.hash, out.size, err = archiveDigest(ctx, path, evrMaxFile)
+		return err
+	}()
+	return out
+}
+
+func (s *evrStore) indexNetworkSegment(ctx context.Context, c *sql.Conn, segment preparedNetworkSegment) error {
+	indexStart := time.Now()
+	defer func() { s.indexNS.Add(time.Since(indexStart).Nanoseconds()) }()
+	if segment.err != nil || len(segment.rows) == 0 || len(segment.rows) != len(segment.items) {
+		return errors.New("invalid prepared network segment")
+	}
+	if _, err := c.ExecContext(ctx, "INSERT INTO network_files VALUES(?,?,?,?,'INDEXED')", segment.name, segment.hash, segment.size, len(segment.rows)); err != nil {
+		return err
+	}
+	const prefix = "INSERT INTO network_packets VALUES "
+	const values = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+	full, err := c.PrepareContext(ctx, prefix+multiValues(values, networkIndexChunk))
+	if err != nil {
+		return err
+	}
+	defer full.Close()
+	args := make([]any, 0, networkIndexChunk*15)
+	for offset := 0; offset < len(segment.rows); offset += networkIndexChunk {
+		end := min(offset+networkIndexChunk, len(segment.rows))
+		args = args[:0]
+		for i := offset; i < end; i++ {
+			p, it := segment.rows[i], segment.items[i]
+			args = append(args, it.evidenceUID.String(), segment.name, p.Seq, it.session, it.capture.connection, it.capture.record.Direction, p.BlockOffset, p.PayloadOffset, p.BlockLen, p.CapturedLen, p.OriginalLen, p.InterfaceID, p.LinkType, p.TimestampNS, p.SHA256)
+		}
+		if end-offset == networkIndexChunk {
+			_, err = full.ExecContext(ctx, args...)
+		} else {
+			_, err = c.ExecContext(ctx, prefix+multiValues(values, end-offset), args...)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Network orphans are reported, not assigned invented capture UIDs.
