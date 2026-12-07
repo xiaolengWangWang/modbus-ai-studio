@@ -50,3 +50,61 @@ func TestProductionRejectsDirectoryAsDatabase(t *testing.T){
 	if r!=nil{r.Close();t.Fatal("directory accepted as database")}
 	if err==nil{t.Fatal("unsafe database target accepted")}
 }
+
+func TestProductionSkipsInterruptedCatalogCandidate(t *testing.T) {
+	for _, daily := range []bool{false, true} {
+		name := "explicit"
+		if daily {
+			name = "daily"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			open := func() (*Recorder, error) {
+				if daily {
+					return OpenProductionDaily(dir)
+				}
+				return OpenProduction(filepath.Join(dir, "packets.sqlite3"))
+			}
+			r, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			published := r.Path()
+			candidate, err := r.reserveFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate interruption after the base schema commits but before
+			// the live projection and identity tables are initialized.
+			db, err := sql.Open(driverName, writeDSN(candidate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec("CREATE TABLE sessions(id INTEGER PRIMARY KEY); CREATE TABLE packets(id INTEGER PRIMARY KEY)")
+			if closeErr := db.Close(); err != nil || closeErr != nil {
+				t.Fatalf("prepare interrupted candidate: %v, %v", err, closeErr)
+			}
+			before, err := os.ReadFile(candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if reopened.Path() != published {
+				t.Fatalf("opened %s; expected published volume %s", reopened.Path(), published)
+			}
+			after, err := os.ReadFile(candidate)
+			if err != nil || string(before) != string(after) {
+				t.Fatalf("interrupted candidate was modified: %v", err)
+			}
+		})
+	}
+}
