@@ -26,7 +26,7 @@ type queuedEvent struct {
 // The caller owns Store and must close the writer before closing Store.
 // Failed and commit-uncertain events remain inspectable; no automatic replay.
 type AsyncWriter struct {
-	store *Store
+	appendBatch func(context.Context,Session,[]Event)error
 	mu sync.Mutex
 	ch chan queuedEvent
 	done chan struct{}
@@ -45,9 +45,13 @@ type QueueStats struct {
 
 func NewAsyncWriter(store *Store) (*AsyncWriter,error) {
 	if store==nil || store.writer==nil { return nil,errors.New("SQLite store unavailable") }
-	w:= &AsyncWriter{store:store,ch:make(chan queuedEvent,queueLimit),done:make(chan struct{})}
+	return newAsyncWriter(store.AppendBatch),nil
+}
+
+func newAsyncWriter(appendBatch func(context.Context,Session,[]Event)error)*AsyncWriter {
+	w:= &AsyncWriter{appendBatch:appendBatch,ch:make(chan queuedEvent,queueLimit),done:make(chan struct{})}
 	go w.loop()
-	return w,nil
+	return w
 }
 
 func (w *AsyncWriter) Enqueue(session Session,e Event) error {
@@ -89,7 +93,7 @@ func (w *AsyncWriter) loop() {
 			events:=make([]Event,len(batch))
 			for i,it:=range batch {events[i]=it.event}
 			ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
-			err=w.store.AppendBatch(ctx,batch[0].session,events)
+			err=w.appendBatch(ctx,batch[0].session,events)
 			cancel()
 		}
 		w.mu.Lock()
