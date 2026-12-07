@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,51 +21,52 @@ const (
 // installZip 用 Windows 绿色版 zip 替换 dir 里的程序文件。zip 里是一个顶层目录
 // ModbusAIStudio-x.y.z-Windows-x64/，下面是 exe 和说明。Windows 不能覆盖正在运行的 exe，
 // 但可以改名：旧文件改名为 *.old，新文件放到原位置，任何一步失败都把已改名的文件改回来。
+const installLockName = ".update-install-lock"
+
+// Keep the reservation after an incomplete rollback. A subsequent installer
+// or startup cleanup must not destroy evidence of an interrupted update.
+func acquireInstallLock(dir string)(func(),error){
+	lock:=filepath.Join(dir,installLockName)
+	if err:=os.Mkdir(lock,0700);err!=nil{return nil,fmt.Errorf("安装目录被占用或等待恢复: %w",err)}
+	return func(){_ = os.Remove(lock)},nil
+}
+
 func installZip(pkg, dir string) (string, error) {
+	release,err:=acquireInstallLock(dir)
+	if err!=nil{return "",err}
+	needsRecovery:=false
+	defer func(){if !needsRecovery{release()}}()
 	z, err := zip.OpenReader(pkg)
 	if err != nil {
 		return "", fmt.Errorf("安装包不是 zip：%w", err)
 	}
 	defer z.Close()
 
-	stage := filepath.Join(dir, stageDir)
-	if err := os.RemoveAll(stage); err != nil { return "", err }
-	if err := os.Mkdir(stage, 0o755); err != nil {
-		return "", fmt.Errorf("程序目录不能写入（%w），请手动下载解压", err)
-	}
-	defer os.RemoveAll(stage)
+	stage,err:=os.MkdirTemp(dir,stageDir+"-")
+	if err!=nil{return "",fmt.Errorf("程序目录不能写入: %w",err)}
+	defer func(){if !needsRecovery{_ = os.RemoveAll(stage)}}()
 
-	var files []string // 相对 dir 的路径
-	const maxUncompressed = 512 << 20
+
+	var files []string
+	const maxUncompressed=512<<20
 	var total uint64
-	seen := map[string]bool{}
-	if len(z.File) > 4096 {
-		return "", errors.New("安装包文件数量超出限制")
-	}
-	for _, f := range z.File {
-		if strings.ContainsAny(f.Name, "\\:\x00") {
-			return "", errors.New("安装包包含不安全路径")
-		}
-		name := f.Name
-		if i := strings.IndexByte(name, '/'); i >= 0 {
-			name = name[i+1:] // 去掉顶层目录
-		}
-		if name == "" || strings.HasSuffix(name, "/") {
+	var root string
+	allowed:=map[string]bool{mainExe:true,"modbus-cli.exe":true,"README.txt":true,"VERSION.txt":true,"opengl32.dll":true,"libgallium_wgl.dll":true,"Mesa-LICENSE.txt":true}
+	seen:=map[string]bool{}
+	if len(z.File)>8{return "",errors.New("安装包文件数量超出限制")}
+	for _,f:=range z.File{
+		if strings.ContainsAny(f.Name,"\\\\:\\x00"){return "",errors.New("安装包包含不安全路径")}
+		if f.FileInfo().IsDir(){
+			name:=strings.TrimSuffix(f.Name,"/")
+			if name==""||name=="."||name==".."||strings.Contains(name,"/")||(root!=""&&root!=name){return "",errors.New("安装包目录不安全")}
+			root=name
 			continue
 		}
-		clean := path.Clean(name)
-		if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, ":") {
-			return "", fmt.Errorf("安装包里的路径不安全：%s", f.Name)
-		}
-		if !f.Mode().IsRegular() || f.UncompressedSize64 > maxUncompressed-total || !filepath.IsLocal(filepath.FromSlash(clean)) {
-			return "", errors.New("安装包文件类型、路径或大小不安全")
-		}
-		total += f.UncompressedSize64
-		key := strings.ToLower(clean)
-		if seen[key] {
-			return "", errors.New("安装包包含重复文件")
-		}
-		seen[key] = true
+		top,clean,ok:=strings.Cut(f.Name,"/")
+		if !ok||top==""||top=="."||top==".."||(root!=""&&root!=top)||!allowed[clean]||seen[clean]||!f.Mode().IsRegular(){return "",fmt.Errorf("安装包包含不允许的文件: %s",f.Name)}
+		root=top;seen[clean]=true
+		if f.UncompressedSize64>maxUncompressed-total{return "",errors.New("安装包解压大小超出限制")}
+		total+=f.UncompressedSize64
 		dst := filepath.Join(stage, filepath.FromSlash(clean))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return "", err
@@ -91,8 +91,8 @@ func installZip(pkg, dir string) (string, error) {
 	rollback := func(cause error) error {
 		for i := len(done)-1; i >= 0; i-- {
 			m := done[i]
-			if err := os.Remove(m.target); err != nil && !os.IsNotExist(err) { cause = errors.Join(cause, fmt.Errorf("回滚删除 %s: %w",m.target,err)); continue }
-			if m.old != "" { if err := os.Rename(m.old,m.target); err != nil { cause = errors.Join(cause,fmt.Errorf("回滚恢复 %s（保留备份 %s）: %w",m.target,m.old,err)) } }
+			if err := os.Remove(m.target); err != nil && !os.IsNotExist(err) { needsRecovery=true; cause = errors.Join(cause, fmt.Errorf("回滚删除 %s: %w",m.target,err)); continue }
+			if m.old != "" { if err := os.Rename(m.old,m.target); err != nil { needsRecovery=true; cause = errors.Join(cause,fmt.Errorf("回滚恢复 %s（保留备份 %s）: %w",m.target,m.old,err)) } }
 		}
 		return cause
 	}
@@ -106,10 +106,10 @@ func installZip(pkg, dir string) (string, error) {
 		}
 		if err := os.MkdirAll(filepath.Dir(target),0o755); err != nil { return "", rollback(err) }
 		m := moved{target:target}
+		if _,err:=os.Lstat(target+oldSuffix);err==nil{return "",rollback(fmt.Errorf("存在待恢复备份: %s",target+oldSuffix))}else if !os.IsNotExist(err){return "",rollback(err)}
 		if info, err := os.Lstat(target); err == nil {
 			if !info.Mode().IsRegular() { return "", rollback(fmt.Errorf("安装目标不是普通文件: %s",rel)) }
 			m.old = target+oldSuffix
-			if err := os.Remove(m.old); err != nil && !os.IsNotExist(err) { return "", rollback(err) }
 			if err := os.Rename(target,m.old); err != nil { return "", rollback(err) }
 		} else if !os.IsNotExist(err) { return "", rollback(err) }
 		done = append(done,m)
@@ -138,7 +138,7 @@ func extract(f *zip.File, dst string) error {
 
 // cleanupDir removes only known package backups with an existing regular target.
 func cleanupDir(dir string) {
- os.RemoveAll(filepath.Join(dir, stageDir))
+ release,err:=acquireInstallLock(dir);if err!=nil{return};defer release()
  for _, name := range []string{mainExe,"modbus-cli.exe","README.txt","VERSION.txt","opengl32.dll","libgallium_wgl.dll","Mesa-LICENSE.txt"} {
   target := filepath.Join(dir,name)
   info, err := os.Lstat(target)
