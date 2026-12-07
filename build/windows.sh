@@ -21,7 +21,7 @@ CC_WIN=x86_64-w64-mingw32-gcc
 command -v "$CC_WIN" >/dev/null || { echo "缺少 $CC_WIN，先执行 brew install mingw-w64"; exit 1; }
 
 # 兼容版用的工具链和 Mesa：固定版本和 SHA-256，下载后缓存，换版本时一起改
-GO_WIN7=1.26.9-1 # https://github.com/thongtech/go-legacy-win7/releases
+GO_WIN7=1.26.11-1 # https://github.com/thongtech/go-legacy-win7/releases
 MESA=26.2.4      # https://github.com/pal1000/mesa-dist-win/releases
 MESA_SHA256=351fc8c8b695878ffb3eaa044b3ead08672a48b1a045e3c3e3975811df0f6695
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/modbus-ai-studio
@@ -92,10 +92,10 @@ build "$(go env GOROOT)" "$STAGE" ""
 
 echo "准备兼容版的 Go 工具链和 Mesa…"
 case "$(uname -s)-$(uname -m)" in
-Linux-x86_64) HOST=linux_amd64 HOST_SHA256=31d6c5778d069fcc027dd4b3eb1f26f089579b98cccc07ac54da038124ece99a ;;
-Linux-aarch64) HOST=linux_arm64 HOST_SHA256=07365f00605a71346d2179088ae77e1ed1a847db7778af5eabc8a52ff28eb9a3 ;;
-Darwin-arm64) HOST=darwin_arm64 HOST_SHA256=5755a45b507111b1e3583427a3d324ff893e42d254dea42075bb39a8f6018a28 ;;
-Darwin-x86_64) HOST=darwin_amd64 HOST_SHA256=a3c425ed25811fe196c9c59fee60305dd0501f53de4a6a8be99ef410981220ce ;;
+Linux-x86_64) HOST=linux_amd64 HOST_SHA256=b3aaa2206a79a62d0552485d60240e512555cec701edd4fc0b5ff45644e0c21f ;;
+Linux-aarch64) HOST=linux_arm64 HOST_SHA256=88430c039eef696adb20111076c04bbb51286b93147b281e4d3073d87727bffe ;;
+Darwin-arm64) HOST=darwin_arm64 HOST_SHA256=60996604cc7fe8c89f1ee218050def2c9bdf562ca860113efa6deb090394f463 ;;
+Darwin-x86_64) HOST=darwin_amd64 HOST_SHA256=315e82d5b77b4bb72dcd8d5c44fd8e20c7a6e73492a68fe09e80c0447df988f1 ;;
 *) echo "go-legacy-win7 没有 $(uname -s) $(uname -m) 的版本"; exit 1 ;;
 esac
 fetch "https://github.com/thongtech/go-legacy-win7/releases/download/v$GO_WIN7/go-legacy-win7-$GO_WIN7.$HOST.tar.gz" \
