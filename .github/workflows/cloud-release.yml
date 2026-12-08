@@ -34,7 +34,7 @@ jobs:
           git switch -c main
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git branch --show-current)" = "main"
-          test -f dist/v2.8.2/release-2.8.2-summary.md
+          git cat-file -e "$GITHUB_SHA:dist/v2.8.2/release-2.8.2-summary.md"
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -53,10 +53,16 @@ jobs:
           path: |
             dist/v2.8.2/release-2.8.2.md
             dist/v2.8.2/release-2.8.2-assets.json
-            dist/v2.8.2/release-2.8.2-*.sha256
+            dist/v2.8.2/*.sha256
             dist/v2.8.2/release-2.8.2.log
           if-no-files-found: error
           retention-days: 30
+
+      - name: Configure release tag identity
+        if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Publish GitHub and Gitee releases
         if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
