@@ -229,11 +229,12 @@ func OpenDaily(dir string) (*Recorder, error) {
 	return open(filepath.Join(dir, "packets.sqlite3"), true, recorderQueueLimit)
 }
 
-// At 10,500 records/s, the old 4096 slots cover only 390 ms, less than
-// measured 414–511 ms writer stalls. Keep a finite 780 ms ingress budget,
-// without raising the independent transport capture limit or retrying drops.
-const recorderQueueLimit = 8192
-const recorderCaptureQueueLimit = 4096
+// Keep bounded ingress headroom for measured EVR index/commit stalls.
+// At 10,500 records/s, 32,768 packet slots cover about 3.1 seconds; the
+// independent raw-capture queue covers about 1.56 seconds. Neither queue
+// retries or silently discards records: a full queue remains an explicit error.
+const recorderQueueLimit = 32768
+const recorderCaptureQueueLimit = 16384
 
 func open(path string, daily bool, buffer int) (*Recorder, error) {
 	r := &Recorder{root: path, path: path, daily: daily, sessions: make(map[int64]sessionRecord), ch: make(chan item, buffer), captureSlots: make(chan struct{}, min(buffer, recorderCaptureQueueLimit)), done: make(chan struct{})}
