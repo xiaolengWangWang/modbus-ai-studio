@@ -177,12 +177,24 @@ func (s *evrStore) indexRows(ctx context.Context,c *sql.Conn,name string,rows []
  hash,size,err:=archiveDigest(ctx,filepath.Join(s.dir,name),evrMaxFile);if err!=nil{return err}
  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_files VALUES(?,?,?,?,?,?,?,?,?)",first.FileUID,first.VolumeUID,name,size,result.ValidEnd,result.ValidEnd,len(rows),hash,status);err!=nil{return err}
  if _,err:=c.ExecContext(ctx,"INSERT INTO evr_batches VALUES(?,?,?,?,?,?,?,?)",first.BatchUID,first.FileUID,first.BatchCount,len(rows),first.BatchSHA256,first.RecordOffset,result.ValidEnd,time.Now().UnixMilli());err!=nil{return err}
- stmt,err:=c.PrepareContext(ctx,"INSERT INTO evr_records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");if err!=nil{return err};defer stmt.Close()
- for _,row:=range rows{
-  data,err:=json.Marshal(row);if err!=nil{return err}
-  var session,connection any
-  if m,ok:=meta[row.CaptureUID];ok{session=m.session;connection=m.connection}
-  if _,err:=stmt.ExecContext(ctx,row.CaptureUID,row.FileUID,row.BatchUID,row.Seq,row.RecordOffset,row.FileOffset,row.RecordLen,row.RawLen,row.CapturedAtNS,row.Direction,row.CRC,row.SHA256,session,connection,string(data));err!=nil{return err}
+ // Keep one transaction and the existing row/segment schema. Bound SQL
+ // parameters to 960 (15 columns * 64), including recovery and its savepoint.
+ const chunk = 64
+ const prefix = "INSERT INTO evr_records VALUES "
+ const values = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+ stmt,err:=c.PrepareContext(ctx,prefix+multiValues(values,chunk));if err!=nil{return err};defer stmt.Close()
+ args:=make([]any,0,chunk*15)
+ for offset:=0;offset<len(rows);offset+=chunk{
+  end:=min(offset+chunk,len(rows))
+  args=args[:0]
+  for _,row:=range rows[offset:end]{
+   data,err:=json.Marshal(row);if err!=nil{return err}
+   var session,connection any
+   if m,ok:=meta[row.CaptureUID];ok{session=m.session;connection=m.connection}
+   args=append(args,row.CaptureUID,row.FileUID,row.BatchUID,row.Seq,row.RecordOffset,row.FileOffset,row.RecordLen,row.RawLen,row.CapturedAtNS,row.Direction,row.CRC,row.SHA256,session,connection,string(data))
+  }
+  if end-offset==chunk{_,err=stmt.ExecContext(ctx,args...)}else{_,err=c.ExecContext(ctx,prefix+multiValues(values,end-offset),args...)}
+  if err!=nil{return err}
  }
  return nil
 }
