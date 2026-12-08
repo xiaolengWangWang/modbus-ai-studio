@@ -26,7 +26,8 @@ func TestImportPointsAndSetSlave(t *testing.T) {
 	st := e.wait("按点表读出", func(st stateView) bool {
 		r1, ok1 := rowByName(st, "运行模式")
 		r2, ok2 := rowByName(st, "室外温度")
-		return ok1 && ok2 && r1.Value != "" && r2.Value != ""
+		r3, ok3 := rowByName(st, "二次温差")
+		return ok1 && ok2 && ok3 && r1.Value != "" && r2.Value != "" && r3.Value == "13.2"
 	})
 	if len(st.Tables) != 3 {
 		t.Fatalf("应替换示例的三张读取表：%d 张", len(st.Tables))
