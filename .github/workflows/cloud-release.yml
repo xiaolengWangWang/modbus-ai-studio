@@ -27,12 +27,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Use the main branch for the release tool
+      - name: Stage release summary from the trigger branch and use main
         shell: bash
         run: |
           set -euo pipefail
+          git show "origin/${GITHUB_REF_NAME}:dist/v2.8.2/release-2.8.2-summary.md" > "$RUNNER_TEMP/release-2.8.2-summary.md"
           git switch -C main origin/main
           test "$(git rev-parse HEAD)" = "c976b3d82642ac25a020a663f84b6faa8298de5d"
+          mkdir -p dist/v2.8.2
+          cp "$RUNNER_TEMP/release-2.8.2-summary.md" dist/v2.8.2/release-2.8.2-summary.md
 
       - name: Set up Go
         uses: actions/setup-go@v6
