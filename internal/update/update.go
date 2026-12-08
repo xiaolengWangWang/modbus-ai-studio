@@ -315,21 +315,18 @@ func CacheDir() string {
 // Download 把安装包下载到 dir，下载完按 sum 校验 SHA-256，不一致时删掉文件并报错。
 // 先写到 .part 文件；网络断开、连续 stallTimeout 收不到数据时，隔一会儿用 Range 从断开处接着下，
 // 最多 tries 次。dir 里已有校验通过的同名文件时直接用。progress 不在界面线程调用，total 未知时为 0。
+const maxUpdateDownloadBytes int64 = 512 << 20
+
 func Download(ctx context.Context, a Asset, sum, dir string, progress func(done, total int64)) (string, error) {
 	sum = strings.ToLower(sum)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if decoded, err := hex.DecodeString(sum); err != nil || len(decoded) != sha256.Size { return "", errors.New("更新包缺少有效 SHA-256") }
+	if a.Size < 0 || a.Size > maxUpdateDownloadBytes { return "", errors.New("更新包超过下载容量限制") }
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	final := filepath.Join(dir, filepath.Base(a.Name))
 	part := final + ".part"
-	// 只留这个安装包的文件，别的版本下了一半的删掉
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, e := range entries {
-			if n := e.Name(); n != filepath.Base(final) && n != filepath.Base(part) {
-				os.RemoveAll(filepath.Join(dir, n))
-			}
-		}
-	}
+	// Preserve other files and versions in the caller-provided cache directory.
 	if got, err := fileSum(final); err == nil && got == sum {
 		return final, nil
 	}
@@ -339,9 +336,7 @@ func Download(ctx context.Context, a Asset, sum, dir string, progress func(done,
 	urls := append([]string{a.URL}, a.Mirrors...)
 	var err error
 	for i := 0; i < tries; i++ {
-		if i > 0 && !sleep(ctx, retryDelay) {
-			break
-		}
+		if i > 0 && !sleep(ctx, retryDelay) { return "", ctx.Err() }
 		var retry bool
 		retry, err = downloadOnce(ctx, a, urls[i%len(urls)], part, progress)
 		if err == nil || !retry {
@@ -374,6 +369,7 @@ func downloadOnce(ctx context.Context, a Asset, url, part string, progress func(
 	if fi, err := os.Stat(part); err == nil {
 		have = fi.Size()
 	}
+	if have > maxUpdateDownloadBytes { return false, errors.New("断点文件超过下载容量限制") }
 	attempt, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(attempt, http.MethodGet, url, nil)
@@ -389,11 +385,13 @@ func downloadOnce(ctx context.Context, a Asset, url, part string, progress func(
 		return ctx.Err() == nil, fmt.Errorf("下载失败：%w", err)
 	}
 	defer resp.Body.Close()
+	if resp.ContentLength > maxUpdateDownloadBytes || (resp.StatusCode == http.StatusPartialContent && resp.ContentLength > maxUpdateDownloadBytes-have) { return false, errors.New("更新包超过下载容量限制") }
 	var f *os.File
 	total := a.Size
 	switch resp.StatusCode {
 	case http.StatusPartialContent: // 接着下
-		f, err = os.OpenFile(part, os.O_WRONLY|os.O_APPEND, 0o644)
+		if have <= 0 || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", have)) { return false, errors.New("更新包断点响应与请求不一致") }
+		f, err = os.OpenFile(part, os.O_WRONLY|os.O_APPEND, 0o600)
 	case http.StatusOK: // 服务器不支持 Range，或者是第一次下：从头来
 		have = 0
 		if resp.ContentLength > 0 {
@@ -442,6 +440,7 @@ func downloadOnce(ctx context.Context, a Asset, url, part string, progress func(
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			lastRead.Store(time.Now().UnixNano())
+			if int64(n) > maxUpdateDownloadBytes-done { return false, errors.New("更新包超过下载容量限制") }
 			if _, err := f.Write(buf[:n]); err != nil {
 				return false, err
 			}

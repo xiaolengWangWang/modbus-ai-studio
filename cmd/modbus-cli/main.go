@@ -56,7 +56,7 @@ func cliCapture() devicecapture.Session {
 			path, err = recorder.DefaultPath()
 		}
 		if err == nil {
-			cliRecorder, err = recorder.Open(path)
+			cliRecorder, err = recorder.OpenProduction(path)
 		}
 		if err != nil {
 			fail("打开报文数据库：%v", err)

@@ -35,11 +35,57 @@ func(r *Recorder)accountPipelineFailure(items []item,err error,unknown bool){
   if unknown{r.captureGaps.noteSession(it.session,"COMMIT_UNKNOWN")}else{r.captureGaps.noteSession(it.session,"UNCOMMITTED")}
  }}
 }
-func(r *Recorder)loopEvidencePipeline(){
- tick:=time.NewTicker(150*time.Millisecond);defer tick.Stop()
+// One ready group plus one collector-owned group may be staged ahead of
+// the evidence writer. Each keeps the existing count and 16 MiB bounds.
+// The ingress channel and capture-slot limits are unchanged. The collector
+// never performs disk I/O, and the writer is still the sole ordered evidence
+// writer. A nil group is an idle maintenance request, not a record batch.
+func (r *Recorder) collectEvidenceGroups(ready chan<- []item) {
+ defer close(ready)
+ tick:=time.NewTicker(150*time.Millisecond)
+ defer tick.Stop()
  var batch []item
  bytes:=0
  limit:=evrGroupLimit
+ flush:=func(){
+  if len(batch)==0{return}
+  ready<-batch
+  batch=nil;bytes=0;limit=evrGroupLimit
+ }
+ consume:=func(it item){
+  if it.capture!=nil{<-r.captureSlots}
+  n:=queuedItemBytes(it)
+  if len(batch)>0&&(bytes+n>maxBatchBytes||(it.capture!=nil&&len(batch)>=networkGroupLimit)){flush()}
+  if it.capture!=nil{limit=networkGroupLimit}
+  batch=append(batch,it);bytes+=n
+  if len(batch)>=limit||bytes>=maxBatchBytes{flush()}
+ }
+ for{
+  select{
+  case it,ok:=<-r.ch:
+   if !ok{flush();return}
+   consume(it)
+  case <-tick.C:
+   queued:=len(r.ch)
+   if len(batch)>0&&!canFillEvidenceGroup(len(batch),queued,limit){
+    for i:=0;i<queued;i++{
+     consume(<-r.ch) // sole receiver; snapshot count cannot shrink elsewhere
+     if len(batch)==0{break}
+    }
+    flush()
+   }
+   if len(batch)==0&&len(r.ch)==0{
+    // Do not occupy the collector while a previous group is waiting.
+    // A later tick or final close will retry idle maintenance.
+    select{case ready<-nil:default:}
+   }
+  }
+ }
+}
+
+func(r *Recorder)loopEvidencePipeline(){
+ ready:=make(chan []item,1)
+ go r.collectEvidenceGroups(ready)
  var pending *pendingCompatibility
  failed:=false
  await:=func(){
@@ -55,28 +101,24 @@ func(r *Recorder)loopEvidencePipeline(){
   }
   clear(pending.items);pending=nil
  }
- discard:=func(){
+ discard:=func(batch []item){
   r.accountPipelineFailure(batch,nil,false)
-  clear(batch);batch=nil;bytes=0;limit=evrGroupLimit
+  clear(batch)
  }
- flush:=func(){
-  if len(batch)==0{return}
-  if failed{discard();return}
-  // If the previous writer has already failed, avoid creating more segments.
-  if r.writeErr.Load()!=nil{await();if failed{discard();return}}
+ flush:=func(batch []item){
+  if failed{discard(batch);return}
+  if r.writeErr.Load()!=nil{await();if failed{discard(batch);return}}
   err:=r.evidence.write(context.Background(),batch)
   if err==nil{err=r.evidence.writeNetwork(context.Background(),batch)}
-  // Even when evidence fails, resolve the earlier compatibility transaction
-  // before declaring the pipeline stopped.
+  // Resolve the earlier compatibility transaction even on evidence failure.
   await()
   if err!=nil{
    r.accountPipelineFailure(batch,err,false);failed=true
-   clear(batch);batch=nil;bytes=0;limit=evrGroupLimit;return
+   clear(batch);return
   }
-  if failed{discard();return}
+  if failed{discard(batch);return}
   p:=&pendingCompatibility{items:batch,done:make(chan error,1)}
   pending=p
-  batch=nil;bytes=0;limit=evrGroupLimit
   r.pipelineGroups.Add(1)
   go func(){
    err:=r.commitCompatibility(p.items)
@@ -87,51 +129,29 @@ func(r *Recorder)loopEvidencePipeline(){
    p.done<-err
   }()
  }
- consume:=func(it item){
-  if it.capture!=nil{<-r.captureSlots}
-  if failed{
-   r.accountPipelineFailure([]item{it},nil,false)
-   return
-  }
-  // External segment writers split each type into at most 500 records.
-  // Decoded EVR packets can amortize FULL commits across more segments
-  // during backlog. A group containing capture data uses a separate, smaller bound.
-  n:=queuedItemBytes(it)
-  if len(batch)>0&&(bytes+n>maxBatchBytes||(it.capture!=nil&&len(batch)>=networkGroupLimit)){flush()}
-  if failed{r.accountPipelineFailure([]item{it},nil,false);return}
-  if it.capture!=nil{limit=networkGroupLimit}
-  batch=append(batch,it);bytes+=n
-  if len(batch)>=limit||bytes>=maxBatchBytes{flush()}
- }
- for{
-  select{
-  case it,ok:=<-r.ch:
-   if !ok{
-    flush();await()
-    r.flushCaptureGaps()
-    if r.CaptureGapError()==nil{r.flushCaptureGaps()}
-    if r.autoFault&&!failed{r.finishAutoFaults()}
-    return
-   }
-   consume(it)
-  case <-tick.C:
-   // Coalesce the already queued partial group before a timed commit.
-   // Snapshot the ready count: never wait for future arrivals, and keep
-   // the existing record/byte bounds and FIFO accounting.
-   queued:=len(r.ch)
-   if !failed&&len(batch)>0&&!canFillEvidenceGroup(len(batch),queued,limit){
-    for i:=0;i<queued;i++{
-     consume(<-r.ch) // this loop is the only receiver
-     if failed||len(batch)==0{break}
-    }
-    flush()
-   }else if failed||len(batch)==0{flush()}
-   // When the input queue drains, resolve the last group before finalizing
-   // windows, so a fault never sees only an in-flight compatibility commit.
-   if len(r.ch)==0{await();if r.autoFault&&!failed{r.finishAutoFaults()}}
+ lastMaintenance:=time.Now()
+ for batch:=range ready{
+  if len(batch)==0{
+   // Idle markers are FIFO with earlier groups, so fault windows cannot
+   // observe only their still-in-flight compatibility transaction.
+   await()
+   if r.autoFault&&!failed{r.finishAutoFaults()}
    r.flushCaptureGaps()
+   lastMaintenance=time.Now()
+   continue
+  }
+  flush(batch)
+  if time.Since(lastMaintenance)>=150*time.Millisecond{
+   r.flushCaptureGaps()
+   lastMaintenance=time.Now()
   }
  }
+ // Do not exit early on failure: all accepted ingress/staged records must
+ // be committed, explicitly uncommitted, or accounted as outcome unknown.
+ await()
+ r.flushCaptureGaps()
+ if r.CaptureGapError()==nil{r.flushCaptureGaps()}
+ if r.autoFault&&!failed{r.finishAutoFaults()}
 }
 
 func canFillEvidenceGroup(batch,queued,limit int)bool{return batch>0&&batch<limit&&queued>=limit-batch}

@@ -47,3 +47,28 @@ func TestSynchronousBatchPreflightPreservesBounds(t *testing.T) {
   if got:=synchronousBatchNeedsFlush(tc.count,tc.bytes,tc.next,tc.limit);got!=tc.want{t.Fatalf("preflight %+v: %v",tc,got)}
  }
 }
+
+func TestEvidenceCollectorStagesWhileWriterBusy(t *testing.T){
+ r:=&Recorder{ch:make(chan item,recorderQueueLimit),captureSlots:make(chan struct{},recorderCaptureQueueLimit)}
+ const total=2*evrGroupLimit+100
+ for i:=0;i<total;i++{r.ch<-item{session:int64(i+1)}}
+ close(r.ch)
+ ready:=make(chan []item,1)
+ go r.collectEvidenceGroups(ready)
+ first:=<-ready
+ if len(first)!=evrGroupLimit{t.Fatalf("first group size %d",len(first))}
+ // Simulate the writer holding its first group during a disk stall.
+ // One complete next group can wait; the collector still owns a bounded
+ // remainder. Ingress therefore drains without a compatibility commit.
+ deadline:=time.Now().Add(5*time.Second)
+ for len(r.ch)!=0&&time.Now().Before(deadline){time.Sleep(time.Millisecond)}
+ if len(r.ch)!=0{t.Fatal("collector stopped draining during writer stall")}
+ count:=0
+ check:=func(group []item){
+  if len(group)>evrGroupLimit{t.Fatalf("oversized group %d",len(group))}
+  for _,it:=range group{count++;if it.session!=int64(count){t.Fatalf("order mismatch at %d: %d",count,it.session)}}
+ }
+ check(first)
+ for group:=range ready{check(group)}
+ if count!=total{t.Fatalf("staged records %d want %d",count,total)}
+}

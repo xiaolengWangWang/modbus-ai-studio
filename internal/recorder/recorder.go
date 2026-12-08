@@ -210,7 +210,7 @@ func DefaultPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir = filepath.Join(dir, "ModbusAIStudio")
+	dir = filepath.Join(dir, "ModbusAIStudio", ProductionRecordDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
