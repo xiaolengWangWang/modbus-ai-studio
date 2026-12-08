@@ -3,12 +3,12 @@ name: cloud-release
 on:
   push:
     branches:
-      - release/v2.8.2-cloud
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
-  actions: read
+  actions: write
 
 concurrency:
   group: modbus-ai-studio-v2.8.2-cloud-release
@@ -20,22 +20,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - name: Checkout the exact release source
+      - name: Checkout the exact triggering main commit
         uses: actions/checkout@v5
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Stage release summary from the trigger branch and use main
+      - name: Verify release commit and create local main branch
         shell: bash
         run: |
           set -euo pipefail
-          git show "origin/${GITHUB_REF_NAME}:dist/v2.8.2/release-2.8.2-summary.md" > "$RUNNER_TEMP/release-2.8.2-summary.md"
-          git switch -C main origin/main
-          test "$(git rev-parse HEAD)" = "c976b3d82642ac25a020a663f84b6faa8298de5d"
-          mkdir -p dist/v2.8.2
-          cp "$RUNNER_TEMP/release-2.8.2-summary.md" dist/v2.8.2/release-2.8.2-summary.md
+          git switch -c main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git branch --show-current)" = "main"
+          test -f dist/v2.8.2/release-2.8.2-summary.md
 
       - name: Set up Go
         uses: actions/setup-go@v6
