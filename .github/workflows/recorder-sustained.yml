@@ -1,7 +1,7 @@
 name: Recorder sustained and NETWORK acceptance
 on:
   push:
-    branches: ['fix/v2.8.1-stability', 'fix/audit-v2.8.2-update-safety']
+    branches: ['fix/v2.8.1-stability', 'fix/audit-v2.8.2-update-safety', 'release/v2.8.2-cloud', 'main']
   workflow_dispatch:
 permissions:
   contents: read

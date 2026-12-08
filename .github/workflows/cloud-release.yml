@@ -1,0 +1,93 @@
+name: cloud-release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: modbus-ai-studio-v2.8.2-cloud-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Prepare and publish v2.8.2 in GitHub Actions
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout the exact triggering main commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Verify release commit and create local main branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git switch -c main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git branch --show-current)" = "main"
+          git cat-file -e "$GITHUB_SHA:dist/v2.8.2/release-2.8.2-summary.md"
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Prepare release and verify CI artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: go run ./build/release prepare
+
+      - name: Upload release manifest, checksums and notes
+        uses: actions/upload-artifact@v6
+        with:
+          name: v2.8.2-release-prepared
+          path: |
+            dist/v2.8.2/release-2.8.2.md
+            dist/v2.8.2/release-2.8.2-assets.json
+            dist/v2.8.2/*.sha256
+            dist/v2.8.2/release-2.8.2.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Configure release tag identity
+        if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Publish GitHub and Gitee releases
+        if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${GITEE_TOKEN:-}" ]]; then
+            echo "::error::Missing repository secret GITEE_TOKEN; refusing partial publication."
+            exit 1
+          fi
+          go run ./build/release publish
+
+      - name: Hold public release pending production acceptance
+        if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED != 'true' }}
+        shell: bash
+        run: |
+          {
+            echo "## v2.8.2 cloud release prepared"
+            echo ""
+            echo "Release notes, artifact manifest and SHA-256 files were generated in the cloud."
+            echo "Public Tag/GitHub Release/Gitee Release were intentionally not created."
+            echo "Required repository variable: SQLITE_V160_PRODUCTION_ACCEPTED=true"
+            echo "Required repository secret: GITEE_TOKEN"
+            echo "The variable must only be enabled after SQLite v1.6.0 production-chain and recovery acceptance is documented."
+          } >> "$GITHUB_STEP_SUMMARY"

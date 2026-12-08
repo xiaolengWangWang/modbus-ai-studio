@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS network_packets(
 // A group keeps its existing record/byte bounds. At most two segment
 // preparations run concurrently, so independent file syncs can overlap without
 // increasing ingress capacity, sharing a file writer, or weakening durability.
-const networkPrepareWorkers = 2
+const networkPrepareWorkers = 4
 const networkIndexChunk = 64 // 15 columns * 64 = 960 SQL parameters
 
 type preparedNetworkSegment struct {
