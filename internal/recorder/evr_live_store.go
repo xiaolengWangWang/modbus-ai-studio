@@ -112,7 +112,8 @@ func syncEvidenceDir(dir string)error{
  return errors.Join(f.Sync(),f.Close())
 }
 // Bound decoded-record groups while amortizing durable commits under backlog.
-const evrGroupLimit = 3000
+// Larger evidence groups amortize FULL index commits under sustained load; ingress and byte limits remain bounded.
+const evrGroupLimit = 6000
 // Network groups retain a separate, smaller bound and the 16 MiB pipeline
 // byte budget. Larger groups amortize FULL commits when ingress is backlogged.
 const networkGroupLimit = 2500

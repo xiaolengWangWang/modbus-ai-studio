@@ -499,6 +499,7 @@ const maxBatchBytes = 16 << 20
 // capture may lower the count limit of an already accumulated decoded group.
 func synchronousBatchLimit(evidence,hasCapture bool) int {
 	if evidence && !hasCapture { return evrGroupLimit }
+	if !evidence && !hasCapture { return 1000 }
 	return 500
 }
 
