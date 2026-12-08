@@ -1,7 +1,7 @@
 name: EVR1 evidence throughput acceptance
 on:
   push:
-    branches: ['fix/v2.8.1-stability']
+    branches: ['fix/v2.8.1-stability', 'release/v2.8.2-cloud', 'main']
   workflow_dispatch:
 permissions:
   contents: read
