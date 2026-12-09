@@ -5,18 +5,24 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish GitHub and Gitee releases after preparation
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: write
   actions: write
 
 concurrency:
-  group: modbus-ai-studio-v2.8.2-cloud-release
+  group: modbus-ai-studio-cloud-release
   cancel-in-progress: false
 
 jobs:
   release:
-    name: Prepare and publish v2.8.2 in GitHub Actions
+    name: Prepare and optionally publish in GitHub Actions
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -28,44 +34,68 @@ jobs:
           persist-credentials: true
 
       - name: Verify release commit and create local main branch
+        id: release
+        env:
+          PUBLISH: ${{ inputs.publish }}
         shell: bash
         run: |
           set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
           git switch -c main
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git branch --show-current)" = "main"
-          git cat-file -e "$GITHUB_SHA:dist/v2.8.2/release-2.8.2-summary.md"
+          version=$(sed -nE 's/^var version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' cmd/modbus-ai/main.go)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git show-ref --verify --quiet "refs/tags/v${version}"; then
+            tag_commit=$(git rev-parse "refs/tags/v${version}^{commit}")
+            if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+              if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$PUBLISH" == "true" ]]; then
+                echo "::error::Version v${version} already has a tag on another commit; update the version before publishing."
+                exit 1
+              fi
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "## v${version} tag points to another commit" >> "$GITHUB_STEP_SUMMARY"
+              echo "The version tag points to another commit. Preparation was skipped; update the version for the next release." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          git cat-file -e "$GITHUB_SHA:dist/v${version}/release-${version}-summary.md"
 
       - name: Set up Go
+        if: ${{ steps.release.outputs.skip != 'true' }}
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
       - name: Prepare release and verify CI artifacts
+        if: ${{ steps.release.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: go run ./build/release prepare
 
       - name: Upload release manifest, checksums and notes
+        if: ${{ steps.release.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v6
         with:
-          name: v2.8.2-release-prepared
+          name: v${{ steps.release.outputs.version }}-release-prepared
           path: |
-            dist/v2.8.2/release-2.8.2.md
-            dist/v2.8.2/release-2.8.2-assets.json
-            dist/v2.8.2/*.sha256
-            dist/v2.8.2/release-2.8.2.log
+            dist/v${{ steps.release.outputs.version }}/release-${{ steps.release.outputs.version }}.md
+            dist/v${{ steps.release.outputs.version }}/release-${{ steps.release.outputs.version }}-assets.json
+            dist/v${{ steps.release.outputs.version }}/*.sha256
+            dist/v${{ steps.release.outputs.version }}/release-${{ steps.release.outputs.version }}.log
           if-no-files-found: error
           retention-days: 30
 
       - name: Configure release tag identity
-        if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Publish GitHub and Gitee releases
-        if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -73,21 +103,20 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${GITEE_TOKEN:-}" ]]; then
-            echo "::error::Missing repository secret GITEE_TOKEN; refusing partial publication."
+            echo "::error::Missing repository secret GITEE_TOKEN."
             exit 1
           fi
           go run ./build/release publish
 
-      - name: Hold public release pending production acceptance
-        if: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED != 'true' }}
+      - name: Summarize prepared release
+        if: ${{ steps.release.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish != true) }}
         shell: bash
         run: |
           {
-            echo "## v2.8.2 cloud release prepared"
+            echo "## v${{ steps.release.outputs.version }} cloud release prepared"
             echo ""
             echo "Release notes, artifact manifest and SHA-256 files were generated in the cloud."
             echo "Public Tag/GitHub Release/Gitee Release were intentionally not created."
-            echo "Required repository variable: SQLITE_V160_PRODUCTION_ACCEPTED=true"
             echo "Required repository secret: GITEE_TOKEN"
-            echo "The variable must only be enabled after SQLite v1.6.0 production-chain and recovery acceptance is documented."
+            echo "To publish, manually run this workflow on main with publish=true."
           } >> "$GITHUB_STEP_SUMMARY"
