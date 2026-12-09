@@ -52,6 +52,11 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 项目主页：https://github.com/xiaolengWangWang/modbus-ai-studio
 
 
+### 2.8.3 EVR 证据索引写入优化
+
+- EVR 报文 capture_uid 使用 UUIDv7，改善证据索引写入的局部性；已有 UUIDv4 证据继续兼容。
+- 本机模拟负载结果不代表现场生产验收；最终候选的自动化检查以 CI 记录为准。
+
 ### 2.8.2 SQLite v1.6.0 存储可靠性与安装更新安全整改
 
 - 优化 SQLite v1.6.0 记录写入、组提交与持续压力场景下的性能和可靠性；专项压力测试达到每秒万条以上，测试窗口内零拒收。

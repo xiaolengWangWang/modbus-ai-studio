@@ -438,7 +438,7 @@ func queryColumns(query func(string, ...any) (*sql.Rows, error), table string) (
 func (r *Recorder) Record(session int64, p modbus.Packet) error {
 	p.Raw = bytes.Clone(p.Raw)
 	it:=item{session:session,p:p}
-	if r.evidence!=nil&&len(p.Raw)>0 { it.evidenceUID=newEvidenceUID();if it.p.Time.IsZero(){it.p.Time=time.Now()} }
+	if r.evidence!=nil&&len(p.Raw)>0 { it.evidenceUID=newDecodedEvidenceUID();if it.p.Time.IsZero(){it.p.Time=time.Now()} }
 	return r.enqueue(it)
 }
 

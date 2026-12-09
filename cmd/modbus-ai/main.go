@@ -20,7 +20,7 @@ import (
 )
 
 // version 在打包时用 -ldflags "-X main.version=…" 覆盖。
-var version = "2.8.2"
+var version = "2.8.3"
 
 type logWriter struct {
 	store *appstore.Store
