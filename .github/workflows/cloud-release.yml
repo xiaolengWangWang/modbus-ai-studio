@@ -64,7 +64,7 @@ jobs:
           git cat-file -e "$GITHUB_SHA:dist/v${version}/release-${version}-summary.md"
 
       - name: Enforce SQLite v1.6.0 production acceptance before publication
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
         env:
           SQLITE_V160_PRODUCTION_ACCEPTED: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED }}
         shell: bash
@@ -101,13 +101,13 @@ jobs:
           retention-days: 30
 
       - name: Configure release tag identity
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Publish GitHub and Gitee releases
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
