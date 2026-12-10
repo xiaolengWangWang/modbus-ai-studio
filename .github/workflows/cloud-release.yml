@@ -107,7 +107,7 @@ jobs:
 
       - name: Upload release manifest, checksums and notes
         if: ${{ steps.release.outputs.skip != 'true' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: v${{ steps.release.outputs.version }}-release-prepared
           path: |

@@ -58,7 +58,7 @@ jobs:
           fi
       - name: Upload Intel macOS snapshots
         if: always() && runner.os == 'macOS' && runner.arch == 'X64'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: macos-snapshots-${{ runner.arch }}
           path: ${{ runner.temp }}/snapshots
@@ -72,7 +72,7 @@ jobs:
           go test -vet=off -count=1 -timeout 25m ./...
       - name: Upload Windows snapshots
         if: always() && runner.os == 'Windows'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: windows-snapshots
           path: ${{ runner.temp }}/snapshots
@@ -114,7 +114,7 @@ jobs:
           bash build/test-ui-shard.sh "${{ matrix.shard }}" "${{ matrix.total }}"
       - name: Upload UI screenshots and test manifest
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ui-snapshots-${{ matrix.os }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/snapshots
