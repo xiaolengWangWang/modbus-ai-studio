@@ -20,6 +20,13 @@ func TestEVRLiveIndexAndRecovery(t *testing.T){
  s,err:=openEVRStore(root);if err!=nil{t.Fatal(err)};defer s.db.Close()
  var n int
  if err:=s.db.QueryRow("SELECT count(*) FROM evr_records WHERE session_id=?",id).Scan(&n);err!=nil||n!=3{t.Fatalf("records %d %v",n,err)}
+ if err := s.db.QueryRow("SELECT count(*) FROM evr_records WHERE session_id=? AND substr(capture_uid,15,1)='7' AND substr(capture_uid,20,1) IN ('8','9','a','b')", id).Scan(&n); err != nil || n != 3 {
+  t.Fatalf("UUIDv7 records %d %v", n, err)
+ }
+ var indexedFiles int
+ if err := s.db.QueryRow("SELECT count(*) FROM evr_files").Scan(&indexedFiles); err != nil || indexedFiles < 1 {
+  t.Fatalf("indexed files %d %v", indexedFiles, err)
+ }
  // Simulate file Sync before index commit, then scan original identifiers.
  file,batch,capture:=newEvidenceUID(),newEvidenceUID(),newEvidenceUID()
  path:=filepath.Join(s.dir,file.String()+".mbraw")
@@ -27,8 +34,14 @@ func TestEVRLiveIndexAndRecovery(t *testing.T){
  if err:=writeEvidenceBytes(f,evrHeader(s.volume,file,123));err!=nil{t.Fatal(err)}
  if err:=evrWriteBatchRecord(f,batch,capture,1,456,2,0,1,[]byte{7,8});err!=nil{t.Fatal(err)}
  if err:=f.Sync();err!=nil{t.Fatal(err)};if err:=f.Close();err!=nil{t.Fatal(err)}
- rep,err:=s.recover(ctx);if err!=nil||rep.Recovered!=1{t.Fatalf("recovery %+v %v",rep,err)}
- rep,err=s.recover(ctx);if err!=nil||rep.Recovered!=0{t.Fatalf("repeat %+v %v",rep,err)}
+ rep, err := s.recover(ctx)
+ if err != nil || rep != (EVRRecoveryReport{Indexed: indexedFiles, Recovered: 1}) {
+  t.Fatalf("recovery %+v %v", rep, err)
+ }
+ rep, err = s.recover(ctx)
+ if err != nil || rep != (EVRRecoveryReport{Indexed: indexedFiles + 1}) {
+  t.Fatalf("repeat %+v %v", rep, err)
+ }
  if err:=s.db.QueryRow("SELECT count(*) FROM evr_records WHERE capture_uid=? AND session_id IS NULL",capture.String()).Scan(&n);err!=nil||n!=1{t.Fatalf("orphan %d %v",n,err)}
  if err:=os.Remove(path);err!=nil{t.Fatal(err)}
  rep,err=s.recover(ctx);if err!=nil||rep.Quarantined!=1{t.Fatalf("missing %+v %v",rep,err)}

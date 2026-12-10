@@ -11,6 +11,11 @@ on:
         type: boolean
         required: true
         default: false
+      windows_debug:
+        description: Publish v2.8.3 as a Windows-only debug build
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: write
@@ -37,6 +42,7 @@ jobs:
         id: release
         env:
           PUBLISH: ${{ inputs.publish }}
+          WINDOWS_DEBUG: ${{ inputs.windows_debug }}
         shell: bash
         run: |
           set -euo pipefail
@@ -47,6 +53,17 @@ jobs:
           version=$(sed -nE 's/^var version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' cmd/modbus-ai/main.go)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          mode=full
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$WINDOWS_DEBUG" == "true" ]]; then
+            if [[ "$version" != "2.8.3" ]]; then
+              echo "::error::The Windows debug release exception is restricted to v2.8.3."
+              exit 1
+            fi
+            mode=windows_debug
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "Release mode: $mode"
+          echo "Release mode: $mode" >> "$GITHUB_STEP_SUMMARY"
           if git show-ref --verify --quiet "refs/tags/v${version}"; then
             tag_commit=$(git rev-parse "refs/tags/v${version}^{commit}")
             if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
@@ -64,7 +81,7 @@ jobs:
           git cat-file -e "$GITHUB_SHA:dist/v${version}/release-${version}-summary.md"
 
       - name: Enforce SQLite v1.6.0 production acceptance before publication
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && steps.release.outputs.mode != 'windows_debug' }}
         env:
           SQLITE_V160_PRODUCTION_ACCEPTED: ${{ vars.SQLITE_V160_PRODUCTION_ACCEPTED }}
         shell: bash
@@ -85,6 +102,7 @@ jobs:
         if: ${{ steps.release.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODBUS_RELEASE_WINDOWS_ONLY: ${{ steps.release.outputs.mode == 'windows_debug' && '1' || '0' }}
         run: go run ./build/release prepare
 
       - name: Upload release manifest, checksums and notes
@@ -101,16 +119,17 @@ jobs:
           retention-days: 30
 
       - name: Configure release tag identity
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && (steps.release.outputs.mode == 'windows_debug' || vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true') }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Publish GitHub and Gitee releases
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && (steps.release.outputs.mode == 'windows_debug' || vars.SQLITE_V160_PRODUCTION_ACCEPTED == 'true') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          MODBUS_RELEASE_WINDOWS_ONLY: ${{ steps.release.outputs.mode == 'windows_debug' && '1' || '0' }}
         shell: bash
         run: |
           set -euo pipefail

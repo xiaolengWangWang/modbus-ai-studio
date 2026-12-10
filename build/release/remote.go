@@ -306,10 +306,12 @@ func (r *release) waitCI(ctx context.Context, gh *api, head string) (run, error)
 	for {
 		var test, pkg *run
 		if err := retry(ctx, r.log, "查询 CI", func() (err error) {
-			if test, err = latestRun(ctx, gh, "test.yml", head); err != nil {
-				return err
+			if !r.windowsOnly {
+				if test, err = latestRun(ctx, gh, "test.yml", head); err != nil {
+					return err
+				}
 			}
-			pkg, err = latestRun(ctx, gh, "package.yml", head)
+			pkg, err = latestRun(ctx, gh, r.packageWorkflow(), head)
 			return err
 		}); err != nil {
 			return run{}, err
@@ -327,9 +329,13 @@ func (r *release) waitCI(ctx context.Context, gh *api, head string) (run, error)
 			r.log.Print(s)
 			last = s
 		}
-		testOK, err := settle("测试", test)
-		if err != nil {
-			return run{}, err
+		testOK := r.windowsOnly
+		if !r.windowsOnly {
+			var err error
+			testOK, err = settle("测试", test)
+			if err != nil {
+				return run{}, err
+			}
 		}
 		pkgOK, err := settle("打包", pkg)
 		if err != nil {
@@ -347,8 +353,15 @@ func (r *release) waitCI(ctx context.Context, gh *api, head string) (run, error)
 }
 
 func (r *release) dispatchPackage(ctx context.Context, gh *api) error {
-	return gh.call(ctx, "POST", "/actions/workflows/package.yml/dispatches",
+	return gh.call(ctx, "POST", "/actions/workflows/"+r.packageWorkflow()+"/dispatches",
 		map[string]any{"ref": r.branch, "inputs": map[string]string{"version": r.version}}, nil)
+}
+
+func (r *release) packageWorkflow() string {
+	if r.windowsOnly {
+		return "package-windows.yml"
+	}
+	return "package.yml"
 }
 
 func (r *release) artifactNames() []string {

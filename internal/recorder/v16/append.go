@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Session contains stable correlation metadata for a Modbus recording session.
@@ -48,17 +49,25 @@ func (s *Store) AppendBatch(ctx context.Context, session Session, events []Event
 	var protocol, target, config string
 	if err = tx.QueryRowContext(ctx, "SELECT id,protocol,target,config_json,started_at FROM sessions WHERE session_uid=?",session.UID).Scan(&id,&protocol,&target,&config,&started); err != nil { return err }
 	if protocol != "modbus" || target != session.Target || config != session.ConfigJSON || started != session.StartedAt { return errors.New("session metadata mismatch") }
-	for i,e := range events {
+	eventStmt, err := tx.PrepareContext(ctx, "INSERT INTO events(session_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES(?,?,?,?,?,?,?,?,?)")
+	if err != nil { return err }
+	defer eventStmt.Close()
+	payloadArgs := make([]any, 0, len(events)*2)
+	for i, e := range events {
 		if e.Status == "" { e.Status = "SUCCESS" }
 		if e.MetaJSON == "" { e.MetaJSON = "{}" }
 		var rtt sql.NullInt64
 		if e.RTTUS != nil { rtt = sql.NullInt64{Int64:*e.RTTUS,Valid:true} }
-		res,err := tx.ExecContext(ctx,"INSERT INTO events(session_id,request_id,direction,status,created_at,rtt_us,payload_len,summary,meta_json) VALUES(?,?,?,?,?,?,?,?,?)",id,e.RequestID,e.Direction,e.Status,e.CreatedAt,rtt,len(e.Raw),e.Summary,e.MetaJSON)
-		if err != nil { return fmt.Errorf("event %d: %w",i,err) }
-		eventID,err := res.LastInsertId()
+		res, err := eventStmt.ExecContext(ctx, id, e.RequestID, e.Direction, e.Status, e.CreatedAt, rtt, len(e.Raw), e.Summary, e.MetaJSON)
+		if err != nil { return fmt.Errorf("event %d: %w", i, err) }
+		eventID, err := res.LastInsertId()
 		if err != nil { return err }
-		if len(e.Raw)>0 {
-			if _,err = tx.ExecContext(ctx,"INSERT INTO event_payloads(event_id,raw_bytes) VALUES(?,?)",eventID,e.Raw); err != nil { return err }
+		if len(e.Raw) > 0 { payloadArgs = append(payloadArgs, eventID, e.Raw) }
+	}
+	if len(payloadArgs) > 0 {
+		values := strings.TrimSuffix(strings.Repeat("(?,?),", len(payloadArgs)/2), ",")
+		if _, err := tx.ExecContext(ctx, "INSERT INTO event_payloads(event_id,raw_bytes) VALUES "+values, payloadArgs...); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

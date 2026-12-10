@@ -15,6 +15,7 @@ import (
  "path/filepath"
  "time"
 
+ "github.com/google/uuid"
 )
 
 const evrMaxPayload=64<<20
@@ -35,6 +36,15 @@ func newEvidenceUID() EvidenceUID{
  var u EvidenceUID
  rand.Read(u[:]);u[6]=u[6]&15|64;u[8]=u[8]&63|128
  return u
+}
+// newDecodedEvidenceUID uses time-ordered keys for SQLite index locality.
+// The ID reflects generation time, while the packet carries its own capture time.
+func newDecodedEvidenceUID() EvidenceUID {
+ u, err := uuid.NewV7()
+ if err != nil {
+  return newEvidenceUID()
+ }
+ return EvidenceUID(u)
 }
 func legacyEvidenceUID(s string)EvidenceUID{
  h:=sha256.Sum256([]byte(s));var u EvidenceUID;copy(u[:],h[:16])

@@ -23,7 +23,9 @@ if grep -q E-Safe "$MANUAL" || ! grep -q "modbus-cli $VERSION" "$MANUAL"; then
 	echo "$MANUAL 不是明文说明（被加密软件加密了？），停止打包"; exit 1
 fi
 
-for TARGET in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+TARGETS='windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64'
+[ "${CLI_WINDOWS_ONLY:-0}" = 1 ] && TARGETS='windows/amd64'
+for TARGET in $TARGETS; do
 	GOOS=${TARGET%/*}
 	GOARCH=${TARGET#*/}
 	SYS=$GOOS

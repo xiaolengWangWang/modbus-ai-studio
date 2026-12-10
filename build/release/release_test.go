@@ -898,6 +898,90 @@ func TestDispatchPackageUsesMaintenanceBranch(t *testing.T) {
 	}
 }
 
+func TestWindowsOnlyUsesDedicatedWorkflow(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	var dispatch bool
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requested = append(requested, req.URL.Path)
+		switch req.URL.Path {
+		case "/actions/workflows/package-windows.yml/runs":
+			if req.URL.Query().Get("head_sha") != head {
+				t.Error("wrong commit filter")
+			}
+			io.WriteString(w, `{"workflow_runs":[{"id":42,"status":"completed","conclusion":"success"}]}`)
+		case "/actions/workflows/package-windows.yml/dispatches":
+			var body struct {
+				Ref    string            `json:"ref"`
+				Inputs map[string]string `json:"inputs"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if body.Ref != "main" || body.Inputs["version"] != "2.8.3" {
+				t.Errorf("dispatch: %+v", body)
+			}
+			dispatch = true
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected workflow request: %s", req.URL.Path)
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	r := testRelease(t, "2.8.3")
+	r.branch, r.windowsOnly = "main", true
+	if err := r.dispatchPackage(context.Background(), &api{base: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := r.waitCI(context.Background(), &api{base: srv.URL}, head)
+	if err != nil || run.ID != 42 || !dispatch {
+		t.Fatalf("run=%+v dispatch=%v error=%v requests=%v", run, dispatch, err, requested)
+	}
+}
+
+func TestWindowsOnlyRejectsFailedDedicatedWorkflow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/actions/workflows/package-windows.yml/runs" {
+			t.Errorf("unexpected request: %s", req.URL.Path)
+			http.NotFound(w, req)
+			return
+		}
+		io.WriteString(w, `{"workflow_runs":[{"id":42,"status":"completed","conclusion":"failure"}]}`)
+	}))
+	defer srv.Close()
+	r := testRelease(t, "2.8.3")
+	r.windowsOnly = true
+	if _, err := r.waitCI(context.Background(), &api{base: srv.URL}, strings.Repeat("a", 40)); err == nil {
+		t.Fatal("accepted failed Windows workflow")
+	}
+}
+
+func TestNormalWaitCIRequiresBothWorkflows(t *testing.T) {
+	var seenTest, seenPackage bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/actions/workflows/test.yml/runs":
+			seenTest = true
+		case "/actions/workflows/package.yml/runs":
+			seenPackage = true
+		default:
+			t.Errorf("unexpected request: %s", req.URL.Path)
+			http.NotFound(w, req)
+			return
+		}
+		io.WriteString(w, `{"workflow_runs":[{"id":1,"status":"completed","conclusion":"success"}]}`)
+	}))
+	defer srv.Close()
+	r := testRelease(t, "2.8.3")
+	if _, err := r.waitCI(context.Background(), &api{base: srv.URL}, strings.Repeat("a", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if !seenTest || !seenPackage {
+		t.Fatalf("test=%v package=%v", seenTest, seenPackage)
+	}
+}
+
 func TestGiteeBranchRef(t *testing.T) {
 	r := testRelease(t, "2.0.1")
 	r.branch = "maintenance/v2.0"
