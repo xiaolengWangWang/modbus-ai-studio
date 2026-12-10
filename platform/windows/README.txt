@@ -30,7 +30,7 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
   “历史记录”可选择文件查看；这些都是标准 SQLite 3 文件，也可用 SQLite 管理工具打开。
   异常收发另存在 anomalies 表，请求帧和收到的字节成对，历史记录的“异常报文”页查看。
 
-命令行工具 modbus-cli（单独的包：发布页里的 modbus-cli-x.y.z-windows-x64.zip，另有 macOS、Linux 的包）
+命令行工具 modbus-cli（在发布页提供独立 CLI 包的版本中，另行下载相应系统的包）
   解压后在命令行运行 modbus-cli.exe，和本程序用同一套通信核心。加 -json 时每条命令输出一个 JSON 对象，
   方便脚本和 AI 调用；选项写在命令前面。退出码 0 成功，1 通信失败或回读不符，2 命令写错。
   modbus-cli [选项] read  <地址> <数量>   读寄存器（-type / -order / -scale 换算工程值）；-fc 1 读线圈、-fc 2 读离散输入
@@ -52,10 +52,11 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 项目主页：https://github.com/xiaolengWangWang/modbus-ai-studio
 
 
-### 2.8.3 EVR 证据索引写入优化
+### 2.8.3 Windows x64 调试版
 
-- EVR 报文 capture_uid 使用 UUIDv7，改善证据索引写入的局部性；已有 UUIDv4 证据继续兼容。
-- 本机模拟负载结果不代表现场生产验收；最终候选的自动化检查以 CI 记录为准。
+- 本次提供标准版和兼容版两个 Windows x64 桌面包，面向 Modbus 设备通信调试。
+- EVR 报文 capture_uid 使用 UUIDv7，已有 UUIDv4 证据继续兼容；SQLite v1.6.0 复用 SQL 语句并批量写入原始报文。
+- 当前代码在 Windows 上进行 120 秒模拟负载测试：投递 1,260,000 条，入库 1,215,683 条，原始数据回读一致；入库速率为 10,128.8 条/秒，拒收 44,317 条。零拒收指标未达到，模拟结果不代表现场生产验收通过。
 
 ### 2.8.2 SQLite v1.6.0 存储可靠性与安装更新安全整改
 

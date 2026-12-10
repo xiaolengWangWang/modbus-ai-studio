@@ -1,0 +1,80 @@
+name: package-windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the v prefix
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Check the release version
+        shell: bash
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          grep -F "var version = \"$VERSION\"" cmd/modbus-ai/main.go
+      - name: Install Windows cross compiler
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          packages=(gcc-mingw-w64-x86-64-win32 zip p7zip-full)
+          if ! sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"; then
+            sudo apt-get "${apt_options[@]}" update
+            sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"
+          fi
+      - name: Package Windows desktop
+        run: sh build/windows.sh
+      - name: Package Windows CLI for smoke
+        env:
+          CLI_WINDOWS_ONLY: '1'
+        run: sh build/cli.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installers-Linux
+          path: |
+            dist/v${{ inputs.version }}/ModbusAIStudio-*-Windows-x64.zip
+            dist/v${{ inputs.version }}/ModbusAIStudio-*-Windows-x64-Compat.zip
+            dist/v${{ inputs.version }}/modbus-cli-*-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: installers-Linux
+          path: dist/v${{ inputs.version }}
+      - name: Test recorder and CLI on Windows
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: go test -count=1 ./internal/recorder/... ./cmd/modbus-cli
+      - name: Smoke Windows packages
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: sh build/smoke.sh
