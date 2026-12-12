@@ -723,5 +723,17 @@ func TestRegisterProbeTabIsolationBadgeAndPointsSync(t *testing.T) {
 		if !strings.Contains(probePanelText(ws), "40001–40004") {
 			t.Fatalf("probe panel missing completed result: %s", probePanelText(ws))
 		}
+		outer := ws.probePanel.root.(*fyne.Container)
+		scroll := ws.probePanel.scroll
+		outer.Resize(fyne.NewSize(300, 140))
+		actions := ws.probePanel.actions
+		if actions.Position().Y+actions.Size().Height > scroll.Content.MinSize().Height+1 {
+			t.Errorf("wrapped probe panel actions exceed scroll extent: bottom=%.1f, extent=%.1f",
+				actions.Position().Y+actions.Size().Height, scroll.Content.MinSize().Height)
+		}
+		scroll.ScrollToBottom()
+		if scroll.Offset.Y <= 0 {
+			t.Error("narrow probe panel cannot scroll to wrapped result actions")
+		}
 	})
 }

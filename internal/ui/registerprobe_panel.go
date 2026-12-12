@@ -18,7 +18,6 @@ type registerProbePanel struct {
 	ws *Workspace
 
 	root          fyne.CanvasObject
-	header        *fyne.Container
 	controls      *fyne.Container
 	scroll        *container.Scroll
 	body          *fyne.Container
@@ -119,7 +118,7 @@ func newRegisterProbePanel(ws *Workspace) *registerProbePanel {
 	p.prog = widget.NewProgressBar()
 	p.runStatus = widget.NewLabel("")
 	p.runStatus.Wrapping = fyne.TextWrapWord
-	p.runBox = container.NewVBox(widget.NewSeparator(), p.runTitle, p.runTarget, p.prog, p.runStatus)
+	p.runBox = container.New(toolbarLayout{}, widget.NewSeparator(), p.runTitle, p.runTarget, p.prog, p.runStatus)
 	p.runBox.Hide()
 
 	p.resultHeading = widget.NewLabel("")
@@ -129,17 +128,16 @@ func newRegisterProbePanel(ws *Workspace) *registerProbePanel {
 	p.summary.Wrapping = fyne.TextWrapWord
 	p.resultText = widget.NewLabel("")
 	p.resultText.Wrapping = fyne.TextWrapWord
-	p.resultBox = container.NewVBox(widget.NewSeparator(), p.resultHeading, p.summary, p.resultText)
+	p.resultBox = container.New(toolbarLayout{}, widget.NewSeparator(), p.resultHeading, p.summary, p.resultText)
 	p.resultBox.Hide()
 
 	p.actions = container.New(flowLayout{})
 	p.actions.Hide()
 
-	p.header = container.New(toolbarLayout{}, p.controls)
-	p.body = container.NewVBox(p.preview, p.errLbl, p.runBox, p.resultBox)
-	p.scroll = container.NewVScroll(p.body)
-	p.scroll.SetMinSize(fyne.NewSize(1, 32))
-	p.root = container.New(panelLayout{header: p.header}, p.header, p.scroll, p.actions)
+	// 窄窗折行时把参数栏、说明、进度/结果与操作栏统一放进 wrappingScrollLayout，避免压没滚动区或裁切按钮。
+	p.body = container.New(toolbarLayout{}, p.controls, p.preview, p.errLbl, p.runBox, p.resultBox, p.actions)
+	p.root = newWrappingScroll(p.body)
+	p.scroll = p.root.(*fyne.Container).Layout.(wrappingScrollLayout).scroll
 
 	p.syncFromWorkspace()
 	return p
@@ -320,6 +318,13 @@ func (p *registerProbePanel) refreshValidation() {
 		}
 	}
 	p.preview.Refresh()
+	p.relayout()
+}
+
+func (p *registerProbePanel) relayout() {
+	if p.root != nil && p.root.Size().Width > 0 {
+		p.root.Refresh()
+	}
 }
 
 func (p *registerProbePanel) setError(msg string) {
@@ -329,6 +334,7 @@ func (p *registerProbePanel) setError(msg string) {
 	} else {
 		p.errLbl.Show()
 	}
+	p.relayout()
 }
 
 func (p *registerProbePanel) start() {
@@ -370,18 +376,20 @@ func (p *registerProbePanel) showRunning(title string, d readDef, total int, ini
 	p.applyControlStates()
 	p.stopBtn.Enable()
 	p.stopBtn.Show()
-	p.scroll.ScrollToTop()
 	p.updateTabTitle()
 	p.root.Refresh()
+	p.scroll.ScrollToTop()
 }
 
 func (p *registerProbePanel) updateProgress(n int, status string) {
 	p.prog.SetValue(float64(n))
 	p.runStatus.SetText(status)
+	p.relayout()
 }
 
 func (p *registerProbePanel) updateStatus(status string) {
 	p.runStatus.SetText(status)
+	p.relayout()
 }
 
 func (p *registerProbePanel) finishRunning() {
@@ -412,7 +420,6 @@ func (p *registerProbePanel) showResult(d readDef, out probeOutput, buttons []fy
 		p.actions.Hide()
 	}
 	p.actions.Refresh()
-	p.scroll.ScrollToTop()
 	if reveal {
 		p.ws.revealProbeTab()
 	}
@@ -425,6 +432,7 @@ func (p *registerProbePanel) showResult(d readDef, out probeOutput, buttons []fy
 	}
 	p.updateTabTitle()
 	p.root.Refresh()
+	p.scroll.ScrollToTop()
 }
 
 func (p *registerProbePanel) clearUnseen() {
