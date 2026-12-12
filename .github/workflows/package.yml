@@ -55,7 +55,7 @@ jobs:
         if: runner.os == 'macOS'
         run: sh build/macos.sh
       - name: Upload installers for release verification
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: installers-${{ runner.os }}
           path: |

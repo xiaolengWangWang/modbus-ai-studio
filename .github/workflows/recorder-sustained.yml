@@ -43,7 +43,7 @@ jobs:
         run: |
           set -o pipefail
           go test -v -count=1 -timeout 10m -run '^${{ matrix.test }}$' ./internal/recorder | tee sustained.txt
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: sustained-${{ matrix.mode }}
@@ -69,7 +69,7 @@ jobs:
           set -o pipefail
           # All three independent runs must pass, not just a successful retry.
           go test -v -count=3 -timeout 8m -run '^TestNetworkThroughputAcceptance$' ./internal/recorder | tee network.txt
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: network-throughput
