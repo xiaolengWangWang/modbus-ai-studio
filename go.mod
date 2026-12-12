@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	fyne.io/fyne/v2 v2.8.1
-	github.com/go-text/typesetting v0.3.4
+	github.com/go-text/typesetting v0.3.5
 	github.com/google/uuid v1.6.0
 	go.bug.st/serial v1.6.4
 	golang.org/x/sys v0.49.0
