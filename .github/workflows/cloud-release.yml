@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish GitHub and Gitee releases after preparation
+        description: Publish the GitHub release only after preparation (do not publish to Gitee)
         type: boolean
         required: true
         default: false
@@ -112,20 +112,141 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Publish GitHub and Gitee releases
+      - name: Publish GitHub release only
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          MODBUS_RELEASE_WINDOWS_ONLY: ${{ steps.release.outputs.mode == 'windows_debug' && '1' || '0' }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${GITEE_TOKEN:-}" ]]; then
-            echo "::error::Missing repository secret GITEE_TOKEN."
+          version="${{ steps.release.outputs.version }}"
+          tag="v${version}"
+          manifest="dist/v${version}/release-${version}-assets.json"
+          notes="dist/v${version}/release-${version}.md"
+          test -s "$manifest"
+          test -s "$notes"
+
+          commit="$(jq -r '.commit // empty' "$manifest")"
+          if [[ "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release manifest commit does not match this workflow commit."
             exit 1
           fi
-          go run ./build/release publish
+
+          mapfile -t asset_names < <(jq -r '.assets[].name' "$manifest")
+          if (("${#asset_names[@]}" == 0)); then
+            echo "::error::Release manifest contains no assets."
+            exit 1
+          fi
+
+          # Recheck every local file against the prepared manifest before publishing.
+          for name in "${asset_names[@]}"; do
+            file="dist/v${version}/$name"
+            test -f "$file"
+            expected_size="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .size' "$manifest")"
+            expected_sha="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .sha256' "$manifest")"
+            actual_size="$(stat -c '%s' "$file")"
+            actual_sha="$(sha256sum "$file" | awk '{print $1}')"
+            if [[ "$actual_size" != "$expected_size" || "$actual_sha" != "$expected_sha" ]]; then
+              echo "::error::Local asset verification failed: $name"
+              exit 1
+            fi
+          done
+
+          # Create or verify the annotated tag on the exact packaged commit.
+          remote_refs="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" || true)"
+          tag_commit="$(awk -v ref="refs/tags/$tag^{}" '$2 == ref {print $1}' <<< "$remote_refs")"
+          if [[ -z "$tag_commit" ]]; then
+            tag_commit="$(awk -v ref="refs/tags/$tag" '$2 == ref {print $1}' <<< "$remote_refs")"
+          fi
+          if [[ -n "$tag_commit" ]]; then
+            if [[ "$tag_commit" != "$commit" ]]; then
+              echo "::error::Remote tag $tag points to $tag_commit, expected $commit."
+              exit 1
+            fi
+          else
+            git tag -a "$tag" -m "Modbus AI Studio $version" "$commit"
+            git push origin "refs/tags/$tag"
+          fi
+
+          # Create a draft first; upload and verify every asset before making it public.
+          release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null || true)"
+          if [[ -z "$release_json" ]]; then
+            release_json="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$tag" \
+              -f name="Modbus AI Studio $version" \
+              -f body="$(cat "$notes")" \
+              -f target_commitish="$commit" \
+              -F draft=true -F prerelease=false)"
+          fi
+          release_id="$(jq -r '.id // empty' <<< "$release_json")"
+          if [[ -z "$release_id" ]]; then
+            echo "::error::Could not create or find GitHub release $tag."
+            exit 1
+          fi
+
+          existing_body="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.body // ""')"
+          if [[ "$existing_body" != "$(cat "$notes")" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              -f body="$(cat "$notes")" >/dev/null
+          fi
+
+          for name in "${asset_names[@]}"; do
+            file="dist/v${version}/$name"
+            assets_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100")"
+            existing_id="$(jq -r --arg name "$name" '[.[] | select(.name == $name)][0].id // empty' <<< "$assets_json")"
+            if [[ -n "$existing_id" ]]; then
+              expected_size="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .size' "$manifest")"
+              expected_sha="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .sha256' "$manifest")"
+              existing_size="$(jq -r --arg name "$name" '[.[] | select(.name == $name)][0].size' <<< "$assets_json")"
+              existing_sha="$(jq -r --arg name "$name" '[.[] | select(.name == $name)][0].digest // empty' <<< "$assets_json")"
+              if [[ "$existing_size" == "$expected_size" && "$existing_sha" == "sha256:$expected_sha" ]]; then
+                continue
+              fi
+              is_draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.draft')"
+              if [[ "$is_draft" != "true" ]]; then
+                echo "::error::Published release has a mismatched asset: $name"
+                exit 1
+              fi
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$existing_id" >/dev/null
+            fi
+            gh release upload "$tag" "$file"
+          done
+
+          # Verify the complete GitHub asset set and GitHub-computed SHA-256 digests.
+          assets_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100")"
+          actual_count="$(jq 'length' <<< "$assets_json")"
+          if [[ "$actual_count" != "${#asset_names[@]}" ]]; then
+            echo "::error::GitHub release has $actual_count assets; expected ${#asset_names[@]}."
+            exit 1
+          fi
+          for name in "${asset_names[@]}"; do
+            expected_size="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .size' "$manifest")"
+            expected_sha="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .sha256' "$manifest")"
+            actual_size="$(jq -r --arg name "$name" '[.[] | select(.name == $name)][0].size // empty' <<< "$assets_json")"
+            actual_sha="$(jq -r --arg name "$name" '[.[] | select(.name == $name)][0].digest // empty' <<< "$assets_json")"
+            if [[ "$actual_size" != "$expected_size" || "$actual_sha" != "sha256:$expected_sha" ]]; then
+              echo "::error::GitHub asset verification failed: $name"
+              exit 1
+            fi
+          done
+
+          is_draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.draft')"
+          if [[ "$is_draft" == "true" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              -F draft=false -F prerelease=false -f make_latest=true >/dev/null
+          fi
+          latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')"
+          if [[ "$latest_tag" != "$tag" ]]; then
+            echo "::error::GitHub latest release is $latest_tag, expected $tag."
+            exit 1
+          fi
+
+          {
+            echo "## GitHub Release $tag published"
+            echo ""
+            echo "Gitee was intentionally not published."
+            echo "All release assets were verified against the prepared SHA-256 manifest."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Summarize prepared release
         if: ${{ steps.release.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish != true) }}
@@ -135,7 +256,7 @@ jobs:
             echo "## v${{ steps.release.outputs.version }} cloud release prepared"
             echo ""
             echo "Release notes, artifact manifest and SHA-256 files were generated in the cloud."
-            echo "Public Tag/GitHub Release/Gitee Release were intentionally not created."
-            echo "Required repository secret: GITEE_TOKEN"
-            echo "To publish, manually run this workflow on main with publish=true."
+            echo "Public Tag and GitHub Release were intentionally not created."
+            echo "Gitee is not part of this release workflow."
+            echo "To publish GitHub only, manually run this workflow on main with publish=true."
           } >> "$GITHUB_STEP_SUMMARY"
