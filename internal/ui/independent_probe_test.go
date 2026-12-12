@@ -143,7 +143,7 @@ func TestIndependentPointProbeKeepsMainSessionAndContinuesPastDisconnects(t *tes
 		if primary.lost != nil || len(primary.losses) != 0 || primary.reconnects != 0 {
 			t.Errorf("检测断线不能触发主会话 connLost：losses=%d, reconnects=%d, lost=%v", len(primary.losses), primary.reconnects, primary.lost != nil)
 		}
-		report := overlayText(ws)
+		report := probePanelText(ws)
 		for _, want := range []string{
 			"7 个点：可读 3", "整段有返回 2（未逐点验证）", "读取出错 2", "未检测 0",
 			"40002 断线点一（UINT16）：读取出错", "40004 断线点二（UINT16）：读取出错",
@@ -164,10 +164,10 @@ func TestIndependentPointProbeStartsWithoutMainConnection(t *testing.T) {
 			{Area: modbus.AreaHoldingRegisters, Offset: 0, Type: modbus.TypeUint16, Name: "温度"},
 			{Area: modbus.AreaHoldingRegisters, Offset: 1, Type: modbus.TypeUint16, Name: "压力"},
 		}))
-		ws.registerProbeDialog()
+		ws.openRegisterProbe()
 		var mode *widget.Select
 		var entries []*widget.Entry
-		walk(ws.win.Canvas().Overlays().Top(), func(o fyne.CanvasObject) {
+		walk(ws.probePanel.root, func(o fyne.CanvasObject) {
 			if s, ok := o.(*widget.Select); ok && len(s.Options) == len(probeModeNames) && s.Options[0] == probeModeNames[0] {
 				mode = s
 			}
@@ -176,18 +176,18 @@ func TestIndependentPointProbeStartsWithoutMainConnection(t *testing.T) {
 			}
 		})
 		if mode == nil {
-			t.Fatalf("没有主连接时仍应打开检测对话框：%s", overlayText(ws))
+			t.Fatalf("没有主连接时仍应打开检测标签页：%s", probePanelText(ws))
 		}
 		if mode.Selected != probeModeNames[probePoints] || len(entries) != 3 || !entries[1].Disabled() || !entries[2].Disabled() {
 			t.Fatalf("已有点表时应默认按点表分段并禁用地址/数量：mode=%q, entries=%d", mode.Selected, len(entries))
 		}
-		buttons := findButtons(ws.win.Canvas().Overlays().Top(), "开始检测")
+		buttons := findButtons(ws.probePanel.root, "开始检测")
 		if len(buttons) != 1 {
 			t.Fatal("点表检测必须提供开始检测按钮")
 		}
 		test.Tap(buttons[0])
 		if !ws.probeRunning {
-			t.Fatalf("未连接主会话时应启动独立点位检测：%s", overlayText(ws))
+			t.Fatalf("未连接主会话时应启动独立点位检测：%s", probePanelText(ws))
 		}
 	})
 	waitFor(t, 3*time.Second, "未连接主会话的独立点位检测完成", func() bool { return !ws.probeRunning })
@@ -195,7 +195,7 @@ func TestIndependentPointProbeStartsWithoutMainConnection(t *testing.T) {
 		if ws.session != nil {
 			t.Error("独立点位检测不应创建主会话")
 		}
-		report := overlayText(ws)
+		report := probePanelText(ws)
 		if !strings.Contains(report, "2 个点：可读 0  ·  整段有返回 2") || !strings.Contains(report, "40001–40002（2 个点）：整段有返回，各点未单独验证") {
 			t.Errorf("独立连接应读完连续点位：%s", report)
 		}
@@ -239,7 +239,7 @@ func TestIndependentPointProbeReleasesMainSocketForSingleClientDevice(t *testing
 		if ws.session != primary || primary.lost != nil || len(primary.losses) != 0 {
 			t.Error("单客户端检测不能丢失或触发主会话断线")
 		}
-		if report := overlayText(ws); !strings.Contains(report, "2 个点：可读 0  ·  整段有返回 2") {
+		if report := probePanelText(ws); !strings.Contains(report, "2 个点：可读 0  ·  整段有返回 2") {
 			t.Errorf("释放主 socket 后应完成独立检测：%s", report)
 		}
 	})
@@ -266,14 +266,14 @@ func TestIndependentPointProbeCancellationWhileWaitingForConnection(t *testing.T
 				ws.runRegisterProbeMode(nil, d, probePoints, segs)
 			})
 			waitFor(t, 2*time.Second, "无主连接的检测正在自动重连", func() bool {
-				return ws.probeRunning && limited.accepted.Load() >= 2 && strings.Contains(overlayText(ws), "等待自动重连")
+				return ws.probeRunning && limited.accepted.Load() >= 2 && strings.Contains(probePanelText(ws), "等待自动重连")
 			})
 			locked(func() {
 				if action == "close-window" {
 					ws.win.Close()
 					return
 				}
-				buttons := findButtons(ws.win.Canvas().Overlays().Top(), "停止")
+				buttons := findButtons(ws.probePanel.root, "停止")
 				if len(buttons) != 1 {
 					t.Fatal("等待检测重连时必须可以停止")
 				}
@@ -285,8 +285,8 @@ func TestIndependentPointProbeCancellationWhileWaitingForConnection(t *testing.T
 					t.Error("取消无主连接的检测不能留下主会话")
 				}
 				if action == "stop" {
-					if ws.connBtn.Disabled() || ws.timeoutE.Disabled() || !strings.Contains(overlayText(ws), "检测已停止") {
-						t.Errorf("停止后应恢复连接操作并保留结果：%s", overlayText(ws))
+					if ws.connBtn.Disabled() || ws.timeoutE.Disabled() || !strings.Contains(probePanelText(ws), "检测已停止") {
+						t.Errorf("停止后应恢复连接操作并保留结果：%s", probePanelText(ws))
 					}
 				} else if !ws.closed {
 					t.Error("关闭主窗口应结束工作区")
@@ -353,7 +353,7 @@ func TestIndependentPointProbeTakesOverInFlightMainReconnect(t *testing.T) {
 		if ws.session != primary || primary.lost != nil || len(primary.losses) != lossesBefore || primary.reconnects != reconnectsBefore {
 			t.Error("检测应接管重连并恢复原主会话，不能增加主会话损失或常规重连")
 		}
-		if report := overlayText(ws); !strings.Contains(report, "2 个点：可读 0  ·  整段有返回 2") {
+		if report := probePanelText(ws); !strings.Contains(report, "2 个点：可读 0  ·  整段有返回 2") {
 			t.Errorf("独占连接后应读完正常点位：%s", report)
 		}
 	})
