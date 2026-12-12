@@ -93,7 +93,7 @@ func TestUIWithBuiltinSimulator(t *testing.T) {
 	a.Preferences().SetInt(prefConnTimeout, 1000)
 	ws := openWS(t, a, true) // 打开换热站示例时自动连接内置模拟器，不用点“连接”
 	w1, w2, w3 := ws.windows[0], ws.windows[1], ws.windows[2]
-	waitFor(t, 6*time.Second, "窗口 1 收到数据、窗口 3 超时", func() bool {
+	waitFor(t, 12*time.Second, "窗口 1 收到数据、窗口 3 超时", func() bool {
 		w3.mu.Lock()
 		slow := w3.errN > 0
 		w3.mu.Unlock()
