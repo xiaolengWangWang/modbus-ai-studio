@@ -57,6 +57,11 @@ window.onload = () => {
       if (w<=1100 || h<=780) check(!q('.connbar').offsetHeight, 'fold connection')
       q('#conn-chip').click()
       check(q('.connbar').offsetHeight>0, 'restore connection')
+      q('[data-tab="probe"]').click()
+      check(!q('#tab-probe').hidden, 'probe tab did not activate')
+      check(q('#dock').getBoundingClientRect().height<=h*0.61, 'probe dock height')
+      check(fits(q('#tab-probe')) && fits(root), 'probe tab overflow: '+q('#tab-probe').scrollWidth+' / '+q('#tab-probe').clientWidth)
+      q('[data-tab="packets"]').click()
       for (const dlg of d.querySelectorAll('dialog')) {
         dlg.showModal()
         check(dlg.offsetHeight<=h && fits(dlg), 'clipped dialog '+dlg.id)
