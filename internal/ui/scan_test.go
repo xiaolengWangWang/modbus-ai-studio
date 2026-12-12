@@ -147,3 +147,44 @@ func TestDiagCounters(t *testing.T) {
 		t.Fatalf("诊断计数器 %+v %v", counts, err)
 	}
 }
+
+func TestSlaveScanBlockedWhileRegisterProbeRunning(t *testing.T) {
+	a := test.NewTempApp(t)
+	ws := openWS(t, a, true)
+	probes := slavescan.Probes(slavescan.Probe{Function: modbus.FuncReadHoldingRegisters, Address: 0})
+	locked(func() {
+		defer func() {
+			ws.probeRunning = false
+			ws.scanRunning = false
+		}()
+		ws.probeRunning = true
+		clearOverlays(ws)
+		ws.scanSlavesDialog()
+		if got := overlayText(ws); !strings.Contains(got, "正在检测寄存器") {
+			t.Fatalf("检测期间打开搜索站号应提示忙碌：%q", got)
+		}
+		clearOverlays(ws)
+		ws.runSlaveScan(ws.session, 1, 2, 50*time.Millisecond, probes)
+		if ws.scanRunning {
+			t.Fatal("检测期间不应启动搜索站号")
+		}
+		if got := overlayText(ws); !strings.Contains(got, "正在检测寄存器") {
+			t.Fatalf("检测期间直接调用 runSlaveScan 应提示忙碌：%q", got)
+		}
+		clearOverlays(ws)
+		ws.diagCountersDialog()
+		if got := overlayText(ws); !strings.Contains(got, "正在检测寄存器") {
+			t.Fatalf("检测期间打开诊断计数器应提示忙碌：%q", got)
+		}
+		clearOverlays(ws)
+		ws.probeRunning = false
+		ws.scanRunning = true
+		ws.runRegisterProbe(nil, readDef{Slave: 1, Function: modbus.FuncReadHoldingRegisters, Start: 0, Qty: 1})
+		if ws.probeRunning {
+			t.Fatal("搜索站号期间不应启动寄存器检测")
+		}
+		if got := ws.probePanel.errLbl.Text; !strings.Contains(got, "正在搜索站号") {
+			t.Fatalf("搜索站号期间启动寄存器检测应提示忙碌：%q", got)
+		}
+	})
+}

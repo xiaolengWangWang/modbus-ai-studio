@@ -207,7 +207,7 @@ func TestRegisterProbeLocatesSparseForwardingHoles(t *testing.T) {
 			ws := openWS(t, a, false)
 			locked(func() {
 				ws.showProbeResult(nil, d, res, err)
-				test.Tap(findButtons(ws.win.Canvas().Overlays().Top(), "复制结果")[0])
+				test.Tap(findButtons(ws.probePanel.root, "复制结果")[0])
 				copied := ws.app.Clipboard().Content()
 				expects := []string{"40001–40100", "40010、40015、40020", fmt.Sprintf("单独读取可读（%d）", single), "未检测（0）"}
 				if good > single { // 批量读通的地址单列，不算单独读取可读
@@ -248,11 +248,14 @@ func TestRegisterProbeMenuAvailableWithoutReadWindow(t *testing.T) {
 	a := test.NewTempApp(t)
 	ws := openWS(t, a, false)
 	var action func()
-	locked(func() { action = menuAction(t, ws, "检测寄存器…") })
+	locked(func() { action = menuAction(t, ws, "检测寄存器") })
 	locked(action)
 	locked(func() {
-		if !strings.Contains(overlayText(ws), "先连接") {
-			t.Errorf("Disconnected scan should explain that a connection is required: %s", overlayText(ws))
+		if ws.tabs.Selected() != ws.probeTab || !ws.detailsSplit.Visible() || overlayCount(ws) != 0 {
+			t.Fatalf("Register probe menu must open the embedded bottom tab without modal overlays")
+		}
+		if !strings.Contains(probePanelText(ws), "先连接") {
+			t.Errorf("Disconnected scan should explain that a connection is required: %s", probePanelText(ws))
 		}
 	})
 }
@@ -265,7 +268,7 @@ func TestRegisterProbeResultsIncludeUnknownAndUntested(t *testing.T) {
 		d.Qty = 6
 		w := ws.addWindow(d)
 		ws.showProbeResult(w, d, []int8{1, 1, -1, -2, 0, 0}, fmt.Errorf("40004: timeout"))
-		text := overlayText(ws)
+		text := probePanelText(ws)
 		for _, expected := range []string{"可读（2）", "非法地址（1", "40003", "无法判断（1）", "40004", "未检测（2）", "40005–40006", "复制结果"} {
 			if !strings.Contains(text, expected) {
 				t.Errorf("Scan result omits %q: %s", expected, text)
@@ -309,8 +312,8 @@ func TestRegisterProbeDialogDefaultsRangeAndCopy(t *testing.T) {
 	tap(ws.connBtn)
 	waitFor(t, 5*time.Second, "connection", func() bool { return ws.session != nil })
 	locked(func() {
-		menuAction(t, ws, "检测寄存器…")()
-		top := ws.win.Canvas().Overlays().Top()
+		menuAction(t, ws, "检测寄存器")()
+		top := ws.probePanel.root
 		entries := probeEntries(top)
 		if len(entries) != 3 || entries[0].Text != "1" || entries[1].Text != "995" || entries[2].Text != "10" {
 			t.Fatalf("Scan form must use the current window definition: %v", entries)
@@ -339,7 +342,9 @@ func TestRegisterProbeDialogDefaultsRangeAndCopy(t *testing.T) {
 			t.Errorf("Active detection must be visible in both polling and manually paused windows: %q / %q", running.stateLbl.Text, paused.stateLbl.Text)
 		}
 	})
-	waitFor(t, 15*time.Second, "scan result", func() bool { return strings.Contains(overlayText(ws), "非法地址（125") })
+	waitFor(t, 15*time.Second, "scan result", func() bool {
+		return !ws.probeRunning && ws.probePanel.resultBox.Visible() && strings.Contains(probePanelText(ws), "非法地址（125")
+	})
 	waitFor(t, 5*time.Second, "original polling connection restored", func() bool {
 		return ws.session != nil && ws.session.lost == nil && paused.stateLbl.Text == "已暂停"
 	})
@@ -350,7 +355,7 @@ func TestRegisterProbeDialogDefaultsRangeAndCopy(t *testing.T) {
 		if paused.stateLbl.Text != "已暂停" {
 			t.Errorf("Completed detection must restore the manually paused window's visible state: %q", paused.stateLbl.Text)
 		}
-		test.Tap(findButtons(ws.win.Canvas().Overlays().Top(), "复制结果")[0])
+		test.Tap(findButtons(ws.probePanel.root, "复制结果")[0])
 		copied := ws.app.Clipboard().Content()
 		for _, expected := range []string{"读输入寄存器", "批量有返回、未单独验证（5）", "单独读取可读（0）", "非法地址（125", "无法判断（0）", "未检测（0）", "Offset 995–1124"} {
 			if !strings.Contains(copied, expected) {
@@ -379,13 +384,13 @@ func TestRegisterProbeStopAndDisconnectRestorePolling(t *testing.T) {
 				ws.runRegisterProbe(nil, readDef{Slave: 1, Function: modbus.FuncReadHoldingRegisters, Qty: 1000})
 			})
 			waitFor(t, 5*time.Second, "first probe result", func() bool {
-				text := overlayText(ws)
+				text := probePanelText(ws)
 				return strings.Contains(text, "已检测") && !strings.Contains(text, "已检测 0 / 1000")
 			})
 			locked(func() {
-				before := ws.win.Canvas().Overlays().Top()
+				before := ws.probePanel.runTarget.Text
 				ws.runRegisterProbe(nil, readDef{Slave: 1, Function: modbus.FuncReadHoldingRegisters, Start: 15, Qty: 2})
-				if ws.win.Canvas().Overlays().Top() != before {
+				if ws.probePanel.runTarget.Text != before {
 					t.Error("A second probe must not start while the first one owns the connection")
 				}
 				ws.pauseAll(false)
@@ -396,15 +401,16 @@ func TestRegisterProbeStopAndDisconnectRestorePolling(t *testing.T) {
 				if disconnect {
 					ws.disconnect()
 				} else {
-					test.Tap(findButtons(ws.win.Canvas().Overlays().Top(), "停止")[0])
-					if !strings.Contains(overlayText(ws), "正在停止") {
-						t.Error("Stop must keep the dialog blocking another scan until cleanup finishes")
+					stop := findButtons(ws.probePanel.root, "停止")[0]
+					test.Tap(stop)
+					if !stop.Disabled() || !ws.probePanel.startBtn.Disabled() || !strings.Contains(probePanelText(ws), "正在停止") {
+						t.Error("Stop must keep blocking another scan until cleanup finishes")
 					}
 				}
 			})
 			waitFor(t, 5*time.Second, "partial results", func() bool {
-				text := overlayText(ws)
-				return strings.Contains(text, "探测结果") && strings.Contains(text, "保留已完成")
+				text := probePanelText(ws)
+				return !ws.probeRunning && ws.probePanel.resultBox.Visible() && strings.Contains(text, "探测结果") && strings.Contains(text, "保留已完成")
 			})
 			locked(func() {
 				if running.paused || !paused.paused {
@@ -423,11 +429,14 @@ func TestRegisterProbeDoesNotApplyToChangedWindow(t *testing.T) {
 		d.Start = 995
 		w := ws.addWindow(d)
 		ws.showProbeResult(w, d, []int8{1, 1, 1, 1, 1, -1, -1, -1, -1, -1}, nil)
-		apply := findButtons(ws.win.Canvas().Overlays().Top(), "改为读取 40996–41000")[0]
+		apply := findButtons(ws.probePanel.root, "改为读取 40996–41000")[0]
 		ws.redefine(w, func(nd *readDef) { nd.Start = 346 })
 		test.Tap(apply)
 		if w.def.Start != 346 || w.def.Qty != 10 {
 			t.Fatalf("A stale probe must not overwrite a changed window: start=%d qty=%d", w.def.Start, w.def.Qty)
+		}
+		if !apply.Disabled() || !strings.Contains(probePanelText(ws), "检测结果已过期") {
+			t.Errorf("Stale apply should disable the button and explain inline: %s", probePanelText(ws))
 		}
 	})
 }
@@ -448,7 +457,7 @@ func TestRegisterProbeDoesNotApplyAfterConnectionOrWindowChanges(t *testing.T) {
 			locked(func() {
 				original = ws.session
 				ws.showProbeResult(w, d, []int8{1, 1, 1, 1, 1, -1, -1, -1, -1, -1}, nil)
-				apply = findButtons(ws.win.Canvas().Overlays().Top(), "改为读取 40996–41000")[0]
+				apply = findButtons(ws.probePanel.root, "改为读取 40996–41000")[0]
 				if change == "close-window" {
 					ws.removeWindow(w)
 				} else {
@@ -574,8 +583,8 @@ func TestRegisterProbeDialogModes(t *testing.T) {
 	ws := openWS(t, test.NewTempApp(t), true)
 	waitFor(t, 5*time.Second, "connection", func() bool { return ws.session != nil })
 	locked(func() {
-		ws.registerProbeDialog()
-		form := ws.win.Canvas().Overlays().Top()
+		ws.openRegisterProbe()
+		form := ws.probePanel.root
 		var mode *widget.Select
 		var preview *widget.Label
 		var entries []*widget.Entry
@@ -613,7 +622,6 @@ func TestRegisterProbeDialogModes(t *testing.T) {
 		if entries[1].Disabled() || !strings.Contains(preview.Text, "逐个寄存器") {
 			t.Errorf("逐个寄存器：地址应可编辑，说明 %q", preview.Text)
 		}
-		clearOverlays(ws)
 	})
 }
 
@@ -630,4 +638,102 @@ func walk(o fyne.CanvasObject, fn func(fyne.CanvasObject)) {
 			walk(c, fn)
 		}
 	}
+}
+
+// probePanelText 收集底部「检测寄存器」标签页里当前可见的文字和按钮。
+func probePanelText(ws *Workspace) string {
+	if ws.probePanel == nil || ws.probePanel.root == nil {
+		return ""
+	}
+	var sb strings.Builder
+	var visit func(o fyne.CanvasObject)
+	visit = func(o fyne.CanvasObject) {
+		if o == nil || !o.Visible() {
+			return
+		}
+		switch x := o.(type) {
+		case *widget.Label:
+			sb.WriteString(x.Text + "\n")
+		case *widget.Button:
+			sb.WriteString("[" + x.Text + "]\n")
+		case *widget.RichText:
+			sb.WriteString(x.String() + "\n")
+		}
+		if w, ok := o.(fyne.Widget); ok {
+			for _, c := range test.WidgetRenderer(w).Objects() {
+				visit(c)
+			}
+		}
+		if c, ok := o.(*fyne.Container); ok {
+			for _, child := range c.Objects {
+				visit(child)
+			}
+		}
+	}
+	visit(ws.probePanel.root)
+	return sb.String()
+}
+
+func TestRegisterProbeTabIsolationBadgeAndPointsSync(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	tap(ws.connBtn)
+	waitFor(t, 5*time.Second, "connection", func() bool { return ws.session != nil })
+	locked(func() {
+		ws.setPoints(newPointTable([]point{
+			{Area: modbus.AreaHoldingRegisters, Offset: 0, Type: modbus.TypeUint16, Name: "温度"},
+			{Area: modbus.AreaHoldingRegisters, Offset: 1, Type: modbus.TypeUint16, Name: "压力"},
+		}))
+		if !strings.Contains(ws.probePanel.preview.Text, "按点表分段：2 个点") {
+			t.Fatalf("setPoints must refresh probe panel preview: %q", ws.probePanel.preview.Text)
+		}
+		ws.OnPacket(modbus.Packet{Function: modbus.FuncReadHoldingRegisters, Dir: modbus.DirTX})
+		ws.traffic.flush()
+		ws.openRegisterProbe()
+		if ws.activeTraffic() != nil {
+			t.Fatal("activeTraffic must return nil while register probe tab is selected")
+		}
+		menuAction(t, ws, "清空通信报文")()
+		if len(ws.traffic.all) != 1 {
+			t.Fatalf("clearing traffic on probe tab must not clear acquisition traffic: got %d", len(ws.traffic.all))
+		}
+		ws.session.sim.SetFaults(simulator.Faults{Delay: 30 * time.Millisecond})
+		ws.runRegisterProbe(nil, readDef{Slave: 1, Function: modbus.FuncReadHoldingRegisters, Qty: 4})
+		ws.tabs.Select(ws.logTab)
+		ws.showResponseTimeout()
+	})
+	waitFor(t, 5*time.Second, "后台检测完成", func() bool { return !ws.probeRunning })
+	locked(func() {
+		if ws.tabs.Selected() != ws.logTab {
+			t.Fatal("background probe completion must not steal tab focus")
+		}
+		if !ws.dialogOpen() {
+			t.Fatal("background probe completion must not close an unrelated dialog")
+		}
+		if !ws.probePanel.resultBox.Visible() {
+			t.Fatal("background probe result must still be written to the probe panel")
+		}
+		if ws.probeTab.Text != "检测寄存器 (完成)" && ws.probeTab.Text != "检测寄存器 (!)" {
+			t.Fatalf("expected completion badge on background probe tab, got %q", ws.probeTab.Text)
+		}
+		clearOverlays(ws)
+		ws.tabs.Select(ws.probeTab)
+		if ws.probeTab.Text != "检测寄存器" {
+			t.Fatalf("selecting probe tab must clear completion badge, got %q", ws.probeTab.Text)
+		}
+		if !strings.Contains(probePanelText(ws), "40001–40004") {
+			t.Fatalf("probe panel missing completed result: %s", probePanelText(ws))
+		}
+		outer := ws.probePanel.root.(*fyne.Container)
+		scroll := ws.probePanel.scroll
+		outer.Resize(fyne.NewSize(300, 140))
+		actions := ws.probePanel.actions
+		if actions.Position().Y+actions.Size().Height > scroll.Content.MinSize().Height+1 {
+			t.Errorf("wrapped probe panel actions exceed scroll extent: bottom=%.1f, extent=%.1f",
+				actions.Position().Y+actions.Size().Height, scroll.Content.MinSize().Height)
+		}
+		scroll.ScrollToBottom()
+		if scroll.Offset.Y <= 0 {
+			t.Error("narrow probe panel cannot scroll to wrapped result actions")
+		}
+	})
 }

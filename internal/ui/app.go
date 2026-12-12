@@ -23,9 +23,10 @@
 //	reqtool.go    自定义请求窗口
 //	typetool.go   功能码 / 数据类型 / 字节序调试窗口：各字节序并排解读、探测功能码、应用到读取窗口
 //	scan.go       总线工具：从站扫描、串口参数扫描、诊断计数器
-//	registerprobe.go         寄存器检测表单、进度和轮询暂停恢复
-//	registerprobe_scan.go    批量检测、异常地址定位和超时复核
-//	registerprobe_result.go  检测统计、具体地址、复制和应用读取范围
+//	registerprobe.go         寄存器检测执行流程与轮询暂停恢复
+//	registerprobe_panel.go   底部「检测寄存器」标签页（参数、进度与结果展示）
+//	registerprobe_scan.go    读取窗口发起的范围检测入口
+//	registerprobe_result.go  检测结果按钮组装、复制和应用读取范围
 //	points.go     点表，解析 CSV / xlsx 点表和平台导出的设备属性表
 //	xlsx.go       读取 xlsx 单元格（导入点表用）
 //	workspace.go  工作区文件、最近打开、导入点表
@@ -135,10 +136,12 @@ type Workspace struct {
 	controlTab     *container.TabItem
 	inspect       *inspector
 	log           *faultLog
-	tabs          *container.AppTabs // 通信报文 / 日志
+	probePanel    *registerProbePanel
+	tabs          *container.AppTabs // 通信报文 / 日志 / 检测寄存器
 	mainSplit     *container.Split
 	detailsSplit  *container.Split
 	logTab        *container.TabItem
+	probeTab      *container.TabItem
 	ring          packetRing // 最近的收发，出错时取出原始报文记进日志
 	status        *widget.Label
 	stats         stats
@@ -189,6 +192,7 @@ func newWorkspace(app fyne.App, win fyne.Window, version string, no int) *Worksp
 	ws.status.Truncation = fyne.TextTruncateEllipsis
 	ws.tiles = container.NewStack()
 	ws.mdi = newMDI(ws)
+	ws.probePanel = newRegisterProbePanel(ws)
 	win.SetContent(ws.layout())
 	ws.setMenu()
 	ws.refreshTitle()
@@ -416,10 +420,14 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 
 	ws.logTab = container.NewTabItemWithIcon("日志", theme.InfoIcon(), ws.log.root)
 	ws.controlTab = container.NewTabItemWithIcon("控制报文", theme.MailSendIcon(), ws.controlTraffic.root)
+	ws.probeTab = container.NewTabItemWithIcon("检测寄存器", theme.SearchIcon(), ws.probePanel.root)
 	ws.tabs = container.NewAppTabs(
 		container.NewTabItemWithIcon("采集报文", theme.MailSendIcon(), ws.traffic.root),
-		ws.controlTab, ws.logTab)
-	ws.tabs.OnChanged = func(_ *container.TabItem) {
+		ws.controlTab, ws.logTab, ws.probeTab)
+	ws.tabs.OnChanged = func(tab *container.TabItem) {
+		if tab == ws.probeTab {
+			ws.probePanel.onSelected()
+		}
 		p := ws.activeTraffic()
 		if p != nil {
 			p.flush()
@@ -536,7 +544,7 @@ func (ws *Workspace) setMenu() {
 			key(item("自定义请求…", ws.openRequestTool), fyne.KeyR, false),
 			key(item("功能码 / 数据类型 / 字节序调试…", func() { ws.openTypeTool(ws.current()) }), fyne.KeyB, false),
 			item("搜索站号…", modal(ws.scanSlavesDialog)), item("读取诊断计数器…", modal(ws.diagCountersDialog)),
-			item("检测寄存器…", modal(ws.registerProbeDialog)),
+			item("检测寄存器", ws.openRegisterProbe),
 			item("检测结果对比…", modal(ws.openProbeCompare)),
 			item("保存的结果…", modal(ws.openStoredResults)),
 			item("重试恢复工作区…", modal(ws.retrySnapshotRecovery)),
@@ -595,7 +603,7 @@ func (ws *Workspace) activeTraffic() *trafficPanel {
 	switch ws.tabs.Selected() {
 	case ws.controlTab:
 		return ws.controlTraffic
-	case ws.logTab:
+	case ws.logTab, ws.probeTab:
 		return nil
 	default:
 		return ws.traffic

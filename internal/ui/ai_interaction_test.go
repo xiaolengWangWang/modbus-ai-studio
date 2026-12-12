@@ -81,7 +81,7 @@ func TestProbeResultAIEntryFreezesDetectionStates(t *testing.T) {
 		d.Start, d.Qty = 10, 4
 		res := []int8{1, -1, -3, 0}
 		ws.showProbeResult(nil, d, res, context.Canceled)
-		buttons := findButtons(ws.win.Canvas().Overlays().Top(), "AI分析结果")
+		buttons := findButtons(ws.probePanel.root, "AI分析结果")
 		if len(buttons) != 1 {
 			t.Fatal("probe result lacks an AI analysis entry")
 		}

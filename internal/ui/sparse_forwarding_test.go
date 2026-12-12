@@ -213,18 +213,20 @@ func TestEachPointModeFromDialog(t *testing.T) {
 	ws := independentProbeWorkspace(t, simulator.Faults{Forwarded: []simulator.AddrRange{{Start: 0, Count: 2}}})
 	locked(func() {
 		ws.setPoints(floatPoints(0, 2))
-		ws.registerProbeDialog()
-		top := ws.win.Canvas().Overlays().Top()
+		ws.openRegisterProbe()
+		top := ws.probePanel.root
 		selects := findSelects(top)
 		selects[1].SetSelected(probeModeNames[probeEachPoint])
-		if !strings.Contains(overlayText(ws), "共 3 次请求") {
-			t.Errorf("说明应给出请求数：%s", overlayText(ws))
+		if !strings.Contains(probePanelText(ws), "共 3 次请求") {
+			t.Errorf("说明应给出请求数：%s", probePanelText(ws))
 		}
 		test.Tap(findButtons(top, "开始检测")[0])
 	})
-	waitFor(t, 5*time.Second, "逐点独立验证完成", func() bool { return !ws.probeRunning && strings.Contains(overlayText(ws), "逐点独立验证") })
+	waitFor(t, 5*time.Second, "逐点独立验证完成", func() bool {
+		return !ws.probeRunning && ws.probePanel.resultBox.Visible() && strings.Contains(probePanelText(ws), "逐点独立验证")
+	})
 	locked(func() {
-		report := overlayText(ws)
+		report := probePanelText(ws)
 		for _, want := range []string{"整段有返回 1 / 1 段", "可读 1", "读不通 1（其中整段有返回 1）", "40003 点2（FLOAT32）：单独读取非标准响应"} {
 			if !strings.Contains(report, want) {
 				t.Errorf("结果缺少 %q：%s", want, report)

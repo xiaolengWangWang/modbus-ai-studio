@@ -83,9 +83,20 @@ func (ws *Workspace) firstSlave() int {
 	return 1
 }
 
+func (ws *Workspace) rejectWhileProbing(action string) bool {
+	if !ws.probeRunning {
+		return false
+	}
+	dialog.ShowError(fmt.Errorf("正在检测寄存器，请先等待检测结束或停止后再%s", action), ws.win)
+	return true
+}
+
 // scanSlavesDialog 搜索总线上在应答的站号，找不到设备地址时用。算法在 internal/slavescan，Web 版、modbus-cli 共用：
 // 每个站号依次读用户给的地址、40001、30001、线圈 1，有一次应答就算找到。
 func (ws *Workspace) scanSlavesDialog() {
+	if ws.rejectWhileProbing("搜索站号") {
+		return
+	}
 	s := ws.session
 	if s == nil {
 		dialog.ShowError(errors.New("先连接，再搜索站号"), ws.win)
@@ -134,6 +145,9 @@ func (ws *Workspace) scanSlavesDialog() {
 }
 
 func (ws *Workspace) runSlaveScan(s *session, from, to int, tmo time.Duration, probes []slavescan.Probe) {
+	if ws.rejectWhileProbing("搜索站号") || ws.scanRunning || ws.closed {
+		return
+	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	prog := widget.NewProgressBar()
 	prog.Min, prog.Max = float64(from-1), float64(to)
@@ -296,6 +310,9 @@ func (ws *Workspace) showSlaveScanResultWithSummary(hits []slavescan.Hit, err er
 
 // scanSerialDialog 不知道设备的波特率和校验位时逐个试。要独占串口，已连接时先断开，找到后按新参数重新连接。
 func (ws *Workspace) scanSerialDialog() {
+	if ws.rejectWhileProbing("扫描串口参数") {
+		return
+	}
 	if !ws.serialMode() {
 		dialog.ShowInformation("扫描串口参数", "串口参数扫描只用于“RTU 串口”和“ASCII 串口”。网络设备用“识别”判断协议。", ws.win)
 		return
@@ -317,6 +334,9 @@ func (ws *Workspace) scanSerialDialog() {
 			return
 		case ms < 50 || ms > 10000:
 			dialog.ShowError(errors.New("等待时间应为 50–10000 ms"), ws.win)
+			return
+		}
+		if ws.rejectWhileProbing("扫描串口参数") {
 			return
 		}
 		reconnect := ws.session != nil
@@ -405,6 +425,9 @@ func readDiagCounters(ctx context.Context, c *modbus.Client, slave byte) ([]diag
 
 // diagCountersDialog 读取并显示设备的通信计数器，可一键清零。排查 485 总线干扰、丢帧时用。
 func (ws *Workspace) diagCountersDialog() {
+	if ws.rejectWhileProbing("读取诊断计数器") {
+		return
+	}
 	s := ws.session
 	if s == nil {
 		dialog.ShowError(errors.New("先连接，再读取诊断计数器"), ws.win)
@@ -418,6 +441,9 @@ func (ws *Workspace) diagCountersDialog() {
 		}
 		if id < 1 || id > 247 {
 			dialog.ShowError(errors.New("Slave ID 应为 1–247"), ws.win)
+			return
+		}
+		if ws.rejectWhileProbing("读取诊断计数器") {
 			return
 		}
 		go func() {

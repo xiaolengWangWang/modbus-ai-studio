@@ -38,7 +38,7 @@ func TestRegisterProbeContinuesPastRepeatedDisconnects(t *testing.T) {
 			})
 			waitFor(t, 10*time.Second, "检测完成", func() bool { return !ws.probeRunning })
 			locked(func() {
-				text := overlayText(ws)
+				text := probePanelText(ws)
 				wants := []string{"可读（2）", "无法判断（1）", "未检测（0）"}
 				if mode == probePoints {
 					wants = []string{"3 个点：可读 2", "读取出错 1", "未检测 0", "40002 压力（UINT16）：读取出错"}
@@ -84,9 +84,9 @@ func TestRegisterProbeStartsWhileReconnectingAndCanStopWaiting(t *testing.T) {
 	locked(func() {
 		ws.runRegisterProbeMode(nil, readDef{Slave: 1, Function: modbus.FuncReadHoldingRegisters, Qty: 3}, probeSingle, nil)
 	})
-	waitFor(t, 3*time.Second, "等待自动重连", func() bool { return strings.Contains(overlayText(ws), "等待自动重连") })
+	waitFor(t, 3*time.Second, "等待自动重连", func() bool { return strings.Contains(probePanelText(ws), "等待自动重连") })
 	locked(func() {
-		buttons := findButtons(ws.win.Canvas().Overlays().Top(), "停止")
+		buttons := findButtons(ws.probePanel.root, "停止")
 		if len(buttons) != 1 {
 			t.Fatal("等待重连时必须能停止")
 		}
@@ -94,7 +94,7 @@ func TestRegisterProbeStartsWhileReconnectingAndCanStopWaiting(t *testing.T) {
 	})
 	waitFor(t, 2*time.Second, "停止检测", func() bool { return !ws.probeRunning })
 	locked(func() {
-		text := overlayText(ws)
+		text := probePanelText(ws)
 		if !strings.Contains(text, "保留已完成") || !strings.Contains(text, "未检测（3）") {
 			t.Errorf("等待重连时停止，应保留未检测状态：%s", text)
 		}

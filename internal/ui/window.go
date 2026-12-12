@@ -233,6 +233,8 @@ func (ws *Workspace) setDetailsShown(on bool) {
 	if on {
 		if p := ws.activeTraffic(); p != nil {
 			p.flush()
+		} else if ws.tabs != nil && ws.tabs.Selected() == ws.probeTab && ws.probePanel != nil {
+			ws.probePanel.onSelected()
 		}
 	}
 	ws.app.Preferences().SetBool(prefShowDetails, on)

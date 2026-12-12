@@ -213,29 +213,31 @@ func TestQuickModeFromDialogOffersExportAndFullCheck(t *testing.T) {
 	ws := independentProbeWorkspace(t, simulator.Faults{Forwarded: []simulator.AddrRange{{Start: 4, Count: 2}}})
 	locked(func() {
 		ws.setPoints(floatPoints(0, 2, 4))
-		ws.registerProbeDialog()
-		top := ws.win.Canvas().Overlays().Top()
+		ws.openRegisterProbe()
+		top := ws.probePanel.root
 		findSelects(top)[1].SetSelected(probeModeNames[probeQuick])
 		entries := probeEntries(top)
 		entries[1].SetText("0")
 		entries[2].SetText("6")
-		if !strings.Contains(overlayText(ws), "按点表里的 3 个点") {
-			t.Errorf("说明：%s", overlayText(ws))
+		if !strings.Contains(probePanelText(ws), "按点表里的 3 个点") {
+			t.Errorf("说明：%s", probePanelText(ws))
 		}
 		test.Tap(findButtons(top, "开始检测")[0])
 	})
-	waitFor(t, 5*time.Second, "快速排查完成", func() bool { return !ws.probeRunning && strings.Contains(overlayText(ws), "快速排查：") })
+	waitFor(t, 5*time.Second, "快速排查完成", func() bool {
+		return !ws.probeRunning && ws.probePanel.resultBox.Visible() && strings.Contains(probePanelText(ws), "快速排查：")
+	})
 	locked(func() {
-		report := overlayText(ws)
+		report := probePanelText(ws)
 		for _, want := range []string{"[导出报告]", "[继续逐点独立验证（全部点）]", "[继续逐个寄存器]", "单独读不通 1"} {
 			if !strings.Contains(report, want) {
 				t.Errorf("结果缺少 %q：%s", want, report)
 			}
 		}
-		top := ws.win.Canvas().Overlays().Top()
+		top := ws.probePanel.root
 		test.Tap(findButtons(top, "继续逐点独立验证（全部点）")[0])
 	})
 	waitFor(t, 5*time.Second, "接着做逐点独立验证", func() bool {
-		return !ws.probeRunning && strings.Contains(overlayText(ws), "逐点独立验证：3 个点")
+		return !ws.probeRunning && ws.probePanel.resultBox.Visible() && strings.Contains(probePanelText(ws), "逐点独立验证：3 个点")
 	})
 }
