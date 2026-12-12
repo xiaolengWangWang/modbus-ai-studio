@@ -35,6 +35,11 @@ func (ws *Workspace) runRegisterProbeMode(w *readWindow, d readDef, mode probeMo
 	if ws.probeRunning || ws.closed {
 		return
 	}
+	if ws.scanRunning {
+		ws.probePanel.setError("正在搜索站号，请先等待搜索结束或停止后再检测寄存器")
+		ws.revealProbeTab()
+		return
+	}
 	s := ws.session
 	cfg, err := ws.probeConfig()
 	if err != nil {
