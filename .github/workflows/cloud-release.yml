@@ -43,6 +43,7 @@ jobs:
         env:
           PUBLISH: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-github-only]')) }}
           WINDOWS_DEBUG: ${{ inputs.windows_debug }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -68,14 +69,22 @@ jobs:
           if git show-ref --verify --quiet "refs/tags/v${version}"; then
             tag_commit=$(git rev-parse "refs/tags/v${version}^{commit}")
             if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-              if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$PUBLISH" == "true" ]]; then
-                echo "::error::Version v${version} already has a tag on another commit; update the version before publishing."
-                exit 1
+              if [[ "$PUBLISH" == "true" ]]; then
+                release_response="$(gh api --include "repos/$GITHUB_REPOSITORY/releases/tags/v${version}" 2>&1 || true)"
+                status_line="$(head -n 1 <<< "$release_response")"
+                if [[ "$status_line" != *"404"* ]]; then
+                  echo "::error::Cannot safely move v${version}: GitHub release exists or its absence could not be confirmed ($status_line)."
+                  exit 1
+                fi
+                git tag -d "v${version}"
+                git push origin ":refs/tags/v${version}"
+                echo "::notice::Removed unpublished v${version} tag from $tag_commit; it will be recreated on $GITHUB_SHA."
+              else
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                echo "## v${version} tag points to another commit" >> "$GITHUB_STEP_SUMMARY"
+                echo "The version tag points to another commit. Preparation was skipped; update the version for the next release." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
               fi
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "## v${version} tag points to another commit" >> "$GITHUB_STEP_SUMMARY"
-              echo "The version tag points to another commit. Preparation was skipped; update the version for the next release." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
             fi
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -172,12 +181,10 @@ jobs:
           # Create a draft first; upload and verify every asset before making it public.
           release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null || true)"
           if [[ -z "$release_json" ]]; then
-            release_json="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
-              -f tag_name="$tag" \
-              -f name="Modbus AI Studio $version" \
-              -f body="$(cat "$notes")" \
-              -f target_commitish="$commit" \
-              -F draft=true -F prerelease=false)"
+            gh release create "$tag" --verify-tag --draft \
+              --title "Modbus AI Studio $version" \
+              --notes-file "$notes"
+            release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
           fi
           release_id="$(jq -r '.id // empty' <<< "$release_json")"
           if [[ -z "$release_id" ]]; then
