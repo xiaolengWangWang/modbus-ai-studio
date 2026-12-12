@@ -105,6 +105,12 @@ async function enterApp() {
   $('app').hidden = false;
   packets = [];
   lastSeq = 0;
+  probeWatch = 0;
+  probeShown = 0;
+  probeSeen = -1;
+  probeResult = null;
+  probeInitialized = false;
+  probeEdited = false;
   renderPackets();
   listen(); // 推送连上后先补发服务端已有的报文
   refreshPorts();
@@ -739,65 +745,99 @@ const PROBE_EXPLAIN = {
   each: '按读取表里的点表：每段整段读一次，再每个点单独读一次，找出整段有返回、单独却读不通的点。',
 };
 const PROBE_MAX = { 1: 2000, 2: 2000, 3: 125, 4: 125 };
-let probeWatch = 0;   // 对话框里正在看的检测
-let probeShown = 0;   // 已经显示过结果的检测
-let probeSeen = -1;   // 进度按钮已提示过的检测；-1 表示还没收到第一份状态
+let probeWatch = 0;        // 当前关注的检测 ID
+let probeShown = 0;        // 底部面板已经渲染结果的检测 ID
+let probeSeen = -1;        // 已在可见面板或初始加载时确认过的检测 ID；-1 表示还没收到第一份状态
 let probeResult = null;
+let probeInitialized = false;
+let probeEdited = false;
+let probeLoading = false;
 
-function probeView(view) { // setup 填参数、run 进度、result 结果
-  $('probe-setup').hidden = view !== 'setup';
-  $('probe-run').hidden = view !== 'run';
-  $('probe-result').hidden = view !== 'result';
-  $('probe-start').hidden = view !== 'setup';
-  $('probe-stop').hidden = view !== 'run';
-  $('probe-stop').disabled = false;
-  $('probe-stop').textContent = '停止';
-  $('probe-again').hidden = view !== 'result';
-  $('probe-report').hidden = view !== 'result';
-  $('probe-use').hidden = view !== 'result' || !(probeResult && probeResult.readable);
-  $('probe-close').textContent = view === 'run' ? '后台检测' : '关闭';
-  $('probe-close').title = view === 'run' ? '关掉对话框，检测在服务端继续；读取区上方的按钮可以回来看进度' : '';
+function isProbeTabVisible() {
+  return !$('app').hidden && !$('dock').classList.contains('collapsed') && !$('tab-probe').hidden;
+}
+
+function setProbeRunningUI(running) {
+  const f = $('probe-form').elements;
+  for (const name of ['how', 'slave', 'function', 'address', 'count']) f[name].disabled = running;
+  $('probe-start').hidden = running;
+  $('probe-start').disabled = running;
+  $('probe-stop').hidden = !running;
+  if (!running) {
+    $('probe-stop').disabled = false;
+    $('probe-stop').textContent = '停止';
+  }
+  $('probe-run').hidden = !running;
+}
+
+function updateProbeIndicators(p) {
+  const visible = isProbeTabVisible();
+  const fresh = !!(p && !p.running && p.id > 0 && p.id > probeSeen);
+  const pct = p && p.running ? (p.total ? Math.floor((p.done * 100) / p.total) : 0) : 0;
+  const btn = $('probe-status');
+  btn.hidden = !(p && (p.running || (fresh && !visible)));
+  if (p && p.running) btn.textContent = `检测中 ${pct}% · 查看`;
+  else if (fresh && !visible) btn.textContent = '检测完成 · 查看结果';
+  const badge = $('probe-tab-badge');
+  badge.textContent = p && p.running ? `${pct}%` : fresh && !visible ? '完成' : '';
 }
 
 function openProbe() {
   const p = state && state.probe;
   $('probe-error').textContent = '';
-  if (p && (p.running || p.id > probeSeen)) { showProbe(p); return; }
-  setupProbe();
-  $('probe-dialog').showModal();
+  if (!(p && p.running) && !probeEdited) syncProbeOptions(true);
+  expandDock();
+  showTab('probe');
 }
 
-// showProbe 打开对话框看某次检测：在跑就看进度，结束了就看结果。
+// showProbe 展开底部面板并切到「检测寄存器」标签页查看当前或已完成的检测。
 function showProbe(p) {
+  if (p) probeWatch = p.id;
+  expandDock();
+  showTab('probe');
+}
+
+function onProbeVisible() {
+  const p = state && state.probe;
+  if (!(p && p.running)) syncProbeOptions(!probeInitialized && !probeEdited);
+  if (!p) {
+    updateProbeIndicators(null);
+    return;
+  }
   probeWatch = p.id;
   if (p.running) {
-    probeView('run');
+    setProbeRunningUI(true);
     renderProbeRun(p);
-  } else {
-    probeShown = 0;
-    loadProbeResult();
+  } else if (p.id > 0) {
+    if (probeShown === p.id) {
+      probeSeen = Math.max(probeSeen, p.id);
+    } else if (!$('app').hidden) {
+      loadProbeResult();
+    }
   }
-  if (!$('probe-dialog').open) $('probe-dialog').showModal();
+  updateProbeIndicators(p);
 }
 
-function setupProbe() {
+function syncProbeOptions(resetFields = false) {
   const f = $('probe-form').elements;
   const tables = state ? state.tables : [];
   const pointTables = tables.some((t) => t.config.points && t.config.points.length);
   const t = tables.find((x) => !(x.config.points && x.config.points.length)) || tables[0];
   for (const o of f.how.options) if (o.value === 'points' || o.value === 'each') o.disabled = !pointTables;
-  const how = prefs.get('probeHow', '');
-  const allowed = [...f.how.options].some((o) => o.value === how && !o.disabled);
-  f.how.value = allowed ? how : pointTables ? 'points' : 'auto';
-  if (t) {
-    f.slave.value = t.config.slave || 1;
-    f.function.value = String(t.config.function);
-    f.address.value = (t.rows[0] && t.rows[0].ref) || t.config.address; // 点表读取表的起始地址存的是 0x0000，显示成 40001
-    f.count.value = t.config.count;
+  if (resetFields || !probeInitialized) {
+    const how = prefs.get('probeHow', '');
+    const allowed = [...f.how.options].some((o) => o.value === how && !o.disabled);
+    f.how.value = allowed ? how : pointTables ? 'points' : 'auto';
+    if (t) {
+      f.slave.value = t.config.slave || 1;
+      f.function.value = String(t.config.function);
+      f.address.value = (t.rows[0] && t.rows[0].ref) || t.config.address; // 点表读取表的起始地址存的是 0x0000，显示成 40001
+      f.count.value = t.config.count;
+    }
+    if (state) probeInitialized = true;
+  } else if ((f.how.value === 'points' || f.how.value === 'each') && !pointTables) {
+    f.how.value = 'auto';
   }
-  $('probe-title').textContent = '检测寄存器';
-  probeResult = null;
-  probeView('setup');
   updateProbeFields();
 }
 
@@ -809,7 +849,9 @@ function updateProbeFields() {
 }
 
 async function startProbe() {
-  const f = $('probe-form').elements;
+  const form = $('probe-form');
+  if (!form.reportValidity()) return;
+  const f = form.elements;
   const body = { how: f.how.value, slave: +f.slave.value, function: +f.function.value, address: f.address.value.trim(), count: +f.count.value };
   $('probe-error').textContent = '';
   try {
@@ -817,24 +859,32 @@ async function startProbe() {
     prefs.set('probeHow', body.how);
     probeWatch = b.id;
     probeResult = null;
-    probeView('run');
+    $('probe-result').hidden = true;
+    setProbeRunningUI(true);
     renderProbeRun(b);
+    updateProbeIndicators(b);
   } catch (e) {
     $('probe-error').textContent = e.message;
   }
 }
 
-// renderProbe 跟着状态推送更新：读取区上方的进度按钮，以及对话框里正在看的检测。
+// renderProbe 跟着状态推送更新：读取区快捷状态、底部标签徽标，以及嵌入式面板内容。
 function renderProbe(p) {
   if (probeSeen < 0) probeSeen = p && !p.running ? p.id : 0; // 打开页面前做完的检测不再提示
-  const btn = $('probe-status');
-  const fresh = p && !p.running && p.id > probeSeen;
-  btn.hidden = !(p && (p.running || fresh));
-  if (p && p.running) btn.textContent = `检测中 ${p.total ? Math.floor((p.done * 100) / p.total) : 0}% · 查看`;
-  else if (fresh) btn.textContent = '检测完成 · 查看结果';
-  if (!p || p.id !== probeWatch || !$('probe-dialog').open) return;
-  if (p.running) renderProbeRun(p);
-  else if (probeShown !== p.id) loadProbeResult();
+  if (!(p && p.running)) syncProbeOptions(!probeInitialized && !probeEdited);
+  if (p && p.running) {
+    probeWatch = p.id;
+    setProbeRunningUI(true);
+    renderProbeRun(p);
+  } else {
+    setProbeRunningUI(false);
+    if (p && p.id > 0 && probeShown !== p.id && (p.id === probeWatch || isProbeTabVisible())) {
+      loadProbeResult();
+    } else if (p && p.id > 0 && probeShown === p.id && isProbeTabVisible()) {
+      probeSeen = Math.max(probeSeen, p.id);
+    }
+  }
+  updateProbeIndicators(p);
 }
 
 function renderProbeRun(p) {
@@ -846,11 +896,13 @@ function renderProbeRun(p) {
 }
 
 async function loadProbeResult() {
+  if (probeLoading) return;
+  probeLoading = true;
   try {
     const v = await api('GET', '/api/probe');
-    if (v.running) return; // 还在跑，等推送
+    if (v.running || !v.id) return; // 还在跑或暂无结果
     probeShown = probeWatch = v.id;
-    probeSeen = Math.max(probeSeen, v.id);
+    if (isProbeTabVisible()) probeSeen = Math.max(probeSeen, v.id);
     probeResult = v;
     $('probe-title').textContent = '检测结果 · ' + v.title;
     const verdict = $('probe-verdict');
@@ -863,10 +915,14 @@ async function loadProbeResult() {
         h('tbody', {}, rows.map((r) => h('tr', {}, r.map((x) => h('td', {}, x))))))] : []),
       ...(v.rows.length > rows.length ? [h('div', { class: 'muted' }, `只列出前 ${rows.length} 行，共 ${v.rows.length} 行；完整清单在检测报告里`)] : []));
     $('probe-use').textContent = v.readable ? `按可读范围新建读取表（${v.readable.address} 起 ${Math.min(v.readable.count, PROBE_MAX[v.function])} 个）` : '';
-    probeView('result');
-    if (state) renderProbe(state.probe);
+    $('probe-use').hidden = !v.readable;
+    $('probe-result').hidden = false;
+    setProbeRunningUI(false);
+    updateProbeIndicators(state ? state.probe : v);
   } catch (e) {
     $('probe-error').textContent = e.message;
+  } finally {
+    probeLoading = false;
   }
 }
 
@@ -900,7 +956,6 @@ async function downloadProbeReport() {
 function useReadable() {
   const v = probeResult;
   if (!v || !v.readable) return;
-  $('probe-dialog').close();
   openTableDialog(null);
   const f = $('table-form').elements;
   f.slave.value = v.slave;
@@ -1037,10 +1092,20 @@ async function loadRecords() {
 
 // ---- 下方面板：标签页、高度、收起 ----
 
+const DOCK_TABS = ['packets', 'logs', 'records', 'probe'];
+function expandDock() {
+  const dock = $('dock');
+  if (!dock.classList.contains('collapsed')) return;
+  dock.classList.remove('collapsed');
+  $('dock-toggle').textContent = '收起';
+  prefs.set('dockCollapsed', false);
+}
 function showTab(name) {
+  if (!DOCK_TABS.includes(name)) name = 'packets';
   document.querySelectorAll('.tabs [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-  for (const t of ['packets', 'logs', 'records']) $('tab-' + t).hidden = t !== name;
+  for (const t of DOCK_TABS) $('tab-' + t).hidden = t !== name;
   if (name === 'records' && !$('app').hidden) loadRecords(); // 登录前不取，否则 401 会让登录页显示“登录已过期”
+  if (name === 'probe') onProbeVisible();
   prefs.set('tab', name);
 }
 
@@ -1053,6 +1118,7 @@ function setupDock() {
     const collapsed = dock.classList.toggle('collapsed');
     $('dock-toggle').textContent = collapsed ? '展开' : '收起';
     prefs.set('dockCollapsed', collapsed);
+    if (!collapsed && !$('tab-probe').hidden) onProbeVisible();
   };
   $('grip').addEventListener('pointerdown', (e) => {
     if (dock.classList.contains('collapsed')) return;
@@ -1152,29 +1218,28 @@ function bind() {
   $('probe').onclick = openProbe;
   $('probe-status').onclick = () => { if (state && state.probe) showProbe(state.probe); };
   const pf = $('probe-form');
-  pf.elements.how.onchange = updateProbeFields;
+  for (const name of ['slave', 'address', 'count']) pf.elements[name].addEventListener('input', () => { probeEdited = true; });
+  pf.elements.how.onchange = () => { probeEdited = true; updateProbeFields(); };
   pf.elements.function.onchange = () => {
+    probeEdited = true;
     const a = pf.elements.address;
     if (Object.values(DEFAULT_ADDR).includes(a.value.trim())) a.value = DEFAULT_ADDR[pf.elements.function.value];
   };
+  updateProbeFields();
   pf.addEventListener('submit', (e) => {
-    const v = e.submitter && e.submitter.value;
-    if (!v || v === 'close') return;
     e.preventDefault();
-    if (v === 'start') startProbe();
+    const v = e.submitter && e.submitter.value;
+    if (!v || v === 'start') startProbe();
     else if (v === 'stop') {
       $('probe-stop').disabled = true;
       $('probe-stop').textContent = '正在停止…';
-      api('POST', '/api/probe/stop').catch((err) => { $('probe-error').textContent = err.message; });
+      api('POST', '/api/probe/stop').catch((err) => {
+        $('probe-stop').disabled = false;
+        $('probe-stop').textContent = '停止';
+        $('probe-error').textContent = err.message;
+      });
     } else if (v === 'report') downloadProbeReport();
     else if (v === 'use') useReadable();
-    else if (v === 'again') {
-      $('probe-error').textContent = '';
-      probeResult = null;
-      $('probe-title').textContent = '检测寄存器';
-      probeView('setup');
-      updateProbeFields();
-    }
   });
   $('scan').onclick = openScan;
   $('scan-form').addEventListener('submit', (e) => {
