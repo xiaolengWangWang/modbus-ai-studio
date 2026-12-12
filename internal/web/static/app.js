@@ -106,9 +106,8 @@ async function enterApp() {
   packets = [];
   lastSeq = 0;
   probeWatch = 0;
-  probeShown = 0;
   probeSeen = -1;
-  probeResult = null;
+  clearProbeResult();
   probeInitialized = false;
   probeEdited = false;
   probeReqSeq++;
@@ -760,6 +759,12 @@ function isProbeTabVisible() {
   return !$('app').hidden && !$('dock').classList.contains('collapsed') && !$('tab-probe').hidden;
 }
 
+function clearProbeResult() {
+  probeShown = 0;
+  probeResult = null;
+  $('probe-result').hidden = true;
+}
+
 function setProbeRunningUI(running) {
   const f = $('probe-form').elements;
   for (const name of ['how', 'slave', 'function', 'address', 'count']) f[name].disabled = running;
@@ -804,19 +809,29 @@ function onProbeVisible() {
   const p = state && state.probe;
   if (!(p && p.running)) syncProbeOptions(!probeInitialized && !probeEdited);
   if (!p) {
+    clearProbeResult();
+    setProbeRunningUI(false);
     updateProbeIndicators(null);
     return;
   }
   probeWatch = p.id;
   if (p.running) {
+    if (probeLoadingId) {
+      probeReqSeq++;
+      probeLoadingId = 0;
+    }
+    clearProbeResult();
     setProbeRunningUI(true);
     renderProbeRun(p);
   } else if (p.id > 0) {
     if (probeShown === p.id) {
       probeSeen = Math.max(probeSeen, p.id);
-    } else if (!$('app').hidden) {
-      loadProbeResult(p.id);
+    } else {
+      clearProbeResult();
+      if (!$('app').hidden) loadProbeResult(p.id);
     }
+  } else {
+    clearProbeResult();
   }
   updateProbeIndicators(p);
 }
@@ -863,8 +878,7 @@ async function startProbe() {
     probeReqSeq++;
     probeLoadingId = 0;
     probeWatch = b.id;
-    probeResult = null;
-    $('probe-result').hidden = true;
+    clearProbeResult();
     setProbeRunningUI(true);
     renderProbeRun(b);
     updateProbeIndicators(b);
@@ -883,9 +897,11 @@ function renderProbe(p) {
       probeLoadingId = 0;
     }
     probeWatch = p.id;
+    clearProbeResult();
     setProbeRunningUI(true);
     renderProbeRun(p);
   } else {
+    if (!p || p.id !== probeShown) clearProbeResult();
     setProbeRunningUI(false);
     if (p && p.id > 0 && probeShown !== p.id && (p.id === probeWatch || isProbeTabVisible())) {
       loadProbeResult(p.id);
