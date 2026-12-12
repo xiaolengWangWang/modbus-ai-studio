@@ -133,7 +133,7 @@ jobs:
           fi
 
           mapfile -t asset_names < <(jq -r '.assets[].name' "$manifest")
-          if (("${#asset_names[@]}" == 0)); then
+          if ((${#asset_names[@]} == 0)); then
             echo "::error::Release manifest contains no assets."
             exit 1
           fi
