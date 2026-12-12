@@ -41,7 +41,7 @@ jobs:
       - name: Verify release commit and create local main branch
         id: release
         env:
-          PUBLISH: ${{ inputs.publish }}
+          PUBLISH: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-github-only]')) }}
           WINDOWS_DEBUG: ${{ inputs.windows_debug }}
         shell: bash
         run: |
@@ -53,6 +53,7 @@ jobs:
           version=$(sed -nE 's/^var version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' cmd/modbus-ai/main.go)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
           mode=full
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$WINDOWS_DEBUG" == "true" ]]; then
             if [[ "$version" != "2.8.3" ]]; then
@@ -107,13 +108,13 @@ jobs:
           retention-days: 30
 
       - name: Configure release tag identity
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+        if: ${{ steps.release.outputs.skip != 'true' && steps.release.outputs.publish == 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Publish GitHub release only
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+        if: ${{ steps.release.outputs.skip != 'true' && steps.release.outputs.publish == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -249,7 +250,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Summarize prepared release
-        if: ${{ steps.release.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish != true) }}
+        if: ${{ steps.release.outputs.skip != 'true' && steps.release.outputs.publish != 'true' }}
         shell: bash
         run: |
           {
