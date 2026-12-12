@@ -145,7 +145,7 @@ func TestSecondaryToolsRemainInMenus(t *testing.T) {
 				labels[item.Label] = true
 			}
 		}
-		for _, label := range []string{"识别协议", "搜索站号…", "检测寄存器…", "导入点表…", "历史报文…", "自定义请求…", "AI 诊断助手…"} {
+		for _, label := range []string{"识别协议", "搜索站号…", "检测寄存器", "导入点表…", "历史报文…", "自定义请求…", "AI 诊断助手…"} {
 			if !labels[label] {
 				t.Errorf("menu is missing %q", label)
 			}
