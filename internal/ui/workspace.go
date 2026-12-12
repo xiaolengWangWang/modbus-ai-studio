@@ -293,6 +293,9 @@ func (ws *Workspace) setPoints(pts pointTable) {
 	for _, w := range ws.windows {
 		w.setDef(w.def)
 	}
+	if ws.probePanel != nil {
+		ws.probePanel.onPointsChanged()
+	}
 	ws.relayout()
 	ws.refreshStatus()
 }
