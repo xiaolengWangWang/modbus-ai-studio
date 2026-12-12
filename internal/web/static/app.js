@@ -111,6 +111,8 @@ async function enterApp() {
   probeResult = null;
   probeInitialized = false;
   probeEdited = false;
+  probeReqSeq++;
+  probeLoadingId = 0;
   renderPackets();
   listen(); // 推送连上后先补发服务端已有的报文
   refreshPorts();
@@ -751,7 +753,8 @@ let probeSeen = -1;        // 已在可见面板或初始加载时确认过的�
 let probeResult = null;
 let probeInitialized = false;
 let probeEdited = false;
-let probeLoading = false;
+let probeReqSeq = 0;       // 递增请求序号，丢弃被新检测或重连取代的过期结果响应
+let probeLoadingId = 0;    // 正在拉取结果的检测 ID
 
 function isProbeTabVisible() {
   return !$('app').hidden && !$('dock').classList.contains('collapsed') && !$('tab-probe').hidden;
@@ -812,7 +815,7 @@ function onProbeVisible() {
     if (probeShown === p.id) {
       probeSeen = Math.max(probeSeen, p.id);
     } else if (!$('app').hidden) {
-      loadProbeResult();
+      loadProbeResult(p.id);
     }
   }
   updateProbeIndicators(p);
@@ -857,6 +860,8 @@ async function startProbe() {
   try {
     const b = await api('POST', '/api/probe', body);
     prefs.set('probeHow', body.how);
+    probeReqSeq++;
+    probeLoadingId = 0;
     probeWatch = b.id;
     probeResult = null;
     $('probe-result').hidden = true;
@@ -873,13 +878,17 @@ function renderProbe(p) {
   if (probeSeen < 0) probeSeen = p && !p.running ? p.id : 0; // 打开页面前做完的检测不再提示
   if (!(p && p.running)) syncProbeOptions(!probeInitialized && !probeEdited);
   if (p && p.running) {
+    if (probeLoadingId) {
+      probeReqSeq++;
+      probeLoadingId = 0;
+    }
     probeWatch = p.id;
     setProbeRunningUI(true);
     renderProbeRun(p);
   } else {
     setProbeRunningUI(false);
     if (p && p.id > 0 && probeShown !== p.id && (p.id === probeWatch || isProbeTabVisible())) {
-      loadProbeResult();
+      loadProbeResult(p.id);
     } else if (p && p.id > 0 && probeShown === p.id && isProbeTabVisible()) {
       probeSeen = Math.max(probeSeen, p.id);
     }
@@ -895,12 +904,17 @@ function renderProbeRun(p) {
   $('probe-note').textContent = p.note || '';
 }
 
-async function loadProbeResult() {
-  if (probeLoading) return;
-  probeLoading = true;
+async function loadProbeResult(targetId = 0) {
+  const key = targetId || -1;
+  if (probeLoadingId === key) return;
+  const req = ++probeReqSeq;
+  probeLoadingId = key;
   try {
     const v = await api('GET', '/api/probe');
-    if (v.running || !v.id) return; // 还在跑或暂无结果
+    const cur = state && state.probe;
+    if (req !== probeReqSeq || v.running || !v.id) return; // 已被新检测取代、仍在跑或暂无结果
+    if (targetId > 0 && v.id !== targetId) return;
+    if (cur && (cur.running || cur.id !== v.id)) return;
     probeShown = probeWatch = v.id;
     if (isProbeTabVisible()) probeSeen = Math.max(probeSeen, v.id);
     probeResult = v;
@@ -920,9 +934,10 @@ async function loadProbeResult() {
     setProbeRunningUI(false);
     updateProbeIndicators(state ? state.probe : v);
   } catch (e) {
+    if (req !== probeReqSeq) return;
     $('probe-error').textContent = e.message;
   } finally {
-    probeLoading = false;
+    if (req === probeReqSeq) probeLoadingId = 0;
   }
 }
 
@@ -1228,19 +1243,19 @@ function bind() {
   updateProbeFields();
   pf.addEventListener('submit', (e) => {
     e.preventDefault();
-    const v = e.submitter && e.submitter.value;
-    if (!v || v === 'start') startProbe();
-    else if (v === 'stop') {
-      $('probe-stop').disabled = true;
-      $('probe-stop').textContent = '正在停止…';
-      api('POST', '/api/probe/stop').catch((err) => {
-        $('probe-stop').disabled = false;
-        $('probe-stop').textContent = '停止';
-        $('probe-error').textContent = err.message;
-      });
-    } else if (v === 'report') downloadProbeReport();
-    else if (v === 'use') useReadable();
+    if (!$('probe-start').disabled) startProbe();
   });
+  $('probe-stop').onclick = () => {
+    $('probe-stop').disabled = true;
+    $('probe-stop').textContent = '正在停止…';
+    api('POST', '/api/probe/stop').catch((err) => {
+      $('probe-stop').disabled = false;
+      $('probe-stop').textContent = '停止';
+      $('probe-error').textContent = err.message;
+    });
+  };
+  $('probe-report').onclick = downloadProbeReport;
+  $('probe-use').onclick = useReadable;
   $('scan').onclick = openScan;
   $('scan-form').addEventListener('submit', (e) => {
     const v = e.submitter && e.submitter.value;
