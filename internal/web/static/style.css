@@ -215,7 +215,7 @@ table.grid .changed { animation: flash 0.9s ease-out; }
 @keyframes flash { from { background: var(--flash); } to { background: transparent; } }
 .stale table.grid td.val { color: var(--muted); }
 
-/* 下方：报文、日志、记录文件 */
+/* 下方：报文、日志、记录文件、检测寄存器 */
 .dock {
   height: 34vh;
   max-height: 60vh; /* 拖动保存的高度换到小屏上也不会把读取区挤没 */
@@ -317,6 +317,24 @@ dialog h3 { margin: 0; font-size: 16px; }
 .probe-fails table { border-collapse: collapse; width: 100%; }
 .probe-fails th, .probe-fails td { text-align: left; padding: 2px 10px 2px 0; border-bottom: 1px solid var(--line); }
 #probe-note-wrap { display: grid; gap: 3px; }
+.probe-panel { flex: 1; min-height: 0; min-width: 0; max-width: 100%; display: flex; flex-direction: column; }
+.probe-toolbar { flex-shrink: 0; min-width: 0; max-width: 100%; }
+.probe-toolbar label { font-size: 12px; color: var(--muted); min-width: 0; max-width: 100%; }
+.probe-toolbar input, .probe-toolbar select { color: var(--text); font-size: 13px; min-width: 0; max-width: 100%; }
+.probe-slave { width: 5em; }
+.probe-addr { width: 8.5em; font-family: var(--mono); }
+.probe-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 8px 20px 10px; display: flex; flex-direction: column; gap: 6px; }
+.probe-heading { font-weight: 600; color: var(--text); }
+.probe-explain { margin: 0; }
+.probe-error { min-height: 0; }
+.probe-error:empty { display: none; }
+#probe-result { display: grid; gap: 8px; min-width: 0; }
+#probe-result .result { min-width: 0; }
+#tab-probe .probe-text { max-height: none; overflow-wrap: anywhere; }
+#tab-probe .probe-fails { max-height: 26vh; }
+.probe-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.probe-result-actions #probe-note-wrap { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 6px; flex: 1 1 220px; min-width: 0; max-width: 100%; }
+.probe-result-actions #probe-report-note { flex: 1 1 140px; min-width: 0; max-width: 100%; }
 .probe-status { color: var(--warn); }
 .scan-found { max-height: 40vh; overflow: auto; }
 .scan-hit { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 4px 0; border-bottom: 1px solid var(--line); }
@@ -445,7 +463,7 @@ dialog h3 { font-size: 18px; }
   main { padding: 14px 12px; }
   .tabs { padding-inline: 8px; }
   .toolbar { padding-inline: 10px; }
-  .packets, .logs, .records { padding-inline: 10px; }
+  .packets, .logs, .records, .probe-body { padding-inline: 10px; }
   .packet-rtt:empty { display: none; }
 }
 @media (max-width: 980px) {
@@ -486,6 +504,12 @@ dialog h3 { font-size: 18px; }
   .tabs button { padding: 4px 7px; }
   .toolbar { max-height: 48%; overflow: auto; }
   .packets, .logs, .records { min-height: 0; padding: 4px 8px; }
+  #tab-probe .probe-panel { overflow: auto; }
+  #tab-probe .probe-toolbar { max-height: none; overflow: visible; }
+  #tab-probe .probe-toolbar label, .probe-result-actions #probe-note-wrap { white-space: normal; flex-wrap: wrap; }
+  #tab-probe .probe-body { flex: 0 0 auto; overflow: visible; padding: 6px 8px 8px; }
+  #tab-probe .probe-fails { max-height: none; overflow-x: auto; }
+  .probe-heading, .probe-explain, .probe-error { overflow-wrap: anywhere; }
   dialog { max-height: calc(100vh - 20px); overflow: auto; }
   dialog form { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; }
   dialog form > * { min-width: 0; }
@@ -496,8 +520,8 @@ dialog h3 { font-size: 18px; }
 @media (max-width: 640px) {
   .tables { grid-template-columns: minmax(0, 1fr); }
   .brand > span:not(.brand-mark), .action-label, .action-divider { display: none; }
-  .tabs { flex-wrap: wrap; }
+  .tabs { flex-wrap: nowrap; overflow-x: auto; }
   .tabs .count { display: none; }
-  .tabs button { padding: 4px; }
+  .tabs button { flex-shrink: 0; padding: 4px 6px; }
   .card .actions { margin-left: 0; }
 }
