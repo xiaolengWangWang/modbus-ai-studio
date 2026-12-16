@@ -7,7 +7,7 @@ require (
 	github.com/go-text/typesetting v0.3.4
 	github.com/google/uuid v1.6.0
 	go.bug.st/serial v1.6.4
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.43.0
 	modernc.org/sqlite v1.60.1
 )
