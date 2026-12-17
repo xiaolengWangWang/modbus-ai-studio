@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -50,6 +52,21 @@ func TestDesktopTextSizeMenuKeepsActiveSession(t *testing.T) {
 }
 
 func TestDesktopComfortTextSizeConnectionBar(t *testing.T) {
+	// Desktop text size is applied at startup. Use a fresh Fyne process so
+	// earlier windows and renderer caches cannot affect the captured pixels.
+	const child = "MODBUS_TEST_COMFORT_STARTUP"
+	if os.Getenv(child) != "1" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.run=^TestDesktopComfortTextSizeConnectionBar$", "-test.timeout=2m")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("comfort startup: %v\n%s", err, out)
+		}
+		return
+	}
 	a := test.NewTempApp(t)
 	platform.SaveDesktopTextSize(a, 14)
 	platform.ConfigureApp(a)
