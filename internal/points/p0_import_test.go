@@ -3,167 +3,99 @@ package points
 import (
 	"bytes"
 	"encoding/csv"
-	"fmt"
 	"strings"
 	"testing"
-	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
-type p0SpanItem struct {
-	line    int
-	slaveID uint8
-	region  string
-	name    string
-	start   uint32
-	span    uint32
-}
-
-type p0RowDiagnostic struct {
-	line        int
-	name        string
-	address     string
-	severity    string // "error" | "warning"
-	field       string
-	message     string
-	overlapLine int
-}
-
-func p0DetectDelimiter(sample string) rune {
-	candidates := []rune{',', ';', '\t'}
-	lines := strings.Split(strings.ReplaceAll(sample, "\r\n", "\n"), "\n")
-	var dataLines []string
-	for _, raw := range lines {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		dataLines = append(dataLines, trimmed)
-		if len(dataLines) >= 5 {
-			break
-		}
+func TestDecodeCSVBytesUTF8BOMAndDelimiter(t *testing.T) {
+	raw := []byte("\xEF\xBB\xBF# 注释行\r\n名称;地址;类型\r\n\"一网;供温\";40001;FLOAT32\r\n一网回温;40003;FLOAT32\r\n")
+	res, err := DecodeCSVBytes(raw, CSVDecodeOptions{})
+	if err != nil {
+		t.Fatalf("DecodeCSVBytes failed: %v", err)
 	}
-	if len(dataLines) == 0 {
-		return ','
+	if !res.HasBOM || res.Encoding != "utf-8" || res.Separator != ';' || res.HasReplacementChar {
+		t.Fatalf("unexpected decode result: %+v", res)
 	}
-
-	bestRune := ','
-	bestScore := -1
-	for _, sep := range candidates {
-		headerCols := strings.Count(dataLines[0], string(sep))
-		if headerCols == 0 {
-			continue
-		}
-		score := headerCols * 10
-		for _, line := range dataLines[1:] {
-			if strings.Count(line, string(sep)) == headerCols {
-				score += 5
-			}
-		}
-		if score > bestScore {
-			bestScore = score
-			bestRune = sep
-		}
-	}
-	return bestRune
-}
-
-func p0DetectRegisterOverlaps(items []p0SpanItem) []p0RowDiagnostic {
-	var diags []p0RowDiagnostic
-	for i := 0; i < len(items); i++ {
-		for j := i + 1; j < len(items); j++ {
-			a, b := items[i], items[j]
-			if a.slaveID != b.slaveID || a.region != b.region {
-				continue
-			}
-			aEnd := a.start + a.span
-			bEnd := b.start + b.span
-			if a.start < bEnd && b.start < aEnd {
-				diags = append(diags, p0RowDiagnostic{
-					line:        b.line,
-					name:        b.name,
-					address:     fmt.Sprintf("%d", b.start),
-					severity:    "warning",
-					field:       "address",
-					message:     fmt.Sprintf("寄存器区间 [%d,%d) 与第 %d 行(%s)重叠", b.start, bEnd, a.line, a.name),
-					overlapLine: a.line,
-				})
-			}
-		}
-	}
-	return diags
-}
-
-func p0FormatErrorReportCSV(diags []p0RowDiagnostic) ([]byte, error) {
-	var buf bytes.Buffer
-	// UTF-8 BOM for direct opening in Excel on Windows
-	buf.Write([]byte{0xEF, 0xBB, 0xBF})
-	w := csv.NewWriter(&buf)
-	if err := w.Write([]string{"行号", "点位名称", "原始地址", "级别", "字段", "原因"}); err != nil {
-		return nil, err
-	}
-	for _, d := range diags {
-		row := []string{
-			fmt.Sprintf("%d", d.line),
-			d.name,
-			d.address,
-			d.severity,
-			d.field,
-			d.message,
-		}
-		if err := w.Write(row); err != nil {
-			return nil, err
-		}
-	}
-	w.Flush()
-	if err := w.Error(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-func TestP0CSVDelimiterAndBOMHandling(t *testing.T) {
-	raw := "\xEF\xBB\xBF# 注释行\r\n名称;地址;类型\r\n一网供温;40001;FLOAT32\r\n一网回温;40003;FLOAT32\r\n"
-	cleaned := strings.TrimPrefix(raw, "\xEF\xBB\xBF")
-	if !utf8.ValidString(cleaned) {
-		t.Fatalf("expected valid utf-8 string")
-	}
-	sep := p0DetectDelimiter(cleaned)
-	if sep != ';' {
-		t.Fatalf("expected delimiter ';', got %q", sep)
-	}
-
-	tabSample := "name\taddress\ttype\nsupply_temp\t40001\tFLOAT32\n"
-	if got := p0DetectDelimiter(tabSample); got != '\t' {
-		t.Fatalf("expected delimiter '\\t', got %q", got)
+	if !strings.Contains(res.Text, "一网;供温") {
+		t.Fatalf("expected decoded chinese content, got %q", res.Text)
 	}
 }
 
-func TestP0RegisterSpanOverlapDetection(t *testing.T) {
-	items := []p0SpanItem{
-		{line: 2, slaveID: 1, region: "holding", name: "一网供温", start: 100, span: 2},
-		{line: 3, slaveID: 1, region: "holding", name: "一网回温", start: 101, span: 2}, // overlaps line 2
-		{line: 4, slaveID: 1, region: "holding", name: "补水压力", start: 105, span: 1},
-		{line: 5, slaveID: 2, region: "holding", name: "二号站供温", start: 100, span: 2}, // different slaveID
+func TestDecodeCSVBytesGB18030AutoAndOverride(t *testing.T) {
+	src := "名称\t地址\t类型\n二网供水温度\t40010\tFLOAT32\n"
+	gbkBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(src))
+	if err != nil {
+		t.Fatalf("encode gb18030 failed: %v", err)
 	}
 
-	diags := p0DetectRegisterOverlaps(items)
+	autoRes, err := DecodeCSVBytes(gbkBytes, CSVDecodeOptions{})
+	if err != nil {
+		t.Fatalf("auto decode gb18030 failed: %v", err)
+	}
+	if autoRes.Encoding != "gb18030" || autoRes.Separator != '\t' {
+		t.Fatalf("unexpected auto gb18030 result: %+v", autoRes)
+	}
+	if !strings.Contains(autoRes.Text, "二网供水温度") {
+		t.Fatalf("expected chinese point name, got %q", autoRes.Text)
+	}
+
+	if _, err := DecodeCSVBytes(gbkBytes, CSVDecodeOptions{Encoding: "utf-8"}); err == nil {
+		t.Fatalf("expected error when forcing utf-8 on gb18030 bytes")
+	}
+
+	overrideRes, err := DecodeCSVBytes(gbkBytes, CSVDecodeOptions{Encoding: "gbk", Separator: ';'})
+	if err != nil {
+		t.Fatalf("override gbk failed: %v", err)
+	}
+	if overrideRes.Encoding != "gb18030" || overrideRes.Separator != ';' {
+		t.Fatalf("unexpected override result: %+v", overrideRes)
+	}
+}
+
+func TestRegisterSpanForDataType(t *testing.T) {
+	if got := RegisterSpanForDataType("FLOAT32", 0); got != 2 {
+		t.Fatalf("FLOAT32 span = %d, want 2", got)
+	}
+	if got := RegisterSpanForDataType("INT64", 0); got != 4 {
+		t.Fatalf("INT64 span = %d, want 4", got)
+	}
+	if got := RegisterSpanForDataType("ASCII", 5); got != 3 {
+		t.Fatalf("ASCII(5) span = %d, want 3", got)
+	}
+	if got := RegisterSpanForDataType("UINT16", 0); got != 1 {
+		t.Fatalf("UINT16 span = %d, want 1", got)
+	}
+}
+
+func TestDetectRegisterSpanOverlaps(t *testing.T) {
+	items := []RegisterSpanItem{
+		{Line: 2, SlaveID: 1, Region: "holding", Name: "一网供温", Start: 100, Span: RegisterSpanForDataType("FLOAT32", 0)},
+		{Line: 3, SlaveID: 1, Region: "holding", Name: "一网回温", Start: 101, Span: RegisterSpanForDataType("FLOAT32", 0)}, // overlaps line 2
+		{Line: 4, SlaveID: 1, Region: "holding", Name: "补水压力", Start: 105, Span: RegisterSpanForDataType("UINT16", 0)},
+		{Line: 5, SlaveID: 2, Region: "holding", Name: "二号站供温", Start: 100, Span: RegisterSpanForDataType("FLOAT32", 0)}, // different slaveID
+		{Line: 6, SlaveID: 1, Region: "input", Name: "输入寄存器温", Start: 100, Span: RegisterSpanForDataType("FLOAT32", 0)},   // different region
+	}
+
+	diags := DetectRegisterSpanOverlaps(items)
 	if len(diags) != 1 {
 		t.Fatalf("expected 1 overlap warning, got %d (%+v)", len(diags), diags)
 	}
-	if diags[0].line != 3 || diags[0].overlapLine != 2 || diags[0].severity != "warning" {
+	if diags[0].Line != 3 || diags[0].OverlapLine != 2 || diags[0].Severity != ImportSeverityWarning {
 		t.Fatalf("unexpected overlap diagnostic: %+v", diags[0])
 	}
 }
 
-func TestP0ErrorReportCSVExport(t *testing.T) {
-	diags := []p0RowDiagnostic{
-		{line: 3, name: "一网回温", address: "40102", severity: "warning", field: "address", message: "与第 2 行寄存器重叠", overlapLine: 2},
-		{line: 7, name: "阀门开度", address: "bad", severity: "error", field: "address", message: "非法地址格式"},
+func TestFormatImportDiagnosticsCSV(t *testing.T) {
+	diags := []ImportRowDiagnostic{
+		{Line: 3, Name: "一网回温", Address: "40102", Severity: ImportSeverityWarning, Field: "address", Message: "与第 2 行寄存器重叠", OverlapLine: 2},
+		{Line: 7, Name: "阀门开度", Address: "bad", Severity: ImportSeverityError, Field: "address", Message: "非法地址格式"},
 	}
 
-	out, err := p0FormatErrorReportCSV(diags)
+	out, err := FormatImportDiagnosticsCSV(diags)
 	if err != nil {
-		t.Fatalf("format error report csv failed: %v", err)
+		t.Fatalf("FormatImportDiagnosticsCSV failed: %v", err)
 	}
 	if !bytes.HasPrefix(out, []byte{0xEF, 0xBB, 0xBF}) {
 		t.Fatalf("expected UTF-8 BOM prefix")
@@ -177,7 +109,7 @@ func TestP0ErrorReportCSVExport(t *testing.T) {
 	if len(records) != 3 {
 		t.Fatalf("expected 3 rows (header + 2 diagnostics), got %d", len(records))
 	}
-	if records[1][0] != "3" || records[1][3] != "warning" || records[2][0] != "7" || records[2][3] != "error" {
+	if records[1][0] != "3" || records[1][3] != ImportSeverityWarning || records[2][0] != "7" || records[2][3] != ImportSeverityError {
 		t.Fatalf("unexpected csv rows: %+v", records)
 	}
 }
