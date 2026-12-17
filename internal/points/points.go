@@ -383,12 +383,20 @@ func readCSV(data []byte) ([][]string, []int, error) {
 		}
 		data = d
 	}
-	r := csv.NewReader(bytes.NewReader(data))
+	return readDelimited(context.Background(), bytes.NewReader(data), ',')
+}
+
+func readDelimited(ctx context.Context, src io.Reader, sep rune) ([][]string, []int, error) {
+	r := csv.NewReader(src)
+	r.Comma = sep
 	r.FieldsPerRecord = -1
 	r.TrimLeadingSpace = true
 	var rows [][]string
 	var sourceRows []int
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		row, err := r.Read()
 		if err == io.EOF {
 			return rows, sourceRows, nil
@@ -437,28 +445,27 @@ func (e overlapError) Error() string { return string(e) }
 // add 加入一个点，与已有的点重复或重叠时报错，说明是和哪个点冲突。
 // 同一个寄存器上可以有 16 个位点（位号不同），但不能再有占这个寄存器的整寄存器点。
 func (t Table) Add(p Point) error {
-	ref := p.Ref()
 	if int(p.Offset)+p.Regs() > 0x10000 {
-		return fmt.Errorf("%s 占用 %d 个地址，超出协议地址范围", ref, p.Regs())
+		return fmt.Errorf("%s 占用 %d 个地址，超出协议地址范围", p.Ref(), p.Regs())
 	}
 	if prev, dup := t[p.Key()]; dup {
-		return overlapError(fmt.Sprintf("地址 %s 与“%s”重复", ref, prev.Name))
+		return overlapError(fmt.Sprintf("地址 %s 与“%s”重复", p.Ref(), prev.Name))
 	}
 	_, isBit := p.BitIndex()
 	if prev, ok := t.Get(p.Area, p.Offset); ok && isBit {
-		return overlapError(fmt.Sprintf("地址 %s 所在的寄存器已经是“%s”（%s），不能再按位定义", ref, prev.Name, prev.Type))
+		return overlapError(fmt.Sprintf("地址 %s 所在的寄存器已经是“%s”（%s），不能再按位定义", p.Ref(), prev.Name, prev.Type))
 	}
 	if prev, ok := t.Cover(p.Area, p.Offset); ok {
-		return overlapError(fmt.Sprintf("地址 %s 被“%s”占用：它是 %s，占 %s", ref, prev.Name, prev.Type, modbus.ReferenceSpan(prev.Area, prev.Offset, prev.Regs())))
+		return overlapError(fmt.Sprintf("地址 %s 被“%s”占用：它是 %s，占 %s", p.Ref(), prev.Name, prev.Type, modbus.ReferenceSpan(prev.Area, prev.Offset, prev.Regs())))
 	}
 	for k := 0; k < p.Regs() && !isBit; k++ {
 		if bits := t.Bits(p.Area, p.Offset+uint16(k)); len(bits) > 0 {
-			return overlapError(fmt.Sprintf("%s 占用的寄存器 %s 已经按位定义了“%s”等 %d 个位点", ref, modbus.Reference(p.Area, p.Offset+uint16(k)), bits[0].Name, len(bits)))
+			return overlapError(fmt.Sprintf("%s 占用的寄存器 %s 已经按位定义了“%s”等 %d 个位点", p.Ref(), modbus.Reference(p.Area, p.Offset+uint16(k)), bits[0].Name, len(bits)))
 		}
 	}
 	for k := 1; k < p.Regs(); k++ {
 		if next, ok := t.Get(p.Area, p.Offset+uint16(k)); ok {
-			return overlapError(fmt.Sprintf("%s 占用 %d 个寄存器，其中 %s 已经是“%s”", ref, p.Regs(), modbus.Reference(p.Area, next.Offset), next.Name))
+			return overlapError(fmt.Sprintf("%s 占用 %d 个寄存器，其中 %s 已经是“%s”", p.Ref(), p.Regs(), modbus.Reference(p.Area, next.Offset), next.Name))
 		}
 	}
 	t[p.Key()] = p
@@ -483,9 +490,11 @@ func parsePointRows(ctx context.Context, rows [][]string, sourceLine func(int) i
 			return nil, nil, fmt.Errorf("表头缺少“%s”列。表头应为：地址,名称,类型,字节序,倍率,单位,读写,最小,最大,枚举", need)
 		}
 	}
-	var out []Point
-	var sourceRows []int
-	seen := Table{}
+	// Limit the initial allocation for files with many empty or invalid rows.
+	nRows := min(len(rows)-1, 16384)
+	out := make([]Point, 0, nRows)
+	sourceRows := make([]int, 0, nRows)
+	seen := make(Table, nRows)
 	for n, row := range rows[1:] {
 		if n%rowStep == 0 {
 			if err := ctx.Err(); err != nil {

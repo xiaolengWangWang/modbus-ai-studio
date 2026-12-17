@@ -376,11 +376,19 @@ func (ws *Workspace) startPointImport(rc fyne.URIReadCloser) {
 			data, err = io.ReadAll(r)
 		}
 		var imp pointImport
+		var meta points.CSVDecodeResult
+		var csvInput bool
 		if err == nil && len(data) > maxPointFileBytes {
 			err = fmt.Errorf("点表文件超过 64 MB，请拆分后导入")
 		}
 		if err == nil && ctx.Err() == nil {
-			imp, err = parsePoints(ctx, name, data, func(f float64) { show("正在解析点表：", 0.1+0.9*f) })
+			report := func(f float64) { show("正在解析点表：", 0.1+0.9*f) }
+			csvInput = !strings.EqualFold(filepath.Ext(name), ".xlsx")
+			if csvInput {
+				imp, meta, err = points.ParseCSVPreview(ctx, data, points.CSVDecodeOptions{}, report)
+			} else {
+				imp, err = parsePoints(ctx, name, data, report)
+			}
 		}
 		uiDo(func() {
 			defer cancel()
@@ -391,6 +399,10 @@ func (ws *Workspace) startPointImport(rc fyne.URIReadCloser) {
 			cancelled := ctx.Err() != nil
 			dlg.Hide()
 			if cancelled {
+				return
+			}
+			if csvInput {
+				ws.csvPreview(name, data, imp, meta, err)
 				return
 			}
 			if err != nil {

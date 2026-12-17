@@ -44,6 +44,11 @@ func (ws *Workspace) showProbePanel(w *readWindow, d readDef, out probeOutput, r
 		widget.NewButton("复制结果", func() { ws.app.Clipboard().SetContent(out.Text) }),
 		widget.NewButton("AI分析结果", func() { ws.openAIFrom(aiTarget{probe: result}, nil) }),
 	}
+	if result != nil && slices.Contains(result.states, 1) {
+		buttons = append(buttons, widget.NewButton("导出点表草稿", func() {
+			ws.exportProbeDraft(d, result.states)
+		}))
+	}
 	if pr != nil {
 		buttons = append(buttons, widget.NewButton("导出报告", func() { ws.exportReportDialog(pr, out) }))
 	}

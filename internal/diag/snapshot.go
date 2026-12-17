@@ -275,17 +275,24 @@ func (s *SnapshotStore) Delete(id string) bool {
 // DiffSnapshots compares left (baseline) against right (target/live) and returns
 // deterministically sorted diff rows.
 func DiffSnapshots(left, right PointSnapshot, opts DiffOptions) []SnapshotDiffRow {
-	keySet := make(map[PointKey]struct{}, len(left.Items)+len(right.Items))
-	for k := range left.Items {
-		keySet[k] = struct{}{}
+	// Filter before sorting or copying values. Faults and recoveries must
+	// remain visible even when the register bytes are unchanged.
+	var keys []PointKey
+	if !opts.OnlyChanged {
+		keys = make([]PointKey, 0, max(len(left.Items), len(right.Items)))
+	}
+	for k, before := range left.Items {
+		if opts.OnlyChanged {
+			if after, ok := right.Items[k]; ok && isQualityOK(after.Quality) && !isSnapshotItemModified(before, after, opts.CompareHex) {
+				continue
+			}
+		}
+		keys = append(keys, k)
 	}
 	for k := range right.Items {
-		keySet[k] = struct{}{}
-	}
-
-	keys := make([]PointKey, 0, len(keySet))
-	for k := range keySet {
-		keys = append(keys, k)
+		if _, exists := left.Items[k]; !exists {
+			keys = append(keys, k)
+		}
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		return comparePointKeys(keys[i], keys[j]) < 0
@@ -335,9 +342,6 @@ func DiffSnapshots(left, right PointSnapshot, opts DiffOptions) []SnapshotDiffRo
 			}
 		}
 
-		if opts.OnlyChanged && row.Status == DiffUnchanged {
-			continue
-		}
 		rows = append(rows, row)
 	}
 	return rows

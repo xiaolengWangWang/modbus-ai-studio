@@ -138,6 +138,8 @@ func NewP0ImportDiagnosticPanel(onOptionsChanged func(points.CSVDecodeOptions), 
 			p.encSelect,
 			widget.NewLabel("分隔符"),
 			p.sepSelect,
+		),
+		container.NewHBox(
 			widget.NewLabel("筛选"),
 			p.filterSel,
 			p.exportBtn,

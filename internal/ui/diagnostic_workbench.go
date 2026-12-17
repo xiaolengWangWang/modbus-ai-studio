@@ -1,0 +1,230 @@
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/widget"
+
+	"modbus-ai-studio/internal/diag"
+	"modbus-ai-studio/internal/modbus"
+)
+
+// Work from one locked copy of the last poll. A failed poll can leave good
+// register bytes in the cache, so always carry quality and last success time.
+func (w *readWindow) diagnosticItems() ([]diag.SnapshotItem, time.Time, error) {
+	regs, last, fault := w.snapshot()
+	quality := "ok"
+	switch {
+	case fault != nil:
+		quality = fault.Error()
+	case len(regs) == 0:
+		quality = "尚无数据"
+	case w.ws.session == nil || w.ws.session.lost != nil:
+		quality = "已断开，缓存值"
+	case w.paused:
+		quality = "已暂停，缓存值"
+	}
+	d := w.def
+	area := map[modbus.Area]string{modbus.AreaHoldingRegisters: "holding", modbus.AreaInputRegisters: "input", modbus.AreaCoils: "coil", modbus.AreaDiscreteInputs: "discrete"}[d.area()]
+	items := make([]diag.SnapshotItem, 0, d.Qty)
+	for i := 0; i < d.Qty; i++ {
+		f := w.valueFormat(i)
+		if f.start != i {
+			continue
+		}
+		off := d.Start + uint16(i)
+		typ := f.kind.dataType()
+		if d.bits() {
+			typ = modbus.TypeBool
+		}
+		p := point{Offset: off, Area: d.area(), Type: typ, Order: f.order.For(typ), Scale: 1}
+		if f.kind == kindPoint {
+			if found, ok := w.ws.points.Get(d.area(), off); ok {
+				p = found
+			}
+		}
+		item := diag.SnapshotItem{Key: diag.PointKey{SlaveID: d.Slave, Area: area, Offset: off, Name: strings.TrimSpace(p.Name)}, DataType: string(p.Type), Endian: string(p.Order), Scale: p.Scale, Unit: p.Unit, Quality: quality}
+		if end := i + p.Regs(); end <= len(regs) {
+			item.RawRegs = regs[i:end:end]
+			text, _, err := p.Text(item.RawRegs)
+			item.ScaledText = text
+			if err != nil {
+				item.Quality = err.Error()
+			} else if p.Type != typeString {
+				v, _, err := p.Value(item.RawRegs)
+				item.NumericValue, item.HasNumeric = v, err == nil
+			}
+		} else if quality == "ok" {
+			item.Quality = "寄存器数据不完整"
+		}
+		items = append(items, item)
+	}
+	return items, last, fault
+}
+
+func (ws *Workspace) openDiagnosticWorkbench() {
+	w := ws.current()
+	if w == nil {
+		dialog.ShowInformation("诊断工作台", "请先新建或选中一个读取窗口。", ws.win)
+		return
+	}
+	session := ws.session
+	d := w.def
+	tracker := diag.NewChangeTracker(diag.ChangeTrackerOptions{})
+	store := diag.NewSnapshotStore(2)
+	var baseline, latest diag.PointSnapshot
+	var rows []diag.SnapshotDiffRow
+	var fault error
+	var selected int
+	if w.sel >= 0 {
+		selected = w.valueFormat(w.sel).start
+	}
+	status := widget.NewLabel("")
+	status.Wrapping = fyne.TextWrapWord
+	report := widget.NewLabel("")
+	report.Wrapping = fyne.TextWrapWord
+	details := container.NewVScroll(report)
+	details.SetMinSize(fyne.NewSize(300, 190))
+	show := func(i int) {
+		if i < 0 || i >= len(rows) {
+			return
+		}
+		row := rows[i]
+		if row.Right == nil {
+			return
+		}
+		selected = int(row.Key.Offset) - int(d.Start)
+		in := diag.PointDiagnosticInput{}
+		if row.Left != nil {
+			in.PrevRawRegs = row.Left.RawRegs
+			in.PrevNumeric = row.Left.NumericValue
+			in.HasPrevNum = row.Left.HasNumeric
+		}
+		var ex *modbus.ExceptionError
+		if errors.As(fault, &ex) {
+			in.ExceptionCode = uint8(ex.Code)
+			in.HasException = true
+		}
+		if w.valueFormat(selected).kind == kindPoint {
+			if p, ok := ws.points.Get(d.area(), row.Key.Offset); ok {
+				if p.Min != nil {
+					in.MinVal, in.HasMin = *p.Min, true
+				}
+				if p.Max != nil {
+					in.MaxVal, in.HasMax = *p.Max, true
+				}
+			}
+		}
+		b := diag.BuildDiagnosticBundle(diag.BundleBuildInput{Point: *row.Right, Tracker: tracker, RuleInput: in, GeneratedAt: latest.CreatedAt})
+		report.SetText(b.FormatPromptContext())
+		details.ScrollToTop()
+	}
+	list := widget.NewList(func() int { return len(rows) }, func() fyne.CanvasObject {
+		l := widget.NewLabel("")
+		l.Truncation = fyne.TextTruncateEllipsis
+		return l
+	}, func(i widget.ListItemID, obj fyne.CanvasObject) {
+		r := rows[i]
+		before, after := "—", "—"
+		if r.Left != nil && r.Left.ScaledText != "" {
+			before = r.Left.ScaledText
+		}
+		if r.Right != nil && r.Right.ScaledText != "" {
+			after = r.Right.ScaledText
+		}
+		l := obj.(*widget.Label)
+		l.Importance = widget.MediumImportance
+		if r.Status == diag.DiffFaulted {
+			l.Importance = widget.WarningImportance
+		} else if r.Status != diag.DiffUnchanged {
+			l.Importance = widget.HighImportance
+		}
+		l.SetText(fmt.Sprintf("%s %s   %s → %s", modbus.Reference(d.area(), r.Key.Offset), r.Key.Name, before, after))
+	})
+	list.OnSelected = show
+	var last time.Time
+	onlyChanges := widget.NewCheck("仅变化或异常", nil)
+	search := widget.NewEntry()
+	search.SetPlaceHolder("按地址或点名筛选")
+	copyText := widget.NewButton("复制诊断文本（含原始值）", func() { ws.app.Clipboard().SetContent(report.Text) })
+	export := widget.NewButton("导出对比 CSV", func() {
+		data, err := diag.FormatSnapshotDiffCSV(rows, false)
+		if err != nil {
+			dialog.ShowError(err, ws.win)
+			return
+		}
+		ws.saveDiagnosticFile("快照对比.csv", data)
+	})
+	var all []diag.SnapshotDiffRow
+	filter := func() {
+		query := strings.ToLower(strings.TrimSpace(search.Text))
+		rows = rows[:0]
+		index, count := 0, 0
+		for _, r := range all {
+			if r.Status != diag.DiffUnchanged {
+				count++
+			}
+			if query != "" && !strings.Contains(strings.ToLower(r.Key.Name), query) && !strings.Contains(modbus.Reference(d.area(), r.Key.Offset), query) {
+				continue
+			}
+			if int(r.Key.Offset) == int(d.Start)+selected {
+				index = len(rows)
+			}
+			rows = append(rows, r)
+		}
+		stamp := "暂无"
+		if !last.IsZero() {
+			stamp = last.Format("15:04:05.000")
+		}
+		status.SetText(fmt.Sprintf("站号 %d · FC%02d · 基准 %s → 当前 %s · 变化或异常 %d/%d · 显示 %d 行\n最后成功读取 %s · 导出当前筛选结果，关闭后清空快照", d.Slave, d.Function, baseline.CreatedAt.Format("15:04:05"), latest.CreatedAt.Format("15:04:05"), count, len(latest.Items), len(rows), stamp))
+		list.UnselectAll()
+		list.Refresh()
+		if len(rows) == 0 {
+			report.SetText("当前筛选条件下没有匹配点位。")
+			copyText.Disable()
+			export.Disable()
+			return
+		}
+		copyText.Enable()
+		export.Enable()
+		list.Select(index)
+	}
+	refresh := func() {
+		all = diag.DiffSnapshots(baseline, latest, diag.DiffOptions{OnlyChanged: onlyChanges.Checked, CompareHex: true})
+		filter()
+	}
+	onlyChanges.OnChanged = func(bool) { refresh() }
+	search.OnChanged = func(string) { filter() }
+	capture := func(reset bool) {
+		if session != ws.session || !slices.Contains(ws.windows, w) {
+			dialog.ShowInformation("诊断工作台", "连接或窗口已更换，请重新打开诊断工作台。", ws.win)
+			return
+		}
+		items, stamp, err := w.diagnosticItems()
+		last, fault = stamp, err
+		now := time.Now()
+		for _, item := range items {
+			tracker.Observe(diag.PointSample{Key: item.Key, RawRegs: item.RawRegs, ScaledText: item.ScaledText, NumericValue: item.NumericValue, HasNumeric: item.HasNumeric, Quality: item.Quality, ObservedAt: now})
+		}
+		latest = store.Capture("当前", diag.SnapshotSourceManual, items, now)
+		if reset {
+			baseline = latest
+		}
+		refresh()
+	}
+	buttons := container.NewHBox(widget.NewButton("采样对比", func() { capture(false) }), widget.NewButton("重设基准", func() { capture(true) }), export, copyText)
+	header := container.NewVBox(status, container.NewBorder(nil, nil, nil, onlyChanges, search))
+	split := container.NewHSplit(list, details)
+	split.Offset = 0.39
+	capture(true)
+	dlg := dialog.NewCustom("诊断工作台", "关闭", container.NewBorder(header, buttons, nil, nil, split), ws.win)
+	dlg.Resize(fyne.NewSize(800, 480))
+	dlg.Show()
+}

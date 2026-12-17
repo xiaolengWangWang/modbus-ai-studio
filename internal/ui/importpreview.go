@@ -12,6 +12,17 @@ import (
 
 func (ws *Workspace) showPointImportPreview(name string, imp pointImport) {
 	ws.importPreview = true
+	d := dialog.NewCustomConfirm("点表导入预检", "应用点表", "取消", pointPreview(name, imp), func(apply bool) {
+		if apply && !ws.closed {
+			ws.showImportResult(ws.applyImport(imp))
+		}
+	}, ws.win)
+	d.SetOnClosed(func() { ws.importPreview = false })
+	d.Resize(fyne.NewSize(650, 380))
+	d.Show()
+}
+
+func pointPreview(name string, imp pointImport) fyne.CanvasObject {
 	summary := widget.NewLabel(fmt.Sprintf("%s · %s · 可导入 %d 个点，跳过 %d 行", name, imp.Format, len(imp.Points), len(imp.Skipped)))
 	summary.Wrapping = fyne.TextWrapWord
 	notes := append(append([]string(nil), imp.Skipped...), imp.Notes...)
@@ -56,12 +67,5 @@ func (ws *Workspace) showPointImportPreview(name string, imp pointImport) {
 		p := imp.Points[id-len(notes)]
 		detail.SetText(strings.TrimSpace(p.Name + " " + p.Unit))
 	}
-	d := dialog.NewCustomConfirm("点表导入预检", "应用点表", "取消", container.NewBorder(summary, detail, nil, nil, list), func(apply bool) {
-		if apply && !ws.closed {
-			ws.showImportResult(ws.applyImport(imp))
-		}
-	}, ws.win)
-	d.SetOnClosed(func() { ws.importPreview = false })
-	d.Resize(fyne.NewSize(650, 380))
-	d.Show()
+	return container.NewBorder(summary, detail, nil, nil, list)
 }

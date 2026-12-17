@@ -118,10 +118,8 @@ func DecodeCSVBytes(raw []byte, opts CSVDecodeOptions) (CSVDecodeResult, error) 
 // while ignoring empty lines, '#' comment lines, and quoted delimiters.
 func DetectCSVDelimiter(sample string) rune {
 	candidates := []rune{',', ';', '\t'}
-	lines := strings.Split(strings.ReplaceAll(sample, "\r\n", "\n"), "\n")
-
-	var dataLines []string
-	for _, raw := range lines {
+	dataLines := make([]string, 0, 10)
+	for raw := range strings.SplitSeq(sample, "\n") {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue

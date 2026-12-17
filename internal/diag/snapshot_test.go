@@ -108,7 +108,7 @@ func TestFormatSnapshotDiffCSV(t *testing.T) {
 		ID: "snap-1",
 		Items: map[PointKey]SnapshotItem{
 			{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"}: {
-				Key: PointKey{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"},
+				Key:     PointKey{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"},
 				RawRegs: []uint16{0x00FA}, ScaledText: "25.0", NumericValue: 25.0, HasNumeric: true, Unit: "℃",
 			},
 		},
@@ -117,7 +117,7 @@ func TestFormatSnapshotDiffCSV(t *testing.T) {
 		ID: "snap-2",
 		Items: map[PointKey]SnapshotItem{
 			{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"}: {
-				Key: PointKey{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"},
+				Key:     PointKey{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"},
 				RawRegs: []uint16{0x0104}, ScaledText: "26.0", NumericValue: 26.0, HasNumeric: true, Unit: "℃", PacketID: 888,
 			},
 		},
@@ -171,5 +171,29 @@ func TestSnapshotStoreDeleteBaselineAndImmutability(t *testing.T) {
 	}
 	if _, hasBase := store.Baseline(); hasBase {
 		t.Fatal("deleting baseline snapshot must clear active baseline")
+	}
+}
+
+func TestSparseFilterMatchesFullDiff(t *testing.T) {
+	store := NewSnapshotStore(2)
+	item := func(n uint16, q string) SnapshotItem {
+		return SnapshotItem{Key: PointKey{Offset: n}, RawRegs: []uint16{42}, Quality: q}
+	}
+	left := store.Capture("left", "", []SnapshotItem{item(1, "ok"), item(2, "ok"), item(3, "timeout"), item(4, "ok")}, time.Now())
+	right := store.Capture("right", "", []SnapshotItem{item(1, "ok"), item(2, "timeout"), item(3, "ok"), item(5, "ok")}, time.Now())
+	for _, hex := range []bool{false, true} {
+		rows := DiffSnapshots(left, right, DiffOptions{CompareHex: hex, OnlyChanged: true})
+		if len(rows) != 4 {
+			t.Fatalf("got %v", rows)
+		}
+		for i, status := range []DiffStatus{DiffFaulted, DiffModified, DiffRemoved, DiffAdded} {
+			if rows[i].Key.Offset != uint16(i+2) || rows[i].Status != status {
+				t.Fatalf("row %d: %+v", i, rows[i])
+			}
+		}
+		rows[0].Right.RawRegs[0] = 0
+		if right.Items[rows[0].Key].RawRegs[0] != 42 {
+			t.Fatal("diff mutated snapshot")
+		}
 	}
 }
