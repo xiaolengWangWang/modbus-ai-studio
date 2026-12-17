@@ -114,6 +114,28 @@ var p1HeaderAliases = map[ImportFieldSlot][]string{
 	},
 }
 
+// stripParenthesizedNotes removes trailing/inline parenthesized notes such as "(必填)" or "（中文）".
+func stripParenthesizedNotes(raw string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range raw {
+		switch r {
+		case '(', '（', '[', '【':
+			depth++
+			continue
+		case ')', '）', ']', '】':
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // NormalizeHeaderToken normalizes header strings for alias lookup:
 // converts full-width ASCII to half-width, lowercases, and strips separators/punctuation.
 func NormalizeHeaderToken(raw string) string {
@@ -136,7 +158,7 @@ func NormalizeHeaderToken(raw string) string {
 }
 
 // ResolveHeaderColumns maps raw CSV/XLSX headers onto canonical ImportFieldSlot values,
-// supporting multi-language aliases and optional manual column index overrides.
+// supporting multi-language aliases, parenthesized header notes, and manual column index overrides.
 func ResolveHeaderColumns(headers []string, manualOverrides map[ImportFieldSlot]int) HeaderMappingResult {
 	aliasIndex := make(map[string]ImportFieldSlot, 64)
 	for slot, aliases := range p1HeaderAliases {
@@ -151,16 +173,21 @@ func ResolveHeaderColumns(headers []string, manualOverrides map[ImportFieldSlot]
 	}
 
 	slotHits := make(map[ImportFieldSlot][]int)
-	usedCol := make(map[int]bool)
 
 	for idx, h := range headers {
 		norm := NormalizeHeaderToken(h)
 		if norm == "" {
 			continue
 		}
-		if slot, ok := aliasIndex[norm]; ok {
+		slot, ok := aliasIndex[norm]
+		if !ok {
+			baseNorm := NormalizeHeaderToken(stripParenthesizedNotes(h))
+			if baseNorm != "" {
+				slot, ok = aliasIndex[baseNorm]
+			}
+		}
+		if ok {
 			slotHits[slot] = append(slotHits[slot], idx)
-			usedCol[idx] = true
 		} else {
 			res.UnmappedHeaders = append(res.UnmappedHeaders, strings.TrimSpace(h))
 		}
