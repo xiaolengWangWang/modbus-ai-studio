@@ -187,7 +187,7 @@ func newWorkspace(app fyne.App, win fyne.Window, version string, no int) *Worksp
 	ws.controlTraffic.title.Hide()
 	ws.inspect = newInspector(ws)
 	ws.log = newFaultLog(app)
-	ws.log.onSelect = ws.inspect.showLog
+	ws.bindFaultLog(ws.log, ws.inspect, win)
 	ws.status = widget.NewLabel("")
 	ws.status.Truncation = fyne.TextTruncateEllipsis
 	ws.tiles = container.NewStack()

@@ -13,16 +13,20 @@ import (
 )
 
 func (ws *Workspace) saveDiagnosticFile(name string, data []byte) {
+	ws.saveDiagnosticFileTo(ws.win, name, data)
+}
+
+func (ws *Workspace) saveDiagnosticFileTo(parent fyne.Window, name string, data []byte) {
 	d := dialog.NewFileSave(func(w fyne.URIWriteCloser, err error) {
 		if err != nil {
-			dialog.ShowError(err, ws.win)
+			dialog.ShowError(err, parent)
 			return
 		}
 		if w == nil {
 			return
 		}
-		ws.fileTask(ws.win, "导出", "正在保存文件", func(ctx context.Context) (func(), error) { return nil, writeAll(ctx, w, data) })
-	}, ws.win)
+		ws.fileTask(parent, "导出", "正在保存文件", func(ctx context.Context) (func(), error) { return nil, writeAll(ctx, w, data) })
+	}, parent)
 	d.SetFileName(name)
 	d.Show()
 }
@@ -117,40 +121,4 @@ func (ws *Workspace) exportPointTemplate() {
 		return
 	}
 	ws.saveDiagnosticFile("点表模板.csv", data)
-}
-
-func probeDraftCSV(d readDef, states []int8) ([]byte, error) {
-	var samples []points.ProbeRegisterSample
-	for i, state := range states {
-		if state != 1 || i >= d.Qty || int(d.Start)+i > 65535 {
-			continue
-		}
-		samples = append(samples, points.ProbeRegisterSample{SlaveID: d.Slave, FunctionCode: uint8(d.Function), Offset: d.Start + uint16(i), Readable: true})
-	}
-	if len(samples) == 0 {
-		return nil, fmt.Errorf("没有读取成功的地址")
-	}
-	drafts := points.ToPointDrafts(samples, points.ProbeToDraftOptions{UseManualAddress: true})
-	// Successful reads provide no evidence of write permissions.
-	for i := range drafts {
-		drafts[i].Access = "RO"
-	}
-	return points.FormatStandardTemplateCSV(drafts)
-}
-
-func (ws *Workspace) exportProbeDraft(d readDef, states []int8) {
-	dialog.ShowConfirm("导出点表草稿", "仅导出本次读取成功的地址，每个地址生成一个只读点。整段返回不代表每个点都已独立验证，请核对站号、数据类型和字节序。", func(ok bool) {
-		if !ok {
-			return
-		}
-		ws.fileTask(ws.win, "生成点表草稿", "正在转换检测结果", func(ctx context.Context) (func(), error) {
-			data, err := probeDraftCSV(d, states)
-			if err != nil {
-				return nil, err
-			}
-			return func() {
-				ws.saveDiagnosticFile(fmt.Sprintf("点表草稿-站号%d-FC%02d.csv", d.Slave, d.Function), data)
-			}, nil
-		})
-	}, ws.win)
 }

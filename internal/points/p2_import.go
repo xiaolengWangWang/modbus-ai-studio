@@ -61,22 +61,13 @@ func ToPointDrafts(samples []ProbeRegisterSample, opts ProbeToDraftOptions) []Im
 
 	drafts := make([]ImportPointDraft, 0, len(filtered))
 	for i, s := range filtered {
-		region, dataType, access, defaultPrefix := probeFunctionDefaults(s.FunctionCode)
-		prefix := strings.TrimSpace(opts.NamePrefix)
-		if prefix == "" {
-			prefix = defaultPrefix
-		}
-
-		addr := strconv.Itoa(int(s.Offset))
-		if opts.UseManualAddress {
-			addr = formatProbeManualAddress(s.FunctionCode, s.Offset)
-		}
-
+		region, dataType, access, _ := probeFunctionDefaults(s.FunctionCode)
+		name, addr := ProbeDraftIdentity(s, opts)
 		draft := InferPointDefaults(ImportPointDraft{
 			Line:     i + 2, // 1-based CSV row index after header
 			SlaveID:  s.SlaveID,
 			Region:   region,
-			Name:     fmt.Sprintf("%s_%04d", prefix, s.Offset),
+			Name:     name,
 			Address:  addr,
 			DataType: dataType,
 			Access:   access,
@@ -119,7 +110,10 @@ func FormatStandardTemplateCSV(drafts []ImportPointDraft) ([]byte, error) {
 			if d.SlaveID > 0 {
 				slaveStr = strconv.Itoa(int(d.SlaveID))
 			}
-			note := "自动生成，建议核对类型/字节序与单位"
+			note := d.Note
+			if note == "" {
+				note = "自动生成，建议核对类型/字节序与单位"
+			}
 			row := []string{
 				d.Name,
 				slaveStr,
@@ -186,4 +180,20 @@ func formatProbeManualAddress(fc uint8, offset uint16) string {
 	default:
 		return strconv.Itoa(int(offset))
 	}
+}
+
+// ProbeDraftIdentity uses identical names and address widths for the preview and CSV.
+func ProbeDraftIdentity(s ProbeRegisterSample, opts ProbeToDraftOptions) (string, string) {
+	_, _, _, defaultPrefix := probeFunctionDefaults(s.FunctionCode)
+	prefix := strings.TrimSpace(opts.NamePrefix)
+	if prefix == "" {
+		prefix = defaultPrefix
+	}
+
+	addr := strconv.Itoa(int(s.Offset))
+	if opts.UseManualAddress {
+		addr = formatProbeManualAddress(s.FunctionCode, s.Offset)
+	}
+
+	return fmt.Sprintf("%s_%04d", prefix, s.Offset), addr
 }

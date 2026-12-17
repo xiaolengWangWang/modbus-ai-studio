@@ -53,6 +53,7 @@ type ImportPointDraft struct {
 	HasScale       bool
 	Unit           string
 	Access         string
+	Note           string
 	InferredFields []ImportFieldSlot
 }
 

@@ -131,8 +131,8 @@ func newLogRow() *fyne.Container {
 	}
 	// Widths scale with the current theme rather than raw pixels.
 	unit := theme.TextSize()
-	return container.New(rowLayout{12*unit, 5*unit}, timestamp, level,
-		container.New(rowLayout{7*unit, 0}, kind, widget.NewLabel(""), detail))
+	return container.New(rowLayout{12 * unit, 5 * unit}, timestamp, level,
+		container.New(rowLayout{7 * unit, 0}, kind, widget.NewLabel(""), detail))
 }
 
 func updateLogRow(row *fyne.Container, timestamp, level, kind, detail string, importance widget.Importance) {
@@ -174,74 +174,178 @@ func (e logEntry) text() string {
 
 // faultLog 是日志列表。
 type faultLog struct {
-	entries  []logEntry // 只在 UI 线程读写
-	list     *widget.List
-	count    *widget.Label
-	root     fyne.CanvasObject
-	onSelect func(logEntry)
-	onChange func(n int) // 条数变化，用来更新页签标题
+	entries            []logEntry // 只在 UI 线程读写
+	base               int        // sequence of entries[0], so eviction need not reindex all visible rows
+	visible            []int
+	searchText         []string
+	terms              []string
+	level              *widget.Select
+	query              *widget.Entry
+	follow             *widget.Check
+	copyBtn, exportBtn *widget.Button
+	onClear            func()
+	onExport           func([]logEntry)
+	list               *widget.List
+	count              *widget.Label
+	root               fyne.CanvasObject
+	onSelect           func(logEntry)
+	onChange           func(n int) // 条数变化，用来更新页签标题
 }
 
 func newFaultLog(app fyne.App) *faultLog {
 	l := &faultLog{}
-	l.list = widget.NewList(
-		func() int { return len(l.entries) },
-		func() fyne.CanvasObject {
-			return newLogRow()
-		},
-		func(i widget.ListItemID, o fyne.CanvasObject) {
-			if i >= len(l.entries) {
-				return
-			}
-			e := l.entries[i]
-			level, imp := e.severity()
-			updateLogRow(o.(*fyne.Container), e.Time.Format("15:04:05.000"), level, e.kindLabel(), e.Detail, imp)
-		},
-	)
+	l.list = widget.NewList(func() int { return len(l.visible) }, func() fyne.CanvasObject { return newLogRow() }, func(i widget.ListItemID, o fyne.CanvasObject) {
+		if i < 0 || i >= len(l.visible) {
+			return
+		}
+		e := l.entries[l.visible[i]-l.base]
+		level, imp := e.severity()
+		updateLogRow(o.(*fyne.Container), e.Time.Format("15:04:05.000"), level, e.kindLabel(), e.Detail, imp)
+	})
 	l.list.OnSelected = func(i widget.ListItemID) {
-		if i < len(l.entries) && l.onSelect != nil {
-			l.onSelect(l.entries[i])
+		if i >= 0 && i < len(l.visible) && l.onSelect != nil {
+			l.onSelect(l.entries[l.visible[i]-l.base])
 		}
 	}
-	l.count = widget.NewLabel("0 条")
-	btn := func(label string, icon fyne.Resource, fn func()) *widget.Button {
-		b := widget.NewButtonWithIcon(label, icon, fn)
-		b.Importance = widget.LowImportance
-		return b
-	}
-	copyAll := func() {
-		var parts []string
-		for _, e := range l.entries {
-			parts = append(parts, e.text())
+	l.count = widget.NewLabel("0/0 条")
+	l.level = widget.NewSelect([]string{"全部级别", "ERROR", "WARN", "INFO"}, nil)
+	l.level.SetSelectedIndex(0)
+	l.query = widget.NewEntry()
+	l.query.SetPlaceHolder("搜索，如 站号:2 FC03 超时")
+	l.follow = widget.NewCheck("跟随", func(on bool) {
+		if on && len(l.visible) > 0 {
+			l.list.ScrollToBottom()
 		}
-		app.Clipboard().SetContent(strings.Join(parts, "\n\n"))
-	}
-	head := container.NewBorder(nil, nil,
-		container.NewHBox(btn("清空", theme.DeleteIcon(), func() { l.set(nil) }), btn("复制全部", theme.ContentCopyIcon(), copyAll)),
-		l.count)
-	columns := newLogRow()
-	updateLogRow(columns, "时间", "级别", "事件", "摘要（选中查看完整原因与报文）", widget.MediumImportance)
-	l.root = container.NewBorder(container.NewVBox(head, columns, widget.NewSeparator()), nil, nil, nil, compact(l.list))
+	})
+	l.follow.SetChecked(true)
+	l.copyBtn = widget.NewButton("复制结果", func() {
+		var b strings.Builder
+		for i, id := range l.visible {
+			if i > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString(l.entries[id-l.base].text())
+		}
+		if b.Len() > 0 {
+			app.Clipboard().SetContent(b.String())
+		}
+	})
+	l.exportBtn = widget.NewButton("导出 CSV", func() {
+		if l.onExport == nil || len(l.visible) == 0 {
+			return
+		}
+		es := make([]logEntry, len(l.visible))
+		for i, id := range l.visible {
+			es[i] = l.entries[id-l.base]
+		}
+		l.onExport(es)
+	})
+	l.copyBtn.Disable()
+	l.exportBtn.Disable()
+	l.level.OnChanged = func(string) { l.refilter() }
+	l.query.OnChanged = func(s string) { l.terms = strings.Fields(strings.ToLower(s)); l.refilter() }
+	reset := widget.NewButton("重置", func() { l.query.SetText(""); l.level.SetSelectedIndex(0) })
+	clear := widget.NewButtonWithIcon("清空视图", theme.DeleteIcon(), func() { l.set(nil) })
+	controls := container.New(flowLayout{}, l.level, fixed(185, l.query), reset, l.follow, l.copyBtn, l.exportBtn, clear, l.count)
+	head := container.New(toolbarLayout{}, controls)
+	l.root = container.New(panelLayout{header: head, wrapped: true}, head, compact(l.list))
 	return l
+}
+
+func (l *faultLog) matches(i int) bool {
+	e := l.entries[i]
+	if level, _ := e.severity(); l.level.SelectedIndex() > 0 && l.level.Selected != level {
+		return false
+	}
+	if len(l.terms) == 0 {
+		return true
+	}
+	if l.searchText[i] == "" {
+		text := strings.ToLower(e.text())
+		// Persisted events retain the window summary even when tx is absent.
+		var window, slave, fc int
+		if n, _ := fmt.Sscanf(e.Detail, "窗口 %d · Slave %d · %02X ·", &window, &slave, &fc); n == 3 {
+			text += fmt.Sprintf("\n站号:%d fc%02x ", slave, fc)
+		} else if e.tx != nil {
+			text += fmt.Sprintf("\n站号:%d fc%02x ", e.tx.Slave, e.tx.Function)
+		}
+		if e.Window > 0 {
+			text += fmt.Sprintf("窗口:%d ", e.Window)
+		}
+		l.searchText[i] = text
+	}
+	for _, t := range l.terms {
+		if strings.HasPrefix(t, "站号:") || strings.HasPrefix(t, "窗口:") {
+			t += " "
+		}
+		if !strings.Contains(l.searchText[i], t) {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *faultLog) unselect() {
+	l.list.UnselectAll()
+	if l.onClear != nil {
+		l.onClear()
+	}
+}
+func (l *faultLog) refilter() {
+	l.unselect()
+	l.visible = l.visible[:0]
+	for i := range l.entries {
+		if l.matches(i) {
+			l.visible = append(l.visible, l.base+i)
+		}
+	}
+	l.changed()
+	if l.follow.Checked && len(l.visible) > 0 {
+		l.list.ScrollToBottom()
+	}
 }
 
 func (l *faultLog) add(e logEntry) {
 	l.entries = append(l.entries, e)
-	if n := len(l.entries); n > maxLog {
-		l.entries = l.entries[n-maxLog:]
+	l.searchText = append(l.searchText, "")
+	if drop := len(l.entries) - maxLog; drop > 0 {
+		clear(l.entries[:drop])
+		clear(l.searchText[:drop])
+		l.entries = l.entries[drop:]
+		l.searchText = l.searchText[drop:]
+		l.base += drop
+		if len(l.visible) > 0 && l.visible[0] < l.base {
+			l.unselect()
+			for len(l.visible) > 0 && l.visible[0] < l.base {
+				l.visible = l.visible[1:]
+			}
+		}
+	}
+	match := l.matches(len(l.entries) - 1)
+	if match {
+		l.visible = append(l.visible, l.base+len(l.entries)-1)
 	}
 	l.changed()
-	l.list.ScrollToBottom()
+	if match && l.follow.Checked {
+		l.list.ScrollToBottom()
+	}
 }
 
 func (l *faultLog) set(es []logEntry) {
 	l.entries = es
-	l.list.UnselectAll()
-	l.changed()
+	l.base = 0
+	l.searchText = make([]string, len(es))
+	l.refilter()
 }
-
 func (l *faultLog) changed() {
-	l.count.SetText(fmt.Sprintf("%d 条", len(l.entries)))
+	l.count.SetText(fmt.Sprintf("%d/%d 条", len(l.visible), len(l.entries)))
+	if len(l.visible) > 0 {
+		l.copyBtn.Enable()
+		l.exportBtn.Enable()
+	} else {
+		l.copyBtn.Disable()
+		l.exportBtn.Disable()
+	}
 	l.list.Refresh()
 	if l.onChange != nil {
 		l.onChange(len(l.entries))

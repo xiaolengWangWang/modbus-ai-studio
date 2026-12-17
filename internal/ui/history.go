@@ -128,7 +128,8 @@ func (ws *Workspace) openHistory() {
 	ap.onUnselect = tp.onUnselect
 	anomalyTab := container.NewTabItem("异常报文", ap.root)
 	fl := newFaultLog(ws.app)
-	fl.onSelect = in.showLog
+	ws.bindFaultLog(fl, in, w)
+	fl.follow.Hide()
 	logTab := container.NewTabItem("日志", fl.root)
 	tabs := container.NewAppTabs(container.NewTabItem("报文", tp.root), anomalyTab, logTab)
 	fl.onChange = func(n int) {
