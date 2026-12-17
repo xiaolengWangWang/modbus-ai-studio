@@ -179,14 +179,16 @@ jobs:
           fi
 
           # Create a draft first; upload and verify every asset before making it public.
-          release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null || true)"
-          if [[ -z "$release_json" ]]; then
-            gh release create "$tag" --verify-tag --draft \
-              --title "Modbus AI Studio $version" \
-              --notes-file "$notes"
-            release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          # The tag lookup can return a nonempty 404 body and omit drafts.
+          # List releases with write access, then use the create response directly.
+          release_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sr --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] |
+              if length > 1 then error("multiple releases for tag") else .[0].id // empty end')"
+          if [[ -z "$release_id" ]]; then
+            release_id="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$tag" -f name="Modbus AI Studio $version" \
+              -F draft=true -F body=@"$notes" --jq '.id // empty')"
           fi
-          release_id="$(jq -r '.id // empty' <<< "$release_json")"
           if [[ -z "$release_id" ]]; then
             echo "::error::Could not create or find GitHub release $tag."
             exit 1
