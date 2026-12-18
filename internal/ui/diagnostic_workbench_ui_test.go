@@ -10,6 +10,7 @@ import (
 
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/diag"
 )
@@ -83,6 +84,7 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 		faultRows        []diag.SnapshotDiffRow
 		sentBundle       diag.DiagnosticBundle
 		sentText         string
+		snapshotSubView  WorkbenchSubView
 		subView          WorkbenchSubView
 		diffRowsLen      int
 		faultRowsLen     int
@@ -103,8 +105,8 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 			nil,
 		)
 
-		initExportHidden = panel.exportBtn.Hidden()
-		initAIHidden = panel.sendAIBtn.Hidden()
+		initExportHidden = !panel.exportBtn.Visible()
+		initAIHidden = !panel.sendAIBtn.Visible()
 
 		bundle := diag.BuildDiagnosticBundle(diag.BundleBuildInput{
 			Point: diag.SnapshotItem{
@@ -122,21 +124,21 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 			},
 		})
 		panel.SetBundle(bundle)
-		readyAIShown = !panel.sendAIBtn.Hidden()
+		readyAIShown = panel.sendAIBtn.Visible()
 
 		// Switch to snapshot diff sub-view, verify full & status-filtered rows
 		panel.SetSubView(SubViewSnapshot)
-		subView = panel.SubView()
+		snapshotSubView = panel.SubView()
 		rows = panel.DiffRows()
 		diffRowsLen = len(rows)
-		diffExportShown = !panel.exportBtn.Hidden()
+		diffExportShown = panel.exportBtn.Visible()
 
 		panel.filterSel.SetSelected("异常")
 		faultRows = panel.DiffRows()
 		faultRowsLen = len(faultRows)
 
 		panel.filterSel.SetSelected("新增")
-		emptyFilterHid = panel.exportBtn.Hidden()
+		emptyFilterHid = !panel.exportBtn.Visible()
 
 		panel.filterSel.SetSelected("全部")
 		if len(panel.DiffRows()) > 0 {
@@ -145,6 +147,7 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 
 		// Switch to AI bundle sub-view and send
 		panel.SetSubView(SubViewBundle)
+		subView = panel.SubView()
 		test.Tap(panel.sendAIBtn)
 	})
 
@@ -159,6 +162,9 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 	}
 	if !emptyFilterHid {
 		t.Fatal("expected exportBtn to be hidden when filtered diff rows are empty")
+	}
+	if snapshotSubView != SubViewSnapshot {
+		t.Fatalf("expected snapshot subView %s, got %s", SubViewSnapshot, snapshotSubView)
 	}
 	if subView != SubViewBundle {
 		t.Fatalf("expected final subView %s, got %s", SubViewBundle, subView)
@@ -194,9 +200,9 @@ func TestLayoutPresetControllerSingleDockTab(t *testing.T) {
 	locked(func() {
 		panel := NewDiagnosticWorkbenchPanel(nil, nil, nil, nil, nil, nil)
 		diagTab := container.NewTabItem("诊断台", panel.Object())
-		probeTab := container.NewTabItem("检测寄存器", nil)
+		probeTab := container.NewTabItem("检测寄存器", widget.NewLabel("probe"))
 		tabs := container.NewDocTabs(probeTab, diagTab)
-		split := container.NewVSplit(tabs, tabs)
+		split := container.NewVSplit(widget.NewLabel("main"), tabs)
 
 		ctrl := NewLayoutPresetController(split, tabs, diagTab, panel, func(spec LayoutPresetSpec) {
 			lastSpec = spec
