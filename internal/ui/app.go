@@ -53,6 +53,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/assets/icon"
+	"modbus-ai-studio/internal/diag"
 	"modbus-ai-studio/internal/diagnose"
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/transport"
@@ -137,11 +138,16 @@ type Workspace struct {
 	inspect       *inspector
 	log           *faultLog
 	probePanel    *registerProbePanel
-	tabs          *container.AppTabs // 通信报文 / 日志 / 检测寄存器
+	diagStore     *diag.SnapshotStore
+	diagPanel     *DiagnosticWorkbenchPanel
+	highlight     *ChangeHighlightAdapter
+	presets       *LayoutPresetController
+	tabs          *container.AppTabs // 通信报文 / 日志 / 检测寄存器 / 诊断台
 	mainSplit     *container.Split
 	detailsSplit  *container.Split
 	logTab        *container.TabItem
 	probeTab      *container.TabItem
+	diagTab       *container.TabItem
 	ring          packetRing // 最近的收发，出错时取出原始报文记进日志
 	status        *widget.Label
 	stats         stats
@@ -193,6 +199,13 @@ func newWorkspace(app fyne.App, win fyne.Window, version string, no int) *Worksp
 	ws.tiles = container.NewStack()
 	ws.mdi = newMDI(ws)
 	ws.probePanel = newRegisterProbePanel(ws)
+	ws.diagStore = diag.NewSnapshotStore(20)
+	ws.highlight = NewChangeHighlightAdapter(
+		diag.NewChangeTracker(diag.ChangeTrackerOptions{}),
+		isDarkTheme(app),
+		func([]diag.CellHighlightState) { ws.refreshVisibleTables() },
+	)
+	ws.diagPanel = ws.newDiagnosticWorkbenchPanel()
 	win.SetContent(ws.layout())
 	ws.setMenu()
 	ws.refreshTitle()
@@ -213,7 +226,7 @@ func (ws *Workspace) tick() {
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
 	var pending atomic.Bool
-	var nextStatus, nextPorts, nextSnapshot time.Time
+	var nextStatus, nextPorts, nextSnapshot, nextHighlight time.Time
 	for {
 		select {
 		case <-ws.done:
@@ -245,6 +258,12 @@ func (ws *Workspace) tick() {
 				return
 			}
 			ws.refreshVisibleReads()
+			if ws.highlight != nil && !now.Before(nextHighlight) {
+				nextHighlight = now.Add(DefaultBatchFlushInterval)
+				if ws.highlight.HasActiveHighlights() {
+					ws.highlight.TickAt(now)
+				}
+			}
 			if ws.detailsSplit.Visible() {
 				if p := ws.activeTraffic(); p != nil {
 					p.flush()
@@ -421,12 +440,16 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 	ws.logTab = container.NewTabItemWithIcon("日志", theme.InfoIcon(), ws.log.root)
 	ws.controlTab = container.NewTabItemWithIcon("控制报文", theme.MailSendIcon(), ws.controlTraffic.root)
 	ws.probeTab = container.NewTabItemWithIcon("检测寄存器", theme.SearchIcon(), ws.probePanel.root)
+	ws.diagTab = container.NewTabItemWithIcon("诊断台", theme.DocumentIcon(), ws.diagPanel.Object())
 	ws.tabs = container.NewAppTabs(
 		container.NewTabItemWithIcon("采集报文", theme.MailSendIcon(), ws.traffic.root),
-		ws.controlTab, ws.logTab, ws.probeTab)
+		ws.controlTab, ws.logTab, ws.probeTab, ws.diagTab)
 	ws.tabs.OnChanged = func(tab *container.TabItem) {
+		ws.syncDiagnosticPanelActive()
 		if tab == ws.probeTab {
 			ws.probePanel.onSelected()
+		} else if tab == ws.diagTab {
+			ws.syncDiagnosticWorkbenchSelection(ws.current())
 		}
 		p := ws.activeTraffic()
 		if p != nil {
@@ -461,8 +484,19 @@ func (ws *Workspace) layout() fyne.CanvasObject {
 		ws.setDetailsShown(!ws.detailsSplit.Visible())
 	})
 	ws.detailsToggle.Importance = widget.LowImportance
+	ws.presets = NewWorkspaceLayoutPresetController(ws.mainSplit, ws.detailsSplit, ws.tabs, ws.diagTab, ws.diagPanel, func(spec LayoutPresetSpec) {
+		ws.setDetailsShown(spec.DockVisible)
+		if spec.DockVisible {
+			ws.syncDiagnosticWorkbenchSelection(ws.current())
+		}
+		if ws.win.MainMenu() != nil {
+			ws.setMenu()
+		}
+	})
+	ws.syncDiagnosticPanelActive()
 	ws.refreshDetailsToggle()
-	footer := container.NewBorder(nil, nil, nil, ws.detailsToggle, ws.status)
+	footerRight := container.NewHBox(ws.presets.Toolbar(), ws.detailsToggle)
+	footer := container.NewBorder(nil, nil, nil, footerRight, ws.status)
 	return container.New(workspaceLayout{bar: ws.bar, details: bottom}, ws.bar, footer, main)
 }
 
@@ -605,7 +639,7 @@ func (ws *Workspace) activeTraffic() *trafficPanel {
 	switch ws.tabs.Selected() {
 	case ws.controlTab:
 		return ws.controlTraffic
-	case ws.logTab, ws.probeTab:
+	case ws.logTab, ws.probeTab, ws.diagTab:
 		return nil
 	default:
 		return ws.traffic

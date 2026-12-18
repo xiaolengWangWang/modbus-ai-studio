@@ -101,6 +101,9 @@ func (ws *Workspace) applyWorkspaceFile(f workspaceFile) {
 		ws.setTimeout(time.Duration(f.TimeoutMS) * time.Millisecond)
 	}
 	ws.points = newPointTable(f.Points)
+	if ws.highlight != nil {
+		ws.highlight.ClearHighlights()
+	}
 	ws.setReadOnly(f.ReadOnly)
 	for _, d := range f.Windows {
 		ws.addWindow(d)
@@ -293,9 +296,13 @@ func (ws *Workspace) setPoints(pts pointTable) {
 	for _, w := range ws.windows {
 		w.setDef(w.def)
 	}
+	if ws.highlight != nil {
+		ws.highlight.ClearHighlights()
+	}
 	if ws.probePanel != nil {
 		ws.probePanel.onPointsChanged()
 	}
+	ws.syncDiagnosticWorkbenchSelection(ws.current())
 	ws.relayout()
 	ws.refreshStatus()
 }
