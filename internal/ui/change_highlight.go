@@ -24,13 +24,14 @@ type HighlightPalette struct {
 }
 
 // DefaultHighlightPalette returns a high-contrast soft palette calibrated for industrial GUIs.
+// Alpha values stay within v2.8.12 bounds (<= 28% light, <= 35% dark) for legibility.
 func DefaultHighlightPalette(darkTheme bool) HighlightPalette {
 	if darkTheme {
 		return HighlightPalette{
 			Up:    color.NRGBA{R: 34, G: 197, B: 94, A: 76},
 			Down:  color.NRGBA{R: 245, G: 158, B: 11, A: 82},
 			Flip:  color.NRGBA{R: 56, G: 189, B: 248, A: 76},
-			Error: color.NRGBA{R: 239, G: 68, B: 68, A: 92},
+			Error: color.NRGBA{R: 239, G: 68, B: 68, A: 88},
 		}
 	}
 	return HighlightPalette{
@@ -103,11 +104,25 @@ func (a *ChangeHighlightAdapter) ObserveSample(sample diag.PointSample) (diag.Ce
 	return a.tracker.Observe(sample)
 }
 
-// SetDarkTheme switches the highlight palette between light and dark modes.
+// SetDarkTheme switches the highlight palette between light and dark modes and notifies
+// listeners only when active highlights exist so idle frames stay quiet.
 func (a *ChangeHighlightAdapter) SetDarkTheme(dark bool) {
 	a.mu.Lock()
+	changed := a.darkTheme != dark
 	a.darkTheme = dark
+	hasActive := len(a.active) > 0
+	cb := a.onRepaint
+	states := make([]diag.CellHighlightState, 0, len(a.active))
+	if changed && hasActive && cb != nil {
+		for _, st := range a.active {
+			states = append(states, st)
+		}
+	}
 	a.mu.Unlock()
+
+	if changed && hasActive && cb != nil {
+		cb(states)
+	}
 }
 
 // TickAt advances decay using a single caller-supplied timestamp and invokes onRepaint only when dirty.

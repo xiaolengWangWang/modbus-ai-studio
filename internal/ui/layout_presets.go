@@ -97,7 +97,7 @@ func NewLayoutPresetController(
 	c.troubleshootBtn = widget.NewButton("排障", func() { c.Apply(LayoutPresetTroubleshoot) })
 	c.compareBtn = widget.NewButton("对比", func() { c.Apply(LayoutPresetCompare) })
 
-	c.toolbar = container.NewHBox(
+	c.toolbar = container.New(flowLayout{},
 		widget.NewLabel("布局"),
 		c.inspectBtn,
 		c.troubleshootBtn,

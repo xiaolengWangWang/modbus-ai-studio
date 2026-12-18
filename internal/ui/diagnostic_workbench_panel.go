@@ -62,9 +62,10 @@ type DiagnosticWorkbenchPanel struct {
 	diffDirty   bool
 
 	// Sub-view 3: AI bundle handoff
-	bundleBox  *widget.Entry
-	copyBtn    *widget.Button
-	sendAIBtn  *widget.Button
+	bundleBox *widget.Entry
+	copyBtn   *widget.Button
+	sendAIBtn *widget.Button
+	statusLbl *widget.Label
 
 	onCapture   func(label string) diag.PointSnapshot
 	onInspect   func(diag.SnapshotDiffRow)
@@ -102,6 +103,9 @@ func NewDiagnosticWorkbenchPanel(
 	p.baselineLbl = widget.NewLabel("基准：未设置 · 快照数：0")
 	p.baselineLbl.Wrapping = fyne.TextWrapWord
 
+	p.statusLbl = widget.NewLabel("就绪 · 只读诊断边界已启用")
+	p.statusLbl.Wrapping = fyne.TextWrapWord
+
 	p.labelEntry = widget.NewEntry()
 	p.labelEntry.SetPlaceHolder("快照备注（可选）")
 
@@ -111,11 +115,13 @@ func NewDiagnosticWorkbenchPanel(
 			snap := p.onCapture(label)
 			if snap.ID != "" {
 				p.RefreshSnapshots(snap.ID)
+				p.setStatus("已拍摄快照：" + snap.Label)
 				return
 			}
 		}
 		snap := p.store.Capture(label, diag.SnapshotSourceManual, nil, time.Now())
 		p.RefreshSnapshots(snap.ID)
+		p.setStatus("已拍摄快照：" + snap.Label)
 	})
 	p.captureBtn.Importance = widget.HighImportance
 
@@ -125,11 +131,13 @@ func NewDiagnosticWorkbenchPanel(
 			targetSnap, ok = p.selectedSnapshot(p.leftSel)
 		}
 		if !ok {
+			p.setStatus("暂无可设为基准的快照")
 			return
 		}
 		if err := p.store.SetBaseline(targetSnap.ID); err == nil {
 			p.baselineLbl.SetText("已锁定基准：" + targetSnap.Label)
 			p.RefreshSnapshots(targetSnap.ID)
+			p.setStatus("已锁定基准快照：" + targetSnap.Label)
 		}
 	})
 
@@ -144,6 +152,7 @@ func NewDiagnosticWorkbenchPanel(
 	p.framesLbl.Wrapping = fyne.TextWrapWord
 	p.toBundleBtn = widget.NewButton("生成 AI 证据包", func() {
 		p.SetSubView(SubViewBundle)
+		p.setStatus("已切换至 AI 证据包预览（只读）")
 	})
 	p.rulesPreview = widget.NewMultiLineEntry()
 	p.rulesPreview.SetMinRowsVisible(6)
@@ -163,31 +172,39 @@ func NewDiagnosticWorkbenchPanel(
 	// Sub-view 2: Snapshot diff
 	p.leftSel = widget.NewSelect(nil, func(string) {
 		if !p.syncing {
+			p.diffDirty = true
 			p.RecomputeDiff()
 		}
 	})
 	p.rightSel = widget.NewSelect(nil, func(string) {
 		if !p.syncing {
+			p.diffDirty = true
 			p.RecomputeDiff()
 		}
 	})
 	p.onlyChgChk = widget.NewCheck("仅看变化", func(bool) {
 		if !p.syncing {
+			p.diffDirty = true
 			p.RecomputeDiff()
 		}
 	})
 	p.onlyChgChk.SetChecked(true)
 	p.hexChk = widget.NewCheck("原始 Hex", func(bool) {
 		if !p.syncing {
+			p.diffDirty = true
 			p.RecomputeDiff()
 		}
 	})
 	p.exportBtn = widget.NewButton("导出 Diff (CSV)", func() {
 		data, err := p.ExportDiffCSV()
-		if err != nil || len(data) == 0 || p.onExportCSV == nil {
+		if err != nil || len(data) == 0 {
+			p.setStatus("当前无差异可导出")
 			return
 		}
-		p.onExportCSV(data)
+		if p.onExportCSV != nil {
+			p.onExportCSV(data)
+		}
+		p.setStatus(fmt.Sprintf("已导出快照差异 CSV（%d 字节）", len(data)))
 	})
 	p.exportBtn.Disable()
 	p.summaryLbl = widget.NewLabel("暂无差异对比结果")
@@ -232,17 +249,27 @@ func NewDiagnosticWorkbenchPanel(
 	// Sub-view 3: AI bundle handoff
 	p.copyBtn = widget.NewButton("复制诊断包", func() {
 		text := p.FormattedContext()
-		if strings.TrimSpace(text) != "" && p.onCopy != nil {
+		if strings.TrimSpace(text) == "" {
+			p.setStatus("诊断包为空，无法复制")
+			return
+		}
+		if p.onCopy != nil {
 			p.onCopy(text)
 		}
+		p.setStatus("已复制只读诊断包")
 	})
 	p.copyBtn.Disable()
 
 	p.sendAIBtn = widget.NewButton("发送给 AI 深度分析（只读）", func() {
 		text := p.FormattedContext()
-		if strings.TrimSpace(text) != "" && p.onSendToAI != nil {
+		if strings.TrimSpace(text) == "" {
+			p.setStatus("诊断包为空，无法发送")
+			return
+		}
+		if p.onSendToAI != nil {
 			p.onSendToAI(p.currentBundle, text)
 		}
+		p.setStatus("已交接只读诊断包至 AI 预览")
 	})
 	p.sendAIBtn.Importance = widget.HighImportance
 	p.sendAIBtn.Disable()
@@ -278,7 +305,11 @@ func NewDiagnosticWorkbenchPanel(
 		p.baselineLbl,
 		widget.NewSeparator(),
 	)
-	p.root = container.NewBorder(header, nil, nil, nil, p.subViewStack)
+	footer := container.NewVBox(
+		widget.NewSeparator(),
+		p.statusLbl,
+	)
+	p.root = container.NewBorder(header, footer, nil, nil, p.subViewStack)
 	p.syncSubViewButtons()
 	p.RefreshSnapshots("")
 	return p
@@ -297,8 +328,14 @@ func (p *DiagnosticWorkbenchPanel) SubView() WorkbenchSubView {
 // SetActive pauses expensive diff recomputation when the dock is collapsed or hidden.
 func (p *DiagnosticWorkbenchPanel) SetActive(active bool) {
 	p.active = active
-	if active && p.subView == SubViewSnapshot && p.diffDirty {
+	if !active {
+		p.setStatus("底栏已折叠 · 暂停实时 Diff 重算")
+		return
+	}
+	if p.subView == SubViewSnapshot && p.diffDirty {
 		p.RecomputeDiff()
+	} else {
+		p.setStatus("就绪 · 只读诊断边界已启用")
 	}
 }
 
@@ -358,6 +395,7 @@ func (p *DiagnosticWorkbenchPanel) SetBundle(bundle diag.DiagnosticBundle) {
 	p.bundleBox.SetText(formatted)
 	p.copyBtn.Enable()
 	p.sendAIBtn.Enable()
+	p.setStatus(fmt.Sprintf("已更新诊断证据（命中 %d 条规则）", len(bundle.RuleFindings)))
 }
 
 // Bundle returns the active DiagnosticBundle.
@@ -429,6 +467,13 @@ func (p *DiagnosticWorkbenchPanel) RefreshSnapshots(preferredRightID string) {
 
 // RecomputeDiff updates diffRows between the selected left and right snapshots.
 func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
+	if !p.active {
+		p.diffDirty = true
+		return
+	}
+	if !p.diffDirty && p.diffRows != nil {
+		return
+	}
 	left, hasL := p.selectedSnapshot(p.leftSel)
 	right, hasR := p.selectedSnapshot(p.rightSel)
 	if !hasL || !hasR {
@@ -481,6 +526,12 @@ func (p *DiagnosticWorkbenchPanel) ExportDiffCSV() ([]byte, error) {
 		return nil, nil
 	}
 	return diag.FormatSnapshotDiffCSV(p.diffRows, p.hexChk.Checked)
+}
+
+func (p *DiagnosticWorkbenchPanel) setStatus(msg string) {
+	if p.statusLbl != nil {
+		p.statusLbl.SetText(msg)
+	}
 }
 
 func (p *DiagnosticWorkbenchPanel) selectedSnapshot(sel *widget.Select) (diag.PointSnapshot, bool) {
