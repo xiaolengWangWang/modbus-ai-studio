@@ -103,6 +103,15 @@ jobs:
           MODBUS_RELEASE_WINDOWS_ONLY: ${{ steps.release.outputs.mode == 'windows_debug' && '1' || '0' }}
         run: go run ./build/release prepare
 
+      - name: Check release notes, module changes and Windows executable
+        if: steps.release.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=${{ steps.release.outputs.version }}
+          python3 scripts/check_docs.py
+          python3 scripts/check_release.py v2.8.9 dist/v$V/ModbusAIStudio-$V-Windows-x64.zip --compat dist/v$V/ModbusAIStudio-$V-Windows-x64-Compat.zip
+
       - name: Upload release manifest, checksums and notes
         if: ${{ steps.release.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v6

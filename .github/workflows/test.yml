@@ -45,6 +45,18 @@ jobs:
           pkgs=$(go list -deps ./cmd/modbus-web ./cmd/modbus-cli | grep '^modbus-ai-studio/')
           go vet $pkgs
           go test -vet=off -count=1 $pkgs
+      - name: Repeat diagnostics, read-only and request pairing tests
+        if: runner.os == 'Linux' && !matrix.nocgo-only
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=10 ./internal/diag/...
+          tests=(TestWorkbenchSnapshotAndMenu TestTrafficRequestRowsShowPairedResponseTiming TestReadOnlyPDU TestAILocalCheckUsesSelectedOffsetAndReadOnly)
+          pattern="^($(IFS='|'; echo "${tests[*]}"))$"
+          go test -race -count=10 -v ./internal/ui -run "$pattern" | tee "$RUNNER_TEMP/ui-race.log"
+          for test in "${tests[@]}"; do
+            test "$(grep -Fc -- "--- PASS: $test (" "$RUNNER_TEMP/ui-race.log")" = 10
+          done
       - name: Core race tests and Intel UI tests
         if: runner.os != 'Windows' && !matrix.nocgo-only
         shell: bash
