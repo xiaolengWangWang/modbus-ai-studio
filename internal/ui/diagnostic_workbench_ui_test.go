@@ -78,14 +78,19 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 	}, t0.Add(time.Minute))
 
 	var (
-		exported     []byte
-		rows         []diag.SnapshotDiffRow
-		faultRows    []diag.SnapshotDiffRow
-		sentBundle   diag.DiagnosticBundle
-		sentText     string
-		subView      WorkbenchSubView
-		diffRowsLen  int
-		faultRowsLen int
+		exported         []byte
+		rows             []diag.SnapshotDiffRow
+		faultRows        []diag.SnapshotDiffRow
+		sentBundle       diag.DiagnosticBundle
+		sentText         string
+		subView          WorkbenchSubView
+		diffRowsLen      int
+		faultRowsLen     int
+		initExportHidden bool
+		initAIHidden     bool
+		readyAIShown     bool
+		diffExportShown  bool
+		emptyFilterHid   bool
 	)
 
 	locked(func() {
@@ -97,6 +102,9 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 			func(b diag.DiagnosticBundle, text string) { sentBundle = b; sentText = text },
 			nil,
 		)
+
+		initExportHidden = panel.exportBtn.Hidden()
+		initAIHidden = panel.sendAIBtn.Hidden()
 
 		bundle := diag.BuildDiagnosticBundle(diag.BundleBuildInput{
 			Point: diag.SnapshotItem{
@@ -114,16 +122,21 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 			},
 		})
 		panel.SetBundle(bundle)
+		readyAIShown = !panel.sendAIBtn.Hidden()
 
 		// Switch to snapshot diff sub-view, verify full & status-filtered rows
 		panel.SetSubView(SubViewSnapshot)
 		subView = panel.SubView()
 		rows = panel.DiffRows()
 		diffRowsLen = len(rows)
+		diffExportShown = !panel.exportBtn.Hidden()
 
 		panel.filterSel.SetSelected("异常")
 		faultRows = panel.DiffRows()
 		faultRowsLen = len(faultRows)
+
+		panel.filterSel.SetSelected("新增")
+		emptyFilterHid = panel.exportBtn.Hidden()
 
 		panel.filterSel.SetSelected("全部")
 		if len(panel.DiffRows()) > 0 {
@@ -135,6 +148,18 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 		test.Tap(panel.sendAIBtn)
 	})
 
+	if !initExportHidden || !initAIHidden {
+		t.Fatalf("expected exportBtn and sendAIBtn hidden initially, got exportHidden=%v aiHidden=%v", initExportHidden, initAIHidden)
+	}
+	if !readyAIShown {
+		t.Fatal("expected sendAIBtn to be shown after SetBundle")
+	}
+	if !diffExportShown {
+		t.Fatal("expected exportBtn to be shown when diff rows are non-empty")
+	}
+	if !emptyFilterHid {
+		t.Fatal("expected exportBtn to be hidden when filtered diff rows are empty")
+	}
 	if subView != SubViewBundle {
 		t.Fatalf("expected final subView %s, got %s", SubViewBundle, subView)
 	}
