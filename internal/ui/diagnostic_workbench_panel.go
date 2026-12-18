@@ -113,6 +113,7 @@ func NewDiagnosticWorkbenchPanel(
 		subView:     SubViewRules,
 		diffFilter:  DiffFilterAll,
 		active:      true,
+		syncing:     true,
 		onCapture:   onCapture,
 		onInspect:   onInspect,
 		onExportCSV: onExportCSV,
@@ -200,7 +201,9 @@ func NewDiagnosticWorkbenchPanel(
 		default:
 			p.diffFilter = DiffFilterAll
 		}
-		p.applyDiffFilter()
+		if !p.syncing {
+			p.applyDiffFilter()
+		}
 	})
 	p.filterSel.SetSelected("全部")
 
@@ -317,6 +320,7 @@ func NewDiagnosticWorkbenchPanel(
 		p.statusLbl,
 	)
 	p.root = container.NewPadded(container.NewBorder(header, footer, nil, nil, p.subViewStack))
+	p.syncing = false
 	p.syncSubViewButtons()
 	p.RefreshSnapshots("")
 	return p
@@ -521,8 +525,12 @@ func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
 func (p *DiagnosticWorkbenchPanel) applyDiffFilter() {
 	if len(p.rawDiffRows) == 0 {
 		p.diffRows = nil
-		p.exportBtn.Hide()
-		p.diffList.Refresh()
+		if p.exportBtn != nil {
+			p.exportBtn.Hide()
+		}
+		if p.diffList != nil {
+			p.diffList.Refresh()
+		}
 		return
 	}
 	filtered := make([]diag.SnapshotDiffRow, 0, len(p.rawDiffRows))
