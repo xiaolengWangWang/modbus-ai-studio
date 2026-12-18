@@ -229,3 +229,65 @@ func TestLayoutPresetControllerSingleDockTab(t *testing.T) {
 		t.Fatalf("expected troubleshoot preset to select rules sub-view and activate panel, got subView=%s active=%v", subView, active)
 	}
 }
+
+func TestWorkspaceDiagnosticWorkbenchPresetsAndHighlightWiring(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+
+	var (
+		troubleshootActive bool
+		troubleshootView   WorkbenchSubView
+		compareView        WorkbenchSubView
+		inspectDockVisible bool
+		inspectActive      bool
+		highlightFill      color.NRGBA
+	)
+
+	locked(func() {
+		w := ws.addWindow(defaultDef())
+		now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+
+		w.mu.Lock()
+		w.tx = 1
+		w.regs = []uint16{10, 20, 30, 40, 50, 60, 70, 80, 90, 100}
+		w.lastOK = now
+		w.mu.Unlock()
+		w.observeHighlights(now)
+
+		w.mu.Lock()
+		w.tx = 2
+		w.regs[0] = 25
+		w.lastOK = now.Add(200 * time.Millisecond)
+		w.mu.Unlock()
+		w.observeHighlights(now.Add(200 * time.Millisecond))
+
+		ws.highlight.TickAt(now.Add(250 * time.Millisecond))
+		highlightFill = ws.highlight.FillForKey(w.pointKeyAt(0))
+
+		ws.presets.Apply(LayoutPresetTroubleshoot)
+		troubleshootActive = ws.diagPanel.active
+		troubleshootView = ws.diagPanel.SubView()
+		if ws.tabs.Selected() != ws.diagTab || ws.activeTraffic() != nil {
+			t.Fatal("expected troubleshoot preset to select diagnostic workbench tab")
+		}
+
+		ws.presets.Apply(LayoutPresetCompare)
+		compareView = ws.diagPanel.SubView()
+
+		ws.presets.Apply(LayoutPresetInspect)
+		inspectDockVisible = ws.detailsSplit.Visible()
+		inspectActive = ws.diagPanel.active
+	})
+
+	if highlightFill.A == 0 {
+		t.Fatalf("expected active highlight fill after register change, got %v", highlightFill)
+	}
+	if !troubleshootActive || troubleshootView != SubViewRules {
+		t.Fatalf("expected active rules sub-view on troubleshoot preset, got active=%v view=%s", troubleshootActive, troubleshootView)
+	}
+	if compareView != SubViewSnapshot {
+		t.Fatalf("expected snapshot sub-view on compare preset, got %s", compareView)
+	}
+	if inspectDockVisible || inspectActive {
+		t.Fatalf("expected inspect preset to hide dock and pause workbench, got dockVisible=%v active=%v", inspectDockVisible, inspectActive)
+	}
+}

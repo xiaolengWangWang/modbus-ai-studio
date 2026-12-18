@@ -11,9 +11,10 @@ import (
 func TestIndependentLiveTrafficTabs(t *testing.T) {
 	ws := openWS(t, test.NewTempApp(t), false)
 	locked(func() {
-		if len(ws.tabs.Items) != 4 || ws.tabs.Items[0].Text != "采集报文" ||
-			ws.tabs.Items[1] != ws.controlTab || ws.tabs.Items[2] != ws.logTab || ws.tabs.Items[3] != ws.probeTab {
-			t.Fatal("expected acquisition, control, log and probe tabs")
+		if len(ws.tabs.Items) != 5 || ws.tabs.Items[0].Text != "采集报文" ||
+			ws.tabs.Items[1] != ws.controlTab || ws.tabs.Items[2] != ws.logTab ||
+			ws.tabs.Items[3] != ws.probeTab || ws.tabs.Items[4] != ws.diagTab {
+			t.Fatal("expected acquisition, control, log, probe and diagnostic workbench tabs")
 		}
 		// Control-related reads must follow the write, not the polling stream.
 		frames := []modbus.Packet{

@@ -18,21 +18,23 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"modbus-ai-studio/internal/diag"
 	"modbus-ai-studio/internal/modbus"
 )
 
 // readWindow 是 Modbus Poll 式读取窗口：读取定义、状态行、错误与自动分析、按列排布的数据表（设计文档 13.3）。
 type readWindow struct {
-	ws       *Workspace
-	no       int
-	def      readDef // 只在 UI 线程读写；轮询 goroutine 拿的是副本
-	cols     []colKind
-	rows     int
-	groups   int
-	paused   bool
-	pausedAt time.Time
-	stop     context.CancelFunc
-	diagDo   func()
+	ws             *Workspace
+	no             int
+	def            readDef // 只在 UI 线程读写；轮询 goroutine 拿的是副本
+	cols           []colKind
+	rows           int
+	groups         int
+	paused         bool
+	pausedAt       time.Time
+	stop           context.CancelFunc
+	diagDo         func()
+	lastObservedTx int // UI 线程记录上次已喂入 3 秒变化高亮的轮询次数
 
 	trend                         *trendCapture // protected by mu; only selected points are sampled
 	mu                            sync.Mutex // 保护下面由轮询 goroutine 写入的字段
@@ -126,6 +128,7 @@ func newReadWindow(ws *Workspace, no int, d readDef) *readWindow {
 		}
 		w.updateWriteBtn()
 		ws.inspect.showRegister(w)
+		ws.syncDiagnosticWorkbenchSelection(w)
 		w.table.Refresh()
 	}
 
@@ -332,7 +335,11 @@ func (w *readWindow) updateCell(id widget.TableCellID, c *cell) {
 	c.id = id
 	c.TextStyle, c.Alignment, c.Importance = fyne.TextStyle{}, fyne.TextAlignLeading, widget.MediumImportance
 	i := w.indexOf(id)
-	c.setSelected(i >= 0 && w.selectedRegister(i))
+	var highlightFill color.NRGBA
+	if i >= 0 && w.ws.highlight != nil {
+		highlightFill = w.ws.highlight.FillForKey(w.pointKeyAt(w.align(i)))
+	}
+	c.setBackground(i >= 0 && w.selectedRegister(i), highlightFill)
 	if i < 0 {
 		c.SetText("")
 		return
@@ -543,6 +550,7 @@ func (w *readWindow) reset() {
 	w.consecutiveFailures = 0
 	w.failedRequest, w.failedResponse = modbus.Packet{}, modbus.Packet{}
 	w.mu.Unlock()
+	w.lastObservedTx = 0
 	w.refresh()
 }
 
@@ -709,11 +717,18 @@ func (w *readWindow) refresh() {
 			dg.Action, dg.Do = "点表改用 "+string(o), func() { w.ws.setPointOrder(cur, o) }
 		}
 	}
+	if tx != w.lastObservedTx && tx > 0 && w.ws.highlight != nil {
+		w.lastObservedTx = tx
+		w.observeHighlights(time.Now())
+	}
 	w.setDiagnosis(dg)
 	w.table.Refresh()
 	w.updateWriteBtn()
 	if w.ws.inspect.src == w {
 		w.ws.inspect.showRegister(w)
+	}
+	if w.ws.current() == w {
+		w.ws.syncDiagnosticWorkbenchSelection(w)
 	}
 }
 
@@ -906,4 +921,36 @@ func writableBits(bits []point) []point {
 		}
 	}
 	return out
+}
+
+func (w *readWindow) pointKeyAt(i int) diag.PointKey {
+	d := w.def
+	off := d.Start + uint16(i)
+	name := ""
+	if w.valueFormat(i).kind == kindPoint {
+		if p, ok := w.ws.points.Get(d.area(), off); ok {
+			name = strings.TrimSpace(p.Name)
+		}
+	}
+	return diag.PointKey{
+		SlaveID: d.Slave,
+		Area:    diagAreaName(d.area()),
+		Offset:  off,
+		Name:    name,
+	}
+}
+
+func (w *readWindow) observeHighlights(now time.Time) {
+	items, _, _ := w.diagnosticItems()
+	for _, item := range items {
+		w.ws.highlight.ObserveSample(diag.PointSample{
+			Key:          item.Key,
+			RawRegs:      item.RawRegs,
+			ScaledText:   item.ScaledText,
+			NumericValue: item.NumericValue,
+			HasNumeric:   item.HasNumeric,
+			Quality:      item.Quality,
+			ObservedAt:   now,
+		})
+	}
 }
