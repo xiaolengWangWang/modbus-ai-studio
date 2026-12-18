@@ -36,7 +36,7 @@ const (
 )
 
 // DiagnosticWorkbenchPanel merges rule pre-checks, snapshot diffing, and read-only AI
-// context packaging into a single dock tab with minimal high-frequency controls.
+// context packaging into a single dock tab with low-frequency controls hidden by default.
 type DiagnosticWorkbenchPanel struct {
 	root    fyne.CanvasObject
 	store   *diag.SnapshotStore
@@ -221,7 +221,7 @@ func NewDiagnosticWorkbenchPanel(
 		}
 		p.setStatus(fmt.Sprintf("已导出 %dB", len(data)))
 	})
-	p.exportBtn.Disable()
+	p.exportBtn.Hide()
 	p.summaryLbl = widget.NewLabel("暂无对比结果")
 	p.summaryLbl.Wrapping = fyne.TextWrapWord
 
@@ -279,7 +279,7 @@ func NewDiagnosticWorkbenchPanel(
 		p.setStatus("已交接 AI 预览")
 	})
 	p.sendAIBtn.Importance = widget.HighImportance
-	p.sendAIBtn.Disable()
+	p.sendAIBtn.Hide()
 
 	p.bundleBox = widget.NewMultiLineEntry()
 	p.bundleBox.SetMinRowsVisible(8)
@@ -398,7 +398,7 @@ func (p *DiagnosticWorkbenchPanel) SetBundle(bundle diag.DiagnosticBundle) {
 	formatted := bundle.FormatPromptContext()
 	p.rulesPreview.SetText(formatted)
 	p.bundleBox.SetText(formatted)
-	p.sendAIBtn.Enable()
+	p.sendAIBtn.Show()
 	p.setStatus(fmt.Sprintf("命中 %d 条规则", len(bundle.RuleFindings)))
 }
 
@@ -486,7 +486,7 @@ func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
 		p.diffDirty = false
 		p.updateKPIs(0, 0, 0, 0)
 		p.summaryLbl.SetText("至少保留 1 份快照")
-		p.exportBtn.Disable()
+		p.exportBtn.Hide()
 		p.diffList.Refresh()
 		return
 	}
@@ -519,7 +519,7 @@ func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
 func (p *DiagnosticWorkbenchPanel) applyDiffFilter() {
 	if len(p.rawDiffRows) == 0 {
 		p.diffRows = nil
-		p.exportBtn.Disable()
+		p.exportBtn.Hide()
 		p.diffList.Refresh()
 		return
 	}
@@ -548,9 +548,9 @@ func (p *DiagnosticWorkbenchPanel) applyDiffFilter() {
 	}
 	p.diffRows = filtered
 	if len(p.diffRows) == 0 {
-		p.exportBtn.Disable()
+		p.exportBtn.Hide()
 	} else {
-		p.exportBtn.Enable()
+		p.exportBtn.Show()
 	}
 	p.diffList.Refresh()
 }
