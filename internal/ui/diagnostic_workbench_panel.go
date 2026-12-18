@@ -150,10 +150,11 @@ func NewDiagnosticWorkbenchPanel(
 	p.bundleBtn = widget.NewButton("AI 包", func() { p.SetSubView(SubViewBundle) })
 
 	// Compact KPI pills (color + label + count, never color-only)
-	p.kpiModBg, p.kpiModLbl, modChip := newKPIBadge("变更", "0", DefaultHighlightPalette(false).Up)
-	p.kpiAddBg, p.kpiAddLbl, addChip := newKPIBadge("新增", "0", DefaultHighlightPalette(false).Flip)
-	p.kpiRemBg, p.kpiRemLbl, remChip := newKPIBadge("移除", "0", DefaultHighlightPalette(false).Down)
-	p.kpiErrBg, p.kpiErrLbl, errChip := newKPIBadge("异常", "0", DefaultHighlightPalette(false).Error)
+	var modChip, addChip, remChip, errChip fyne.CanvasObject
+	p.kpiModBg, p.kpiModLbl, modChip = newKPIBadge("变更", "0", DefaultHighlightPalette(false).Up)
+	p.kpiAddBg, p.kpiAddLbl, addChip = newKPIBadge("新增", "0", DefaultHighlightPalette(false).Flip)
+	p.kpiRemBg, p.kpiRemLbl, remChip = newKPIBadge("移除", "0", DefaultHighlightPalette(false).Down)
+	p.kpiErrBg, p.kpiErrLbl, errChip = newKPIBadge("异常", "0", DefaultHighlightPalette(false).Error)
 	kpiStrip := container.New(flowLayout{}, modChip, addChip, remChip, errChip)
 
 	// Sub-view 1: Rules (high-frequency read-only preview)
