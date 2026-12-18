@@ -73,6 +73,7 @@ type LayoutPresetController struct {
 	inspectBtn      *widget.Button
 	troubleshootBtn *widget.Button
 	compareBtn      *widget.Button
+	presetDescLbl   *widget.Label
 	toolbar         *fyne.Container
 }
 
@@ -96,12 +97,14 @@ func NewLayoutPresetController(
 	c.inspectBtn = widget.NewButton("巡检", func() { c.Apply(LayoutPresetInspect) })
 	c.troubleshootBtn = widget.NewButton("排障", func() { c.Apply(LayoutPresetTroubleshoot) })
 	c.compareBtn = widget.NewButton("对比", func() { c.Apply(LayoutPresetCompare) })
+	c.presetDescLbl = widget.NewLabel("主表最大化 · 暂停 Diff")
 
 	c.toolbar = container.New(flowLayout{},
 		widget.NewLabel("布局"),
 		c.inspectBtn,
 		c.troubleshootBtn,
 		c.compareBtn,
+		c.presetDescLbl,
 	)
 	c.syncButtonImportance()
 	return c
@@ -181,4 +184,15 @@ func (c *LayoutPresetController) syncButtonImportance() {
 	setImp(c.inspectBtn, c.current == LayoutPresetInspect)
 	setImp(c.troubleshootBtn, c.current == LayoutPresetTroubleshoot)
 	setImp(c.compareBtn, c.current == LayoutPresetCompare)
+
+	if c.presetDescLbl != nil {
+		switch c.current {
+		case LayoutPresetTroubleshoot:
+			c.presetDescLbl.SetText("规则预判 · 55/45")
+		case LayoutPresetCompare:
+			c.presetDescLbl.SetText("快照对比 · 45/55")
+		default:
+			c.presetDescLbl.SetText("主表最大化 · 暂停 Diff")
+		}
+	}
 }

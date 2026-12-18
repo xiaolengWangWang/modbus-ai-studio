@@ -65,23 +65,28 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 	store := diag.NewSnapshotStore(10)
 	t0 := time.Date(2026, 12, 18, 9, 10, 0, 0, time.UTC)
 	k1 := diag.PointKey{SlaveID: 1, Area: "holding", Offset: 1, Name: "回水温度"}
+	k2 := diag.PointKey{SlaveID: 1, Area: "holding", Offset: 2, Name: "供水压力"}
 
 	s1 := store.Capture("基线", diag.SnapshotSourceManual, []diag.SnapshotItem{
 		{Key: k1, RawRegs: []uint16{0x0190}, ScaledText: "40.0", NumericValue: 40.0, HasNumeric: true, Unit: "℃"},
+		{Key: k2, RawRegs: []uint16{0x0001}, ScaledText: "1.0", NumericValue: 1.0, HasNumeric: true, Quality: "bad"},
 	}, t0)
 	_ = store.SetBaseline(s1.ID)
 	store.Capture("当前", diag.SnapshotSourceManual, []diag.SnapshotItem{
 		{Key: k1, RawRegs: []uint16{0x01AE}, ScaledText: "43.0", NumericValue: 43.0, HasNumeric: true, Unit: "℃", PacketID: 55},
+		{Key: k2, RawRegs: []uint16{0x0001}, ScaledText: "1.0", NumericValue: 1.0, HasNumeric: true, Quality: "bad"},
 	}, t0.Add(time.Minute))
 
 	var (
-		exported    []byte
-		rows        []diag.SnapshotDiffRow
-		sentBundle  diag.DiagnosticBundle
-		sentText    string
-		copiedText  string
-		subView     WorkbenchSubView
-		diffRowsLen int
+		exported      []byte
+		rows          []diag.SnapshotDiffRow
+		faultRows     []diag.SnapshotDiffRow
+		sentBundle    diag.DiagnosticBundle
+		sentText      string
+		copiedText    string
+		subView       WorkbenchSubView
+		diffRowsLen   int
+		faultRowsLen  int
 	)
 
 	locked(func() {
@@ -111,12 +116,18 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 		})
 		panel.SetBundle(bundle)
 
-		// Switch to snapshot diff sub-view, trigger recompute and export
+		// Switch to snapshot diff sub-view, verify full & status-filtered rows
 		panel.SetSubView(SubViewSnapshot)
 		subView = panel.SubView()
 		rows = panel.DiffRows()
 		diffRowsLen = len(rows)
-		if diffRowsLen > 0 {
+
+		panel.filterSel.SetSelected("仅异常")
+		faultRows = panel.DiffRows()
+		faultRowsLen = len(faultRows)
+
+		panel.filterSel.SetSelected("全部状态")
+		if len(panel.DiffRows()) > 0 {
 			test.Tap(panel.exportBtn)
 		}
 
@@ -129,15 +140,18 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 	if subView != SubViewBundle {
 		t.Fatalf("expected final subView %s, got %s", SubViewBundle, subView)
 	}
-	if diffRowsLen != 1 || rows[0].Status != diag.DiffModified {
-		t.Fatalf("unexpected diff rows: %+v", rows)
+	if diffRowsLen != 2 {
+		t.Fatalf("expected 2 diff rows (modified + faulted), got %+v", rows)
+	}
+	if faultRowsLen != 1 || faultRows[0].Status != diag.DiffFaulted {
+		t.Fatalf("expected 1 faulted row under status filter, got %+v", faultRows)
 	}
 	if !bytes.HasPrefix(exported, []byte{0xEF, 0xBB, 0xBF}) {
 		t.Fatal("expected UTF-8 BOM prefix on exported diff CSV")
 	}
 	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(exported, []byte{0xEF, 0xBB, 0xBF})))
 	records, err := r.ReadAll()
-	if err != nil || len(records) != 2 {
+	if err != nil || len(records) != 3 {
 		t.Fatalf("unexpected diff CSV parse result: records=%+v err=%v", records, err)
 	}
 	if sentBundle.Target.Name != "供温" || !strings.Contains(sentText, "VALUE_ABOVE_MAX") {

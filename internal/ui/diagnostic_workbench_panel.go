@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/diag"
@@ -22,23 +24,45 @@ const (
 	SubViewBundle   WorkbenchSubView = "bundle"   // AI 证据包（只读预览与交接）
 )
 
+// DiffStatusFilter narrows snapshot diff rows by change category.
+type DiffStatusFilter string
+
+const (
+	DiffFilterAll      DiffStatusFilter = "all"
+	DiffFilterModified DiffStatusFilter = "modified"
+	DiffFilterAdded    DiffStatusFilter = "added"
+	DiffFilterRemoved  DiffStatusFilter = "removed"
+	DiffFilterFaulted  DiffStatusFilter = "faulted"
+)
+
 // DiagnosticWorkbenchPanel merges rule pre-checks, snapshot diffing, and read-only AI
-// context packaging into a single dock tab to prevent narrow-window tab crowding.
+// context packaging into a single dock tab with a compact KPI strip, segmented sub-views,
+// and status-filtered diff inspection.
 type DiagnosticWorkbenchPanel struct {
 	root    fyne.CanvasObject
 	store   *diag.SnapshotStore
 	subView WorkbenchSubView
 	active  bool // false when dock is collapsed or tab is hidden; pauses live diff recompute
 
-	// Shared top target & quick-snapshot bar
-	targetLbl    *widget.Label
-	baselineLbl  *widget.Label
-	labelEntry   *widget.Entry
-	captureBtn   *widget.Button
-	pinBtn       *widget.Button
-	rulesBtn     *widget.Button
-	snapshotBtn  *widget.Button
-	bundleBtn    *widget.Button
+	// Shared header & KPI strip
+	targetLbl   *widget.Label
+	baselineLbl *widget.Label
+	labelEntry  *widget.Entry
+	captureBtn  *widget.Button
+	pinBtn      *widget.Button
+	rulesBtn    *widget.Button
+	snapshotBtn *widget.Button
+	bundleBtn   *widget.Button
+
+	kpiModBg  *canvas.Rectangle
+	kpiModLbl *widget.Label
+	kpiAddBg  *canvas.Rectangle
+	kpiAddLbl *widget.Label
+	kpiRemBg  *canvas.Rectangle
+	kpiRemLbl *widget.Label
+	kpiErrBg  *canvas.Rectangle
+	kpiErrLbl *widget.Label
+
 	subViewStack *fyne.Container
 
 	// Sub-view 1: Rules & packet summary
@@ -49,17 +73,20 @@ type DiagnosticWorkbenchPanel struct {
 	currentBundle diag.DiagnosticBundle
 
 	// Sub-view 2: Snapshot diff
-	leftSel     *widget.Select
-	rightSel    *widget.Select
-	onlyChgChk  *widget.Check
-	hexChk      *widget.Check
-	summaryLbl  *widget.Label
-	exportBtn   *widget.Button
-	diffList    *widget.List
-	snapshots   []diag.PointSnapshot
-	diffRows    []diag.SnapshotDiffRow
-	syncing     bool
-	diffDirty   bool
+	leftSel      *widget.Select
+	rightSel     *widget.Select
+	filterSel    *widget.Select
+	onlyChgChk   *widget.Check
+	hexChk       *widget.Check
+	summaryLbl   *widget.Label
+	exportBtn    *widget.Button
+	diffList     *widget.List
+	snapshots    []diag.PointSnapshot
+	rawDiffRows  []diag.SnapshotDiffRow
+	diffRows     []diag.SnapshotDiffRow
+	diffFilter   DiffStatusFilter
+	syncing      bool
+	diffDirty    bool
 
 	// Sub-view 3: AI bundle handoff
 	bundleBox *widget.Entry
@@ -74,7 +101,7 @@ type DiagnosticWorkbenchPanel struct {
 	onCopy      func(formattedContext string)
 }
 
-// NewDiagnosticWorkbenchPanel constructs the merged v2.8.12 diagnostic workbench panel.
+// NewDiagnosticWorkbenchPanel constructs the redesigned v2.8.12 diagnostic workbench panel.
 func NewDiagnosticWorkbenchPanel(
 	store *diag.SnapshotStore,
 	onCapture func(label string) diag.PointSnapshot,
@@ -89,6 +116,7 @@ func NewDiagnosticWorkbenchPanel(
 	p := &DiagnosticWorkbenchPanel{
 		store:       store,
 		subView:     SubViewRules,
+		diffFilter:  DiffFilterAll,
 		active:      true,
 		onCapture:   onCapture,
 		onInspect:   onInspect,
@@ -99,6 +127,7 @@ func NewDiagnosticWorkbenchPanel(
 
 	p.targetLbl = widget.NewLabel("目标点位：未锁定（右键读取行可发起诊断）")
 	p.targetLbl.Wrapping = fyne.TextWrapWord
+	p.targetLbl.TextStyle = fyne.TextStyle{Bold: true}
 
 	p.baselineLbl = widget.NewLabel("基准：未设置 · 快照数：0")
 	p.baselineLbl.Wrapping = fyne.TextWrapWord
@@ -145,6 +174,13 @@ func NewDiagnosticWorkbenchPanel(
 	p.snapshotBtn = widget.NewButton("快照对比", func() { p.SetSubView(SubViewSnapshot) })
 	p.bundleBtn = widget.NewButton("AI 证据包", func() { p.SetSubView(SubViewBundle) })
 
+	// Compact KPI pills (color + label + count, never color-only)
+	p.kpiModBg, p.kpiModLbl, modChip := newKPIBadge("变更", "0", DefaultHighlightPalette(false).Up)
+	p.kpiAddBg, p.kpiAddLbl, addChip := newKPIBadge("新增", "0", DefaultHighlightPalette(false).Flip)
+	p.kpiRemBg, p.kpiRemLbl, remChip := newKPIBadge("移除", "0", DefaultHighlightPalette(false).Down)
+	p.kpiErrBg, p.kpiErrLbl, errChip := newKPIBadge("异常", "0", DefaultHighlightPalette(false).Error)
+	kpiStrip := container.New(flowLayout{}, modChip, addChip, remChip, errChip)
+
 	// Sub-view 1: Rules
 	p.findingsLbl = widget.NewLabel("本地规则预判：暂无")
 	p.findingsLbl.Wrapping = fyne.TextWrapWord
@@ -159,7 +195,7 @@ func NewDiagnosticWorkbenchPanel(
 	p.rulesPreview.Wrapping = fyne.TextWrapWord
 	rulesScroll := container.NewScroll(p.rulesPreview)
 	rulesScroll.SetMinSize(fyne.NewSize(1, 84))
-	rulesView := container.NewBorder(
+	rulesCard := widget.NewCard("规则与报文摘要", "只读规则预判结果，不会下发任何控制指令", container.NewBorder(
 		container.NewVBox(
 			container.New(flowLayout{}, p.toBundleBtn),
 			p.findingsLbl,
@@ -167,7 +203,7 @@ func NewDiagnosticWorkbenchPanel(
 		),
 		nil, nil, nil,
 		rulesScroll,
-	)
+	))
 
 	// Sub-view 2: Snapshot diff
 	p.leftSel = widget.NewSelect(nil, func(string) {
@@ -182,6 +218,24 @@ func NewDiagnosticWorkbenchPanel(
 			p.RecomputeDiff()
 		}
 	})
+	filterLabels := []string{"全部状态", "仅变更", "仅新增", "仅移除", "仅异常"}
+	p.filterSel = widget.NewSelect(filterLabels, func(val string) {
+		switch val {
+		case "仅变更":
+			p.diffFilter = DiffFilterModified
+		case "仅新增":
+			p.diffFilter = DiffFilterAdded
+		case "仅移除":
+			p.diffFilter = DiffFilterRemoved
+		case "仅异常":
+			p.diffFilter = DiffFilterFaulted
+		default:
+			p.diffFilter = DiffFilterAll
+		}
+		p.applyDiffFilter()
+	})
+	p.filterSel.SetSelected("全部状态")
+
 	p.onlyChgChk = widget.NewCheck("仅看变化", func(bool) {
 		if !p.syncing {
 			p.diffDirty = true
@@ -213,15 +267,22 @@ func NewDiagnosticWorkbenchPanel(
 	p.diffList = widget.NewList(
 		func() int { return len(p.diffRows) },
 		func() fyne.CanvasObject {
+			bg := canvas.NewRectangle(colorTransparent())
 			lbl := widget.NewLabel("")
 			lbl.Wrapping = fyne.TextWrapWord
-			return lbl
+			return container.NewStack(bg, container.NewPadded(lbl))
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if id < 0 || id >= len(p.diffRows) {
 				return
 			}
-			obj.(*widget.Label).SetText(formatSnapshotDiffRow(p.diffRows[id], p.hexChk.Checked))
+			stack := obj.(*fyne.Container)
+			bg := stack.Objects[0].(*canvas.Rectangle)
+			lbl := stack.Objects[1].(*fyne.Container).Objects[0].(*widget.Label)
+			row := p.diffRows[id]
+			lbl.SetText(formatSnapshotDiffRow(row, p.hexChk.Checked))
+			bg.FillColor = diffRowTint(row.Status)
+			bg.Refresh()
 		},
 	)
 	p.diffList.OnSelected = func(id widget.ListItemID) {
@@ -233,9 +294,10 @@ func NewDiagnosticWorkbenchPanel(
 
 	diffBar := container.New(flowLayout{},
 		widget.NewLabel("基准"),
-		fixed(160, p.leftSel),
+		fixed(150, p.leftSel),
 		widget.NewLabel("对比"),
-		fixed(160, p.rightSel),
+		fixed(150, p.rightSel),
+		fixed(120, p.filterSel),
 		p.onlyChgChk,
 		p.hexChk,
 		p.exportBtn,
@@ -279,13 +341,13 @@ func NewDiagnosticWorkbenchPanel(
 	p.bundleBox.Wrapping = fyne.TextWrapWord
 	bundleScroll := container.NewScroll(p.bundleBox)
 	bundleScroll.SetMinSize(fyne.NewSize(1, 96))
-	bundleView := container.NewBorder(
+	bundleCard := widget.NewCard("只读 AI 证据包", "确认下方脱敏上下文后再交接至 AI 诊断", container.NewBorder(
 		container.New(flowLayout{}, p.copyBtn, p.sendAIBtn),
 		nil, nil, nil,
 		bundleScroll,
-	)
+	))
 
-	p.subViewStack = container.NewStack(rulesView, snapshotView, bundleView)
+	p.subViewStack = container.NewStack(rulesCard, snapshotView, bundleCard)
 	p.subViewStack.Objects[0].Show()
 	p.subViewStack.Objects[1].Hide()
 	p.subViewStack.Objects[2].Hide()
@@ -295,21 +357,22 @@ func NewDiagnosticWorkbenchPanel(
 		p.rulesBtn,
 		p.snapshotBtn,
 		p.bundleBtn,
-		fixed(150, p.labelEntry),
+		fixed(140, p.labelEntry),
 		p.captureBtn,
 		p.pinBtn,
 	)
+	metaRow := container.New(flowLayout{}, p.targetLbl, p.baselineLbl)
 	header := container.NewVBox(
 		topBar,
-		p.targetLbl,
-		p.baselineLbl,
+		metaRow,
+		kpiStrip,
 		widget.NewSeparator(),
 	)
 	footer := container.NewVBox(
 		widget.NewSeparator(),
 		p.statusLbl,
 	)
-	p.root = container.NewBorder(header, footer, nil, nil, p.subViewStack)
+	p.root = container.NewPadded(container.NewBorder(header, footer, nil, nil, p.subViewStack))
 	p.syncSubViewButtons()
 	p.RefreshSnapshots("")
 	return p
@@ -465,20 +528,22 @@ func (p *DiagnosticWorkbenchPanel) RefreshSnapshots(preferredRightID string) {
 	}
 }
 
-// RecomputeDiff updates diffRows between the selected left and right snapshots.
+// RecomputeDiff updates rawDiffRows and filtered diffRows between selected snapshots.
 func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
 	if !p.active {
 		p.diffDirty = true
 		return
 	}
-	if !p.diffDirty && p.diffRows != nil {
+	if !p.diffDirty && p.rawDiffRows != nil {
 		return
 	}
 	left, hasL := p.selectedSnapshot(p.leftSel)
 	right, hasR := p.selectedSnapshot(p.rightSel)
 	if !hasL || !hasR {
+		p.rawDiffRows = nil
 		p.diffRows = nil
 		p.diffDirty = false
+		p.updateKPIs(0, 0, 0, 0)
 		p.summaryLbl.SetText("请至少保留 1 份快照以生成对比")
 		p.exportBtn.Disable()
 		p.diffList.Refresh()
@@ -489,11 +554,11 @@ func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
 		OnlyChanged: p.onlyChgChk.Checked,
 		CompareHex:  p.hexChk.Checked,
 	}
-	p.diffRows = diag.DiffSnapshots(left, right, opts)
+	p.rawDiffRows = diag.DiffSnapshots(left, right, opts)
 	p.diffDirty = false
 
 	var modCount, addCount, remCount, errCount int
-	for _, r := range p.diffRows {
+	for _, r := range p.rawDiffRows {
 		switch r.Status {
 		case diag.DiffModified:
 			modCount++
@@ -505,8 +570,42 @@ func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
 			errCount++
 		}
 	}
-	p.summaryLbl.SetText(fmt.Sprintf("对比 %s vs %s：变更 %d · 新增 %d · 移除 %d · 异常 %d（共 %d 行）",
-		left.Label, right.Label, modCount, addCount, remCount, errCount, len(p.diffRows)))
+	p.updateKPIs(modCount, addCount, remCount, errCount)
+	p.summaryLbl.SetText(fmt.Sprintf("对比 %s vs %s · 共 %d 条", left.Label, right.Label, len(p.rawDiffRows)))
+	p.applyDiffFilter()
+}
+
+func (p *DiagnosticWorkbenchPanel) applyDiffFilter() {
+	if len(p.rawDiffRows) == 0 {
+		p.diffRows = nil
+		p.exportBtn.Disable()
+		p.diffList.Refresh()
+		return
+	}
+	filtered := make([]diag.SnapshotDiffRow, 0, len(p.rawDiffRows))
+	for _, r := range p.rawDiffRows {
+		switch p.diffFilter {
+		case DiffFilterModified:
+			if r.Status == diag.DiffModified {
+				filtered = append(filtered, r)
+			}
+		case DiffFilterAdded:
+			if r.Status == diag.DiffAdded {
+				filtered = append(filtered, r)
+			}
+		case DiffFilterRemoved:
+			if r.Status == diag.DiffRemoved {
+				filtered = append(filtered, r)
+			}
+		case DiffFilterFaulted:
+			if r.Status == diag.DiffFaulted {
+				filtered = append(filtered, r)
+			}
+		default:
+			filtered = append(filtered, r)
+		}
+	}
+	p.diffRows = filtered
 	if len(p.diffRows) == 0 {
 		p.exportBtn.Disable()
 	} else {
@@ -515,12 +614,22 @@ func (p *DiagnosticWorkbenchPanel) RecomputeDiff() {
 	p.diffList.Refresh()
 }
 
-// DiffRows returns a copy of the currently computed diff rows.
+func (p *DiagnosticWorkbenchPanel) updateKPIs(modCount, addCount, remCount, errCount int) {
+	if p.kpiModLbl == nil {
+		return
+	}
+	p.kpiModLbl.SetText(fmt.Sprintf("变更 %d", modCount))
+	p.kpiAddLbl.SetText(fmt.Sprintf("新增 %d", addCount))
+	p.kpiRemLbl.SetText(fmt.Sprintf("移除 %d", remCount))
+	p.kpiErrLbl.SetText(fmt.Sprintf("异常 %d", errCount))
+}
+
+// DiffRows returns a copy of the currently displayed diff rows.
 func (p *DiagnosticWorkbenchPanel) DiffRows() []diag.SnapshotDiffRow {
 	return append([]diag.SnapshotDiffRow(nil), p.diffRows...)
 }
 
-// ExportDiffCSV formats the current diff rows as a UTF-8 BOM CSV byte slice.
+// ExportDiffCSV formats the current displayed diff rows as a UTF-8 BOM CSV byte slice.
 func (p *DiagnosticWorkbenchPanel) ExportDiffCSV() ([]byte, error) {
 	if len(p.diffRows) == 0 {
 		return nil, nil
@@ -561,6 +670,35 @@ func (p *DiagnosticWorkbenchPanel) syncSubViewButtons() {
 	setImp(p.rulesBtn, p.subView == SubViewRules)
 	setImp(p.snapshotBtn, p.subView == SubViewSnapshot)
 	setImp(p.bundleBtn, p.subView == SubViewBundle)
+}
+
+func newKPIBadge(title, count string, fill fyne.Color) (*canvas.Rectangle, *widget.Label, fyne.CanvasObject) {
+	bg := canvas.NewRectangle(fill)
+	bg.CornerRadius = theme.InputRadiusSize()
+	lbl := widget.NewLabel(fmt.Sprintf("%s %s", title, count))
+	lbl.TextStyle = fyne.TextStyle{Bold: true}
+	chip := container.NewStack(bg, container.NewPadded(lbl))
+	return bg, lbl, chip
+}
+
+func diffRowTint(status diag.SnapshotDiffStatus) fyne.Color {
+	pal := DefaultHighlightPalette(false)
+	switch status {
+	case diag.DiffModified:
+		return pal.Up
+	case diag.DiffAdded:
+		return pal.Flip
+	case diag.DiffRemoved:
+		return pal.Down
+	case diag.DiffFaulted:
+		return pal.Error
+	default:
+		return colorTransparent()
+	}
+}
+
+func colorTransparent() fyne.Color {
+	return fyne.NewColor(0, 0, 0, 0)
 }
 
 func snapshotOptionLabel(s diag.PointSnapshot) string {
