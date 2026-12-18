@@ -58,9 +58,15 @@ func (c *cell) Dragged(e *fyne.DragEvent) {
 func (c *cell) DragEnd() { c.dragID = nil }
 
 func (c *cell) setSelected(selected bool) {
+	c.setBackground(selected, color.NRGBA{})
+}
+
+func (c *cell) setBackground(selected bool, highlight color.NRGBA) {
 	var fill color.Color = color.Transparent
 	if selected {
 		fill = appTheme().Color(theme.ColorNameSelection, fyne.CurrentApp().Settings().ThemeVariant())
+	} else if highlight.A > 0 {
+		fill = highlight
 	}
 	c.bg.FillColor = fill
 	c.bg.Refresh()

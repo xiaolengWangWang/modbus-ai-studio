@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/diag"
@@ -32,7 +33,7 @@ func (w *readWindow) diagnosticItems() ([]diag.SnapshotItem, time.Time, error) {
 		quality = "已暂停，缓存值"
 	}
 	d := w.def
-	area := map[modbus.Area]string{modbus.AreaHoldingRegisters: "holding", modbus.AreaInputRegisters: "input", modbus.AreaCoils: "coil", modbus.AreaDiscreteInputs: "discrete"}[d.area()]
+	area := diagAreaName(d.area())
 	items := make([]diag.SnapshotItem, 0, d.Qty)
 	for i := 0; i < d.Qty; i++ {
 		f := w.valueFormat(i)
@@ -227,4 +228,134 @@ func (ws *Workspace) openDiagnosticWorkbench() {
 	dlg := dialog.NewCustom("诊断工作台", "关闭", container.NewBorder(header, buttons, nil, nil, split), ws.win)
 	dlg.Resize(fyne.NewSize(800, 480))
 	dlg.Show()
+}
+
+func diagAreaName(area modbus.Area) string {
+	return map[modbus.Area]string{
+		modbus.AreaHoldingRegisters: "holding",
+		modbus.AreaInputRegisters:   "input",
+		modbus.AreaCoils:            "coil",
+		modbus.AreaDiscreteInputs:   "discrete",
+	}[area]
+}
+
+func isDarkTheme(app fyne.App) bool {
+	return app != nil && app.Settings().ThemeVariant() == theme.VariantDark
+}
+
+func (ws *Workspace) newDiagnosticWorkbenchPanel() *DiagnosticWorkbenchPanel {
+	return NewDiagnosticWorkbenchPanel(
+		ws.diagStore,
+		func(label string) diag.PointSnapshot {
+			w := ws.current()
+			if w == nil {
+				return diag.PointSnapshot{}
+			}
+			items, _, _ := w.diagnosticItems()
+			return ws.diagStore.Capture(label, diag.SnapshotSourceManual, items, time.Now())
+		},
+		func(row diag.SnapshotDiffRow) {
+			if row.Right == nil || ws.diagPanel == nil {
+				return
+			}
+			bundle := ws.buildDiagnosticBundle(ws.current(), row.Left, *row.Right, nil, time.Now())
+			ws.diagPanel.SetBundle(bundle)
+		},
+		func(data []byte) {
+			ws.saveDiagnosticFile("快照对比.csv", data)
+		},
+		func(_ diag.DiagnosticBundle, formattedContext string) {
+			if strings.TrimSpace(formattedContext) != "" {
+				ws.app.Clipboard().SetContent(formattedContext)
+			}
+			ws.openAITarget(aiTarget{read: ws.current()})
+		},
+		func(formattedContext string) {
+			ws.app.Clipboard().SetContent(formattedContext)
+		},
+	)
+}
+
+func (ws *Workspace) buildDiagnosticBundle(w *readWindow, prev *diag.SnapshotItem, curr diag.SnapshotItem, fault error, at time.Time) diag.DiagnosticBundle {
+	in := diag.PointDiagnosticInput{
+		CurrNumeric: curr.NumericValue,
+		HasCurrNum:  curr.HasNumeric,
+	}
+	if prev != nil {
+		in.PrevRawRegs = prev.RawRegs
+		in.PrevNumeric = prev.NumericValue
+		in.HasPrevNum = prev.HasNumeric
+	}
+	var ex *modbus.ExceptionError
+	if errors.As(fault, &ex) {
+		in.ExceptionCode = uint8(ex.Code)
+		in.HasException = true
+	}
+	if w != nil {
+		d := w.def
+		if p, ok := ws.points.Get(d.area(), curr.Key.Offset); ok {
+			if p.Min != nil {
+				in.MinVal, in.HasMin = *p.Min, true
+			}
+			if p.Max != nil {
+				in.MaxVal, in.HasMax = *p.Max, true
+			}
+		}
+	}
+	var tracker *diag.ChangeTracker
+	if ws.highlight != nil {
+		tracker = ws.highlight.Tracker()
+	}
+	return diag.BuildDiagnosticBundle(diag.BundleBuildInput{
+		Point:       curr,
+		Tracker:     tracker,
+		RuleInput:   in,
+		GeneratedAt: at,
+	})
+}
+
+func (ws *Workspace) syncDiagnosticPanelActive() {
+	if ws.diagPanel == nil {
+		return
+	}
+	active := ws.detailsSplit != nil && ws.detailsSplit.Visible() && ws.tabs != nil && ws.tabs.Selected() == ws.diagTab
+	ws.diagPanel.SetActive(active)
+}
+
+func (ws *Workspace) syncDiagnosticWorkbenchSelection(w *readWindow) {
+	if ws.diagPanel == nil || w == nil || ws.detailsSplit == nil || !ws.detailsSplit.Visible() || ws.tabs == nil || ws.tabs.Selected() != ws.diagTab {
+		return
+	}
+	items, _, fault := w.diagnosticItems()
+	if len(items) == 0 {
+		return
+	}
+	target := items[0]
+	if w.sel >= 0 {
+		wantOff := w.def.Start + uint16(w.align(w.sel))
+		for _, item := range items {
+			if item.Key.Offset == wantOff {
+				target = item
+				break
+			}
+		}
+	}
+	ws.diagPanel.SetBundle(ws.buildDiagnosticBundle(w, nil, target, fault, time.Now()))
+}
+
+func (ws *Workspace) refreshVisibleTables() {
+	if ws.closed || ws.trayHidden {
+		return
+	}
+	if ws.mdi != nil && ws.mdi.maxed {
+		if w := ws.current(); w != nil {
+			w.table.Refresh()
+		}
+		return
+	}
+	for _, w := range ws.windows {
+		if w.inner.Visible() {
+			w.table.Refresh()
+		}
+	}
 }

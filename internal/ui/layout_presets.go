@@ -64,7 +64,9 @@ func SpecForLayoutPreset(preset LayoutPreset) LayoutPresetSpec {
 // merged DiagnosticWorkbenchPanel dock tab.
 type LayoutPresetController struct {
 	split      *container.Split
+	dock       *container.Split
 	tabs       *container.DocTabs
+	appTabs    *container.AppTabs
 	diagTab    *container.TabItem
 	panel      *DiagnosticWorkbenchPanel
 	current    LayoutPreset
@@ -97,12 +99,28 @@ func NewLayoutPresetController(
 	c.troubleshootBtn = widget.NewButton("排障", func() { c.Apply(LayoutPresetTroubleshoot) })
 	c.compareBtn = widget.NewButton("对比", func() { c.Apply(LayoutPresetCompare) })
 
-	c.toolbar = container.New(flowLayout{},
+	c.toolbar = container.NewHBox(
 		c.inspectBtn,
 		c.troubleshootBtn,
 		c.compareBtn,
 	)
 	c.syncButtonImportance()
+	return c
+}
+
+// NewWorkspaceLayoutPresetController binds preset switching to the main workspace's
+// VSplit (mainSplit), collapsible dock (detailsSplit), and AppTabs container.
+func NewWorkspaceLayoutPresetController(
+	mainSplit *container.Split,
+	detailsSplit *container.Split,
+	tabs *container.AppTabs,
+	diagTab *container.TabItem,
+	panel *DiagnosticWorkbenchPanel,
+	onSelected func(LayoutPresetSpec),
+) *LayoutPresetController {
+	c := NewLayoutPresetController(mainSplit, nil, diagTab, panel, onSelected)
+	c.dock = detailsSplit
+	c.appTabs = tabs
 	return c
 }
 
@@ -122,7 +140,17 @@ func (c *LayoutPresetController) Apply(preset LayoutPreset) LayoutPresetSpec {
 	spec := SpecForLayoutPreset(preset)
 	c.current = spec.Preset
 
-	if c.split != nil {
+	if c.dock != nil {
+		if spec.DockVisible {
+			c.dock.Show()
+		} else {
+			c.dock.Hide()
+		}
+		if c.split != nil {
+			c.split.SetOffset(spec.SplitOffset)
+			c.split.Refresh()
+		}
+	} else if c.split != nil {
 		if spec.DockVisible {
 			c.split.Show()
 		} else {
@@ -139,9 +167,14 @@ func (c *LayoutPresetController) Apply(preset LayoutPreset) LayoutPresetSpec {
 		}
 	}
 
-	if c.tabs != nil && c.diagTab != nil && spec.DockVisible {
-		c.tabs.Select(c.diagTab)
-		c.tabs.Refresh()
+	if spec.DockVisible && c.diagTab != nil {
+		if c.tabs != nil {
+			c.tabs.Select(c.diagTab)
+			c.tabs.Refresh()
+		} else if c.appTabs != nil {
+			c.appTabs.Select(c.diagTab)
+			c.appTabs.Refresh()
+		}
 	}
 
 	c.syncButtonImportance()
