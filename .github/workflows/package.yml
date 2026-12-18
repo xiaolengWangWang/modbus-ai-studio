@@ -95,7 +95,7 @@ jobs:
           pattern: installers-*
           path: dist/v${{ inputs.version }}
           merge-multiple: true
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         if: runner.os == 'Windows'
         with:
           python-version: '3.12'
