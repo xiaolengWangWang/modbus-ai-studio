@@ -78,15 +78,14 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 	}, t0.Add(time.Minute))
 
 	var (
-		exported      []byte
-		rows          []diag.SnapshotDiffRow
-		faultRows     []diag.SnapshotDiffRow
-		sentBundle    diag.DiagnosticBundle
-		sentText      string
-		copiedText    string
-		subView       WorkbenchSubView
-		diffRowsLen   int
-		faultRowsLen  int
+		exported     []byte
+		rows         []diag.SnapshotDiffRow
+		faultRows    []diag.SnapshotDiffRow
+		sentBundle   diag.DiagnosticBundle
+		sentText     string
+		subView      WorkbenchSubView
+		diffRowsLen  int
+		faultRowsLen int
 	)
 
 	locked(func() {
@@ -96,7 +95,7 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 			nil,
 			func(data []byte) { exported = append([]byte(nil), data...) },
 			func(b diag.DiagnosticBundle, text string) { sentBundle = b; sentText = text },
-			func(text string) { copiedText = text },
+			nil,
 		)
 
 		bundle := diag.BuildDiagnosticBundle(diag.BundleBuildInput{
@@ -122,18 +121,17 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 		rows = panel.DiffRows()
 		diffRowsLen = len(rows)
 
-		panel.filterSel.SetSelected("仅异常")
+		panel.filterSel.SetSelected("异常")
 		faultRows = panel.DiffRows()
 		faultRowsLen = len(faultRows)
 
-		panel.filterSel.SetSelected("全部状态")
+		panel.filterSel.SetSelected("全部")
 		if len(panel.DiffRows()) > 0 {
 			test.Tap(panel.exportBtn)
 		}
 
-		// Switch to AI bundle sub-view, copy and send
+		// Switch to AI bundle sub-view and send
 		panel.SetSubView(SubViewBundle)
-		test.Tap(panel.copyBtn)
 		test.Tap(panel.sendAIBtn)
 	})
 
@@ -156,9 +154,6 @@ func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 	}
 	if sentBundle.Target.Name != "供温" || !strings.Contains(sentText, "VALUE_ABOVE_MAX") {
 		t.Fatalf("unexpected AI handoff bundle/text: bundle=%+v text=%s", sentBundle, sentText)
-	}
-	if !strings.Contains(copiedText, "供温") {
-		t.Fatalf("expected copied text to contain target point name, got %q", copiedText)
 	}
 }
 
