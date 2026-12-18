@@ -8,23 +8,23 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-// LayoutPreset identifies one of the three workspace layout modes defined in v2.8.11.
+// LayoutPreset identifies one of the three workspace layout modes defined in v2.8.12.
 type LayoutPreset string
 
 const (
-	LayoutPresetInspect      LayoutPreset = "inspect"      // 巡检：主表最大化，折叠底部详情
-	LayoutPresetTroubleshoot LayoutPreset = "troubleshoot" // 排障：上表 55% + 下停靠 45%
-	LayoutPresetCompare      LayoutPreset = "compare"      // 对比：上表 45% + 下停靠 55%
+	LayoutPresetInspect      LayoutPreset = "inspect"      // 巡检：主表最大化，折叠底部详情并暂停 Diff 重算
+	LayoutPresetTroubleshoot LayoutPreset = "troubleshoot" // 排障：上表 55% + 下停靠 45%，切至「诊断台 → 规则预判」
+	LayoutPresetCompare      LayoutPreset = "compare"      // 对比：上表 45% + 下停靠 55%，切至「诊断台 → 快照对比」
 )
 
-// LayoutPresetSpec describes split ratios and dock tab targets for a preset.
+// LayoutPresetSpec describes split ratios, dock visibility, and the workbench sub-view.
 type LayoutPresetSpec struct {
 	Preset      LayoutPreset
 	Label       string
 	Shortcut    string
 	DockVisible bool
 	SplitOffset float64 // VSplit offset (top fraction for main MDI area)
-	Preferred   string  // "diag" | "snapshot" | ""
+	SubView     WorkbenchSubView
 }
 
 // SpecForLayoutPreset returns the canonical configuration for a workspace layout preset.
@@ -37,7 +37,7 @@ func SpecForLayoutPreset(preset LayoutPreset) LayoutPresetSpec {
 			Shortcut:    "Ctrl/Cmd+2",
 			DockVisible: true,
 			SplitOffset: 0.55,
-			Preferred:   "diag",
+			SubView:     SubViewRules,
 		}
 	case LayoutPresetCompare:
 		return LayoutPresetSpec{
@@ -46,7 +46,7 @@ func SpecForLayoutPreset(preset LayoutPreset) LayoutPresetSpec {
 			Shortcut:    "Ctrl/Cmd+3",
 			DockVisible: true,
 			SplitOffset: 0.45,
-			Preferred:   "snapshot",
+			SubView:     SubViewSnapshot,
 		}
 	default:
 		return LayoutPresetSpec{
@@ -55,17 +55,18 @@ func SpecForLayoutPreset(preset LayoutPreset) LayoutPresetSpec {
 			Shortcut:    "Ctrl/Cmd+1",
 			DockVisible: false,
 			SplitOffset: 0.85,
-			Preferred:   "",
+			SubView:     "",
 		}
 	}
 }
 
-// LayoutPresetController coordinates preset switching across a VSplit dock and bottom tabs.
+// LayoutPresetController coordinates preset switching across a VSplit dock and the single
+// merged DiagnosticWorkbenchPanel dock tab.
 type LayoutPresetController struct {
 	split      *container.Split
 	tabs       *container.DocTabs
 	diagTab    *container.TabItem
-	snapTab    *container.TabItem
+	panel      *DiagnosticWorkbenchPanel
 	current    LayoutPreset
 	onSelected func(LayoutPresetSpec)
 
@@ -75,19 +76,19 @@ type LayoutPresetController struct {
 	toolbar         *fyne.Container
 }
 
-// NewLayoutPresetController builds a reusable preset switcher and binds optional Fyne containers.
+// NewLayoutPresetController builds a reusable preset switcher over the single workbench tab.
 func NewLayoutPresetController(
 	split *container.Split,
 	tabs *container.DocTabs,
 	diagTab *container.TabItem,
-	snapTab *container.TabItem,
+	panel *DiagnosticWorkbenchPanel,
 	onSelected func(LayoutPresetSpec),
 ) *LayoutPresetController {
 	c := &LayoutPresetController{
 		split:      split,
 		tabs:       tabs,
 		diagTab:    diagTab,
-		snapTab:    snapTab,
+		panel:      panel,
 		current:    LayoutPresetInspect,
 		onSelected: onSelected,
 	}
@@ -116,7 +117,7 @@ func (c *LayoutPresetController) Current() LayoutPreset {
 	return c.current
 }
 
-// Apply activates a preset, updates VSplit visibility/offset, selects the preferred dock tab,
+// Apply activates a preset, updates VSplit visibility/offset, switches the workbench sub-view,
 // and notifies onSelected.
 func (c *LayoutPresetController) Apply(preset LayoutPreset) LayoutPresetSpec {
 	spec := SpecForLayoutPreset(preset)
@@ -132,17 +133,15 @@ func (c *LayoutPresetController) Apply(preset LayoutPreset) LayoutPresetSpec {
 		c.split.Refresh()
 	}
 
-	if c.tabs != nil {
-		switch spec.Preferred {
-		case "diag":
-			if c.diagTab != nil {
-				c.tabs.Select(c.diagTab)
-			}
-		case "snapshot":
-			if c.snapTab != nil {
-				c.tabs.Select(c.snapTab)
-			}
+	if c.panel != nil {
+		c.panel.SetActive(spec.DockVisible)
+		if spec.SubView != "" {
+			c.panel.SetSubView(spec.SubView)
 		}
+	}
+
+	if c.tabs != nil && c.diagTab != nil && spec.DockVisible {
+		c.tabs.Select(c.diagTab)
 		c.tabs.Refresh()
 	}
 

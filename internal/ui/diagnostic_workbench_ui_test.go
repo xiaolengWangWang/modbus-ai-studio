@@ -59,7 +59,7 @@ func TestChangeHighlightAdapterDecayAndPalette(t *testing.T) {
 	}
 }
 
-func TestSnapshotDiffPanelCaptureFilterAndExport(t *testing.T) {
+func TestMergedDiagnosticWorkbenchPanelSubViewsAndExport(t *testing.T) {
 	test.NewTempApp(t)
 
 	store := diag.NewSnapshotStore(10)
@@ -74,65 +74,24 @@ func TestSnapshotDiffPanelCaptureFilterAndExport(t *testing.T) {
 		{Key: k1, RawRegs: []uint16{0x01AE}, ScaledText: "43.0", NumericValue: 43.0, HasNumeric: true, Unit: "℃", PacketID: 55},
 	}, t0.Add(time.Minute))
 
-	var exported []byte
-	var rows []diag.SnapshotDiffRow
-	var exportDisabled bool
-
-	locked(func() {
-		panel := NewSnapshotDiffPanel(store, nil, nil, func(data []byte) {
-			exported = append([]byte(nil), data...)
-		})
-		exportDisabled = panel.exportBtn.Disabled()
-		rows = panel.Rows()
-		if !exportDisabled {
-			test.Tap(panel.exportBtn)
-		}
-	})
-
-	if exportDisabled || len(rows) != 1 || rows[0].Status != diag.DiffModified {
-		t.Fatalf("unexpected diff panel rows: disabled=%v rows=%+v", exportDisabled, rows)
-	}
-	if !bytes.HasPrefix(exported, []byte{0xEF, 0xBB, 0xBF}) {
-		t.Fatal("expected UTF-8 BOM prefix on exported diff CSV")
-	}
-	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(exported, []byte{0xEF, 0xBB, 0xBF})))
-	records, err := r.ReadAll()
-	if err != nil || len(records) != 2 {
-		t.Fatalf("unexpected diff CSV parse result: records=%+v err=%v", records, err)
-	}
-}
-
-func TestDiagnosticWorkbenchPanelAndLayoutPresetController(t *testing.T) {
-	test.NewTempApp(t)
-
 	var (
-		sentBundle diag.DiagnosticBundle
-		sentText   string
-		copiedText string
-		lastPreset LayoutPreset
-		dockVis    bool
-		selectedID string
+		exported    []byte
+		rows        []diag.SnapshotDiffRow
+		sentBundle  diag.DiagnosticBundle
+		sentText    string
+		copiedText  string
+		subView     WorkbenchSubView
+		diffRowsLen int
 	)
 
 	locked(func() {
-		diagTab := container.NewTabItem("诊断台", nil)
-		snapTab := container.NewTabItem("快照对比", nil)
-		tabs := container.NewDocTabs(diagTab, snapTab)
-		split := container.NewVSplit(tabs, tabs)
-
-		ctrl := NewLayoutPresetController(split, tabs, diagTab, snapTab, func(spec LayoutPresetSpec) {
-			lastPreset = spec.Preset
-			dockVis = spec.DockVisible
-		})
-
 		panel := NewDiagnosticWorkbenchPanel(
-			func(b diag.DiagnosticBundle, text string) {
-				sentBundle = b
-				sentText = text
-			},
-			func(text string) {
-				copiedText = text
-			},
+			store,
+			nil,
+			nil,
+			func(data []byte) { exported = append([]byte(nil), data...) },
+			func(b diag.DiagnosticBundle, text string) { sentBundle = b; sentText = text },
+			func(text string) { copiedText = text },
 		)
 
 		bundle := diag.BuildDiagnosticBundle(diag.BundleBuildInput{
@@ -151,24 +110,82 @@ func TestDiagnosticWorkbenchPanelAndLayoutPresetController(t *testing.T) {
 			},
 		})
 		panel.SetBundle(bundle)
+
+		// Switch to snapshot diff sub-view, trigger recompute and export
+		panel.SetSubView(SubViewSnapshot)
+		subView = panel.SubView()
+		rows = panel.DiffRows()
+		diffRowsLen = len(rows)
+		if diffRowsLen > 0 {
+			test.Tap(panel.exportBtn)
+		}
+
+		// Switch to AI bundle sub-view, copy and send
+		panel.SetSubView(SubViewBundle)
 		test.Tap(panel.copyBtn)
 		test.Tap(panel.sendAIBtn)
-
-		if _, err := ctrl.ApplyShortcut("2"); err != nil {
-			t.Fatalf("ApplyShortcut(2) failed: %v", err)
-		}
-		if tabs.Selected() == diagTab {
-			selectedID = "diag"
-		}
 	})
 
+	if subView != SubViewBundle {
+		t.Fatalf("expected final subView %s, got %s", SubViewBundle, subView)
+	}
+	if diffRowsLen != 1 || rows[0].Status != diag.DiffModified {
+		t.Fatalf("unexpected diff rows: %+v", rows)
+	}
+	if !bytes.HasPrefix(exported, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("expected UTF-8 BOM prefix on exported diff CSV")
+	}
+	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(exported, []byte{0xEF, 0xBB, 0xBF})))
+	records, err := r.ReadAll()
+	if err != nil || len(records) != 2 {
+		t.Fatalf("unexpected diff CSV parse result: records=%+v err=%v", records, err)
+	}
 	if sentBundle.Target.Name != "供温" || !strings.Contains(sentText, "VALUE_ABOVE_MAX") {
 		t.Fatalf("unexpected AI handoff bundle/text: bundle=%+v text=%s", sentBundle, sentText)
 	}
 	if !strings.Contains(copiedText, "供温") {
 		t.Fatalf("expected copied text to contain target point name, got %q", copiedText)
 	}
-	if lastPreset != LayoutPresetTroubleshoot || !dockVis || selectedID != "diag" {
-		t.Fatalf("unexpected layout preset state: preset=%s dockVis=%v selected=%s", lastPreset, dockVis, selectedID)
+}
+
+func TestLayoutPresetControllerSingleDockTab(t *testing.T) {
+	test.NewTempApp(t)
+
+	var (
+		lastSpec LayoutPresetSpec
+		subView  WorkbenchSubView
+		active   bool
+	)
+
+	locked(func() {
+		panel := NewDiagnosticWorkbenchPanel(nil, nil, nil, nil, nil, nil)
+		diagTab := container.NewTabItem("诊断台", panel.Object())
+		probeTab := container.NewTabItem("检测寄存器", nil)
+		tabs := container.NewDocTabs(probeTab, diagTab)
+		split := container.NewVSplit(tabs, tabs)
+
+		ctrl := NewLayoutPresetController(split, tabs, diagTab, panel, func(spec LayoutPresetSpec) {
+			lastSpec = spec
+		})
+
+		if _, err := ctrl.ApplyShortcut("2"); err != nil {
+			t.Fatalf("ApplyShortcut(2) failed: %v", err)
+		}
+		subView = panel.SubView()
+		active = panel.active
+
+		ctrl.Apply(LayoutPresetCompare)
+		if panel.SubView() != SubViewSnapshot {
+			t.Fatalf("expected snapshot sub-view on compare preset, got %s", panel.SubView())
+		}
+
+		ctrl.Apply(LayoutPresetInspect)
+	})
+
+	if lastSpec.Preset != LayoutPresetInspect || lastSpec.DockVisible {
+		t.Fatalf("expected inspect preset with hidden dock, got %+v", lastSpec)
+	}
+	if subView != SubViewRules || !active {
+		t.Fatalf("expected troubleshoot preset to select rules sub-view and activate panel, got subView=%s active=%v", subView, active)
 	}
 }
