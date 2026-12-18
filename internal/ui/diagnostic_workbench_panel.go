@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image/color"
 	"strings"
 	"time"
 
@@ -613,7 +614,7 @@ func (p *DiagnosticWorkbenchPanel) syncSubViewButtons() {
 	setImp(p.bundleBtn, p.subView == SubViewBundle)
 }
 
-func newKPIBadge(title, count string, fill fyne.Color) (*canvas.Rectangle, *widget.Label, fyne.CanvasObject) {
+func newKPIBadge(title, count string, fill color.Color) (*canvas.Rectangle, *widget.Label, fyne.CanvasObject) {
 	bg := canvas.NewRectangle(fill)
 	bg.CornerRadius = theme.InputRadiusSize()
 	lbl := widget.NewLabel(fmt.Sprintf("%s %s", title, count))
@@ -622,7 +623,7 @@ func newKPIBadge(title, count string, fill fyne.Color) (*canvas.Rectangle, *widg
 	return bg, lbl, chip
 }
 
-func diffRowTint(status diag.SnapshotDiffStatus) fyne.Color {
+func diffRowTint(status diag.DiffStatus) color.Color {
 	pal := DefaultHighlightPalette(false)
 	switch status {
 	case diag.DiffModified:
@@ -638,8 +639,8 @@ func diffRowTint(status diag.SnapshotDiffStatus) fyne.Color {
 	}
 }
 
-func colorTransparent() fyne.Color {
-	return fyne.NewColor(0, 0, 0, 0)
+func colorTransparent() color.Color {
+	return color.NRGBA{}
 }
 
 func snapshotOptionLabel(s diag.PointSnapshot) string {
