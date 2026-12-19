@@ -320,3 +320,71 @@ func ApplyImportStrategy(existing []ImportPointDraft, incoming []ImportPointDraf
 		return ImportApplyResult{}, fmt.Errorf("不支持的导入策略: %s", strategy)
 	}
 }
+
+// TableMergeStats summarizes how incoming points were merged into a workspace Table.
+type TableMergeStats struct {
+	Added           int
+	Replaced        int
+	Kept            int
+	CreateNewWindow bool
+}
+
+// MergeTableWithStrategy builds a new point Table according to the chosen ImportStrategy
+// without mutating the existing Table.
+//   - ImportStrategyReplace: replaces the entire table with incoming points (default desktop behavior).
+//   - ImportStrategyAppend: keeps all existing points and merges incoming points (same key updates in place).
+//   - ImportStrategyNewWindow: returns a fresh table with only incoming points and sets CreateNewWindow=true.
+func MergeTableWithStrategy(existing Table, incoming []Point, strategy ImportStrategy) (Table, TableMergeStats, error) {
+	switch strategy {
+	case ImportStrategyReplace:
+		out := NewTable(incoming)
+		replaced := 0
+		for k := range out {
+			if _, ok := existing[k]; ok {
+				replaced++
+			}
+		}
+		return out, TableMergeStats{
+			Added:    len(out),
+			Replaced: replaced,
+			Kept:     0,
+		}, nil
+
+	case ImportStrategyAppend:
+		out := make(Table, len(existing)+len(incoming))
+		for k, p := range existing {
+			out[k] = p
+		}
+		seenIncoming := make(map[Key]struct{}, len(incoming))
+		var added, replaced int
+		for _, p := range incoming {
+			k := p.Key()
+			out[k] = p
+			if _, dup := seenIncoming[k]; dup {
+				continue
+			}
+			seenIncoming[k] = struct{}{}
+			if _, existed := existing[k]; existed {
+				replaced++
+			} else {
+				added++
+			}
+		}
+		return out, TableMergeStats{
+			Added:    added,
+			Replaced: replaced,
+			Kept:     len(existing) - replaced,
+		}, nil
+
+	case ImportStrategyNewWindow:
+		out := NewTable(incoming)
+		return out, TableMergeStats{
+			Added:           len(out),
+			Kept:            len(existing),
+			CreateNewWindow: true,
+		}, nil
+
+	default:
+		return nil, TableMergeStats{}, fmt.Errorf("不支持的导入策略: %s", strategy)
+	}
+}

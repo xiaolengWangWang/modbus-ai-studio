@@ -423,8 +423,35 @@ func (ws *Workspace) startPointImport(rc fyne.URIReadCloser) {
 
 // applyImport 换上导入的点表，已有读取窗口改成按点表显示；没有被完整覆盖的点自动补建窗口。
 func (ws *Workspace) applyImport(imp pointImport) string {
-	ws.setPoints(newPointTable(imp.Points))
+	_, msg := ws.applyImportWithStrategy(imp, points.ImportStrategyReplace)
+	return msg
+}
+
+// applyImportWithStrategy 按 P1 导入策略（替换 / 追加合并 / 新建窗口）应用点表。
+// 返回实际承载导入结果的工作区与结果摘要文本。
+func (ws *Workspace) applyImportWithStrategy(imp pointImport, strategy points.ImportStrategy) (*Workspace, string) {
+	if strategy == "" {
+		strategy = points.ImportStrategyReplace
+	}
+	if strategy == points.ImportStrategyNewWindow {
+		target := ws.openNew()
+		msg := target.applyImportLocal(imp, points.ImportStrategyReplace)
+		return target, "已在新窗口中导入点表（沿用原窗口连接参数，原工作区保持不变）。\n" + msg
+	}
+	return ws, ws.applyImportLocal(imp, strategy)
+}
+
+func (ws *Workspace) applyImportLocal(imp pointImport, strategy points.ImportStrategy) string {
+	merged, stats, err := points.MergeTableWithStrategy(ws.points, imp.Points, strategy)
+	if err != nil {
+		merged = newPointTable(imp.Points)
+	}
+	ws.setPoints(merged)
 	lines := []string{fmt.Sprintf("从%s导入了 %d 个点。", imp.Format, len(imp.Points))}
+	if strategy == points.ImportStrategyAppend {
+		lines = append(lines, fmt.Sprintf("导入策略：追加合并（新增 %d 个点，同地址更新 %d 个点，保留原有 %d 个点，当前共 %d 个点）。",
+			stats.Added, stats.Replaced, stats.Kept, len(merged)))
+	}
 	converted := false
 	for _, w := range ws.windows {
 		if w.def.Kind != kindPoint {

@@ -55,12 +55,16 @@ func (ws *Workspace) csvPreview(name string, data []byte, imp pointImport, meta 
 	ctx, cancel := context.WithCancel(context.Background())
 	var stopParse context.CancelFunc
 	var d *dialog.CustomDialog
+	bar := newImportStrategyBar(len(ws.points))
 	apply := widget.NewButton("应用点表", func() {
 		if ws.closed || len(imp.Points) == 0 {
 			return
 		}
 		d.Hide()
-		ws.showImportResult(ws.applyImport(imp))
+		target, msg := ws.applyImportWithStrategy(imp, bar.strategy())
+		if target != nil {
+			target.showImportResult(msg)
+		}
 	})
 	apply.Importance = widget.HighImportance
 	preview := container.NewStack()
@@ -107,10 +111,11 @@ func (ws *Workspace) csvPreview(name string, data []byte, imp pointImport, meta 
 		preview.Refresh()
 	}
 	update(imp, meta, err)
-	d = dialog.NewCustom("点表导入预检", "取消", tabs, ws.win)
+	content := container.NewBorder(bar.root, nil, nil, nil, tabs)
+	d = dialog.NewCustom("点表导入预检", "取消", content, ws.win)
 	d.SetButtons([]fyne.CanvasObject{widget.NewButton("取消", d.Hide), apply})
 	d.SetOnClosed(func() { cancel(); ws.importPreview = false })
-	d.Resize(fyne.NewSize(760, 450))
+	d.Resize(fyne.NewSize(760, 500))
 	d.Show()
 }
 

@@ -1,6 +1,10 @@
 package points
 
-import "testing"
+import (
+	"testing"
+
+	"modbus-ai-studio/internal/modbus"
+)
 
 func TestResolveHeaderColumnsAliasesAndNormalization(t *testing.T) {
 	headers := []string{
@@ -141,5 +145,59 @@ func TestApplyImportStrategyAppendReplaceNewWindow(t *testing.T) {
 
 	if _, err := ApplyImportStrategy(existing, incoming, ImportStrategy("invalid")); err == nil {
 		t.Fatal("expected error for unsupported import strategy")
+	}
+}
+
+func TestMergeTableWithStrategy(t *testing.T) {
+	existing := NewTable([]Point{
+		{Area: modbus.AreaHoldingRegisters, Offset: 0, Type: modbus.TypeFloat32, Name: "一网供温", Scale: 1},
+		{Area: modbus.AreaHoldingRegisters, Offset: 2, Type: modbus.TypeFloat32, Name: "一网回温", Scale: 1},
+	})
+	incoming := []Point{
+		{Area: modbus.AreaHoldingRegisters, Offset: 0, Type: modbus.TypeFloat32, Name: "一网供温(新)", Scale: 0.1},
+		{Area: modbus.AreaHoldingRegisters, Offset: 4, Type: modbus.TypeUint16, Name: "补水压力", Scale: 0.01},
+	}
+
+	// Replace: fresh table with incoming only
+	rep, stats, err := MergeTableWithStrategy(existing, incoming, ImportStrategyReplace)
+	if err != nil {
+		t.Fatalf("replace failed: %v", err)
+	}
+	if len(rep) != 2 || stats.Added != 2 || stats.Replaced != 1 || stats.Kept != 0 || stats.CreateNewWindow {
+		t.Fatalf("unexpected replace result: len=%d stats=%+v", len(rep), stats)
+	}
+	if _, ok := rep[Key{Area: modbus.AreaHoldingRegisters, Offset: 2}]; ok {
+		t.Fatalf("replace should drop unreferenced existing point")
+	}
+
+	// Append: keeps non-overlapping existing points, updates colliding key, does not mutate existing
+	app, stats, err := MergeTableWithStrategy(existing, incoming, ImportStrategyAppend)
+	if err != nil {
+		t.Fatalf("append failed: %v", err)
+	}
+	if len(app) != 3 || stats.Added != 1 || stats.Replaced != 1 || stats.Kept != 1 || stats.CreateNewWindow {
+		t.Fatalf("unexpected append result: len=%d stats=%+v", len(app), stats)
+	}
+	if got := app[Key{Area: modbus.AreaHoldingRegisters, Offset: 0}]; got.Name != "一网供温(新)" || got.Scale != 0.1 {
+		t.Fatalf("append should update colliding key, got %+v", got)
+	}
+	if _, ok := app[Key{Area: modbus.AreaHoldingRegisters, Offset: 2}]; !ok {
+		t.Fatalf("append should preserve non-colliding existing point")
+	}
+	if got := existing[Key{Area: modbus.AreaHoldingRegisters, Offset: 0}]; got.Name != "一网供温" {
+		t.Fatalf("existing table must not be mutated, got %+v", got)
+	}
+
+	// NewWindow: returns fresh table + CreateNewWindow=true, leaves existing untouched
+	nw, stats, err := MergeTableWithStrategy(existing, incoming, ImportStrategyNewWindow)
+	if err != nil {
+		t.Fatalf("new_window failed: %v", err)
+	}
+	if len(nw) != 2 || !stats.CreateNewWindow || stats.Added != 2 || stats.Kept != 2 {
+		t.Fatalf("unexpected new_window result: len=%d stats=%+v", len(nw), stats)
+	}
+
+	if _, _, err := MergeTableWithStrategy(existing, incoming, ImportStrategy("unknown")); err == nil {
+		t.Fatal("expected error for unsupported strategy")
 	}
 }
