@@ -52,6 +52,12 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 项目主页：https://github.com/xiaolengWangWang/modbus-ai-studio
 
 
+### 2.8.13 .mbraw + PCAPNG 双轨时间线与工作台 AI 证据包接入
+
+- 新增纯 Go 零依赖的 `.mbraw` + PCAPNG 双轨时间线引擎，支持 Ethernet（含 802.1Q / QinQ VLAN）、Loopback、Raw IP、Linux SLL/SLL2、IPv4/IPv6 与 TCP 标志/重传解析，精准区分 7 类网络层与从站层根因。
+- SQLite 录制库支持按活动会话加载应用层报文与 `NETWORK` 抓包块，并支持直接扫描校验离线 `.mbraw` 与 `.pcapng` 文件。
+- 诊断工作台与 AI 只读证据包在存在网络抓包时自动附带 ±15s 双轨时间线结论，保持 100% 只读。
+
 ### 2.8.12 SQLite ±5 帧报文上下文钻取与 AI 证据包闭环
 
 - SQLite 录制库新增按行 ID 与按「会话 + 请求号」的 ±N 帧上下文查询（默认 ±5 帧、上限 ±50 帧），严格限定在同一 `session_id` 内按时间与 ID 正序返回，兼容 `connection_id` 与 `raw_codec` 解码。
