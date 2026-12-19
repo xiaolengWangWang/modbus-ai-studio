@@ -568,6 +568,7 @@ func (ws *Workspace) setMenu() {
 			fyne.NewMenuItemSeparator(),
 			key(item("导入点表…", modal(ws.importPoints)), fyne.KeyI, false),
 			item("导出点表模板…", modal(ws.exportPointTemplate)),
+			item("导出到下游平台…", modal(ws.showExportCenter)),
 			item("调整字节序…", modal(func() { ws.showPointOrderDialog(ws.current()) })),
 			item("修改站号（Slave ID）…", modal(func() { ws.showSlaveDialog(ws.current()) })),
 			item("打开换热站示例", ws.loadDemo),
