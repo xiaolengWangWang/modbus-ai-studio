@@ -1,0 +1,187 @@
+package recorder
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/transport"
+)
+
+const defaultDualTrackLimit = 2000
+
+// EVRFrame holds a verified application-layer raw frame loaded from an EVR1 .mbraw file.
+type EVRFrame struct {
+	CaptureUID string
+	Seq        uint64
+	Timestamp  time.Time
+	Direction  string
+	Raw        []byte
+	SHA256     string
+}
+
+// DualTrackCapture bundles application-layer packets (or EVR1 .mbraw frames)
+// alongside network-layer PCAPNG / capture_blocks records for dual-track alignment.
+type DualTrackCapture struct {
+	SessionID      int64
+	From           time.Time
+	To             time.Time
+	AppPackets     []modbus.Packet
+	EVRFrames      []EVRFrame
+	NetworkRecords []transport.CaptureRecord
+	Truncated      bool
+}
+
+// LoadDualTrackSession loads both application-layer Modbus packets and
+// network-layer capture records for a session from a SQLite recording file.
+// When from and to are zero, up to limit records from the session are loaded.
+func (r *Recorder) LoadDualTrackSession(ctx context.Context, path string, session int64, from, to time.Time, limit int) (DualTrackCapture, error) {
+	if r == nil {
+		return DualTrackCapture{}, errors.New("recorder is nil")
+	}
+	if session <= 0 {
+		return DualTrackCapture{}, fmt.Errorf("invalid session id %d", session)
+	}
+	if limit <= 0 {
+		limit = defaultDualTrackLimit
+	}
+	if err := ctx.Err(); err != nil {
+		return DualTrackCapture{}, err
+	}
+
+	var (
+		appPkts   []modbus.Packet
+		truncated bool
+		err       error
+	)
+	hasRange := !from.IsZero() && !to.IsZero()
+	if hasRange {
+		appPkts, truncated, err = r.PacketsRangeFile(path, session, from, to, limit)
+	} else {
+		appPkts, err = r.PacketsFile(path, session, limit)
+	}
+	if err != nil {
+		return DualTrackCapture{}, err
+	}
+
+	var netRecs []transport.CaptureRecord
+	err = r.WalkCapturesFile(path, session, func(_ string, rec transport.CaptureRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if rec.Layer != "NETWORK" {
+			return nil
+		}
+		if hasRange && (rec.Time.Before(from) || rec.Time.After(to)) {
+			return nil
+		}
+		if len(netRecs) >= limit {
+			truncated = true
+			return nil
+		}
+		rec.Raw = append([]byte(nil), rec.Raw...)
+		netRecs = append(netRecs, rec)
+		return nil
+	})
+	if err != nil {
+		return DualTrackCapture{}, err
+	}
+
+	return DualTrackCapture{
+		SessionID:      session,
+		From:           from,
+		To:             to,
+		AppPackets:     appPkts,
+		NetworkRecords: netRecs,
+		Truncated:      truncated,
+	}, nil
+}
+
+// LoadDualTrackEvidenceFiles loads verified records directly from an offline
+// EVR1 .mbraw file and/or a PCAPNG file for dual-track forensic alignment.
+func LoadDualTrackEvidenceFiles(ctx context.Context, mbrawPath, pcapngPath string, limit int) (DualTrackCapture, error) {
+	if mbrawPath == "" && pcapngPath == "" {
+		return DualTrackCapture{}, errors.New("at least one of mbrawPath or pcapngPath is required")
+	}
+	if limit <= 0 {
+		limit = defaultDualTrackLimit
+	}
+
+	var out DualTrackCapture
+
+	if mbrawPath != "" {
+		f, err := os.Open(mbrawPath)
+		if err != nil {
+			return DualTrackCapture{}, err
+		}
+		_, scanErr := ScanEVR1(ctx, mbrawPath, func(idx EVRIndex) error {
+			if len(out.EVRFrames) >= limit {
+				out.Truncated = true
+				return nil
+			}
+			raw := make([]byte, idx.RawLen)
+			if _, err := f.ReadAt(raw, idx.FileOffset); err != nil {
+				return err
+			}
+			out.EVRFrames = append(out.EVRFrames, EVRFrame{
+				CaptureUID: idx.CaptureUID,
+				Seq:        idx.Seq,
+				Timestamp:  time.Unix(0, idx.CapturedAtNS),
+				Direction:  evrDirectionLabel(idx.Direction),
+				Raw:        raw,
+				SHA256:     idx.SHA256,
+			})
+			return nil
+		})
+		f.Close()
+		if scanErr != nil {
+			return DualTrackCapture{}, fmt.Errorf("scan .mbraw: %w", scanErr)
+		}
+	}
+
+	if pcapngPath != "" {
+		f, err := os.Open(pcapngPath)
+		if err != nil {
+			return DualTrackCapture{}, err
+		}
+		_, scanErr := ScanPCAPNG(ctx, pcapngPath, func(idx PCAPNGIndex) error {
+			if len(out.NetworkRecords) >= limit {
+				out.Truncated = true
+				return nil
+			}
+			raw := make([]byte, idx.CapturedLen)
+			if _, err := f.ReadAt(raw, idx.PayloadOffset); err != nil {
+				return err
+			}
+			out.NetworkRecords = append(out.NetworkRecords, transport.CaptureRecord{
+				Time:           time.Unix(0, int64(idx.TimestampNS)),
+				Layer:          "NETWORK",
+				Direction:      "NET",
+				Raw:            raw,
+				LinkType:       int(idx.LinkType),
+				OriginalLength: int(idx.OriginalLen),
+			})
+			return nil
+		})
+		f.Close()
+		if scanErr != nil {
+			return DualTrackCapture{}, fmt.Errorf("scan .pcapng: %w", scanErr)
+		}
+	}
+
+	return out, nil
+}
+
+func evrDirectionLabel(dir byte) string {
+	switch dir {
+	case 1:
+		return "TX"
+	case 2:
+		return "RX"
+	default:
+		return "STATUS"
+	}
+}
