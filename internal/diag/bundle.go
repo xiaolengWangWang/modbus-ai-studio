@@ -2,6 +2,8 @@ package diag
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -44,6 +46,7 @@ type BundleBuildInput struct {
 	ContextRadius int // Default: 5 (+/- radius frames around PacketID)
 	Packets       PacketContextProvider
 	DualTrack     *DualTrackTimeline
+	LinkHealth    *LinkHealthReport `json:",omitempty"`
 	GeneratedAt   time.Time
 }
 
@@ -58,6 +61,7 @@ type DiagnosticBundle struct {
 	ContextFrames []PacketFrame
 	PacketLookup  string
 	DualTrack     *DualTrackTimeline
+	LinkHealth    *LinkHealthReport `json:",omitempty"`
 }
 
 // BuildDiagnosticBundle assembles a DiagnosticBundle without mutating inputs.
@@ -143,6 +147,15 @@ func BuildDiagnosticBundle(in BundleBuildInput) DiagnosticBundle {
 		}
 	}
 
+	if in.LinkHealth != nil {
+		h := *in.LinkHealth
+		h.Findings = slices.Clone(h.Findings)
+		h.Profiles = slices.Clone(h.Profiles)
+		for i := range h.Profiles {
+			h.Profiles[i].ExceptionCodes = maps.Clone(h.Profiles[i].ExceptionCodes)
+		}
+		bundle.LinkHealth = &h
+	}
 	if in.DualTrack != nil {
 		tlCopy := *in.DualTrack
 		tlCopy.Events = append([]TimelineEvent(nil), in.DualTrack.Events...)
@@ -208,6 +221,11 @@ func (b DiagnosticBundle) FormatPromptContext() string {
 		}
 	}
 
+	if b.LinkHealth != nil {
+		sb.WriteString("\n[链路质量 · 当前会话汇总，非历史点位采样]\n")
+		sb.WriteString(b.LinkHealth.Format(&b.Target.SlaveID))
+		sb.WriteString("\n")
+	}
 	if b.DualTrack != nil {
 		sb.WriteString("\n")
 		sb.WriteString(b.DualTrack.FormatReport())

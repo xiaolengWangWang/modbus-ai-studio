@@ -97,3 +97,35 @@ func TestCommunicationQualityUsesMainSessionTraffic(t *testing.T) {
 		clearOverlays(ws)
 	})
 }
+
+func TestCommunicationQualityLinkHealthBundle(t *testing.T) {
+	ws := &Workspace{}
+	if ws.sessionLinkHealth() != nil {
+		t.Fatal("offline session has a profile")
+	}
+	ws.session = &session{}
+	q := &ws.session.quality
+	q.observe(modbus.Packet{Dir: modbus.DirRX, Status: modbus.StatusCancelled, RequestID: 1})
+	q.observe(modbus.Packet{Dir: modbus.DirRX, Status: modbus.StatusTimeout})
+	q.observe(modbus.Packet{Dir: modbus.DirTX, Status: modbus.StatusSent, Mode: modbus.ModeRTU})
+	if ws.sessionLinkHealth() != nil {
+		t.Fatal("cancelled, unowned and broadcast packets should not create profiles")
+	}
+	q.observe(modbus.Packet{Dir: modbus.DirRX, Slave: 7, Function: 3, RequestID: 2,
+		Status: modbus.StatusException, Err: &modbus.ExceptionError{Function: 3, Code: 2}})
+	q.observe(modbus.Packet{Dir: modbus.DirTX, Slave: 7, Function: 3, RequestID: 3,
+		Status: modbus.StatusConnectionError})
+	q.observe(modbus.Packet{Dir: modbus.DirRX, Status: modbus.StatusLate})
+	r := ws.sessionLinkHealth()
+	if r == nil || len(r.Profiles) != 1 || r.Late != 1 {
+		t.Fatalf("unexpected session profile %+v", r)
+	}
+	s := r.Profiles[0]
+	if s.Slave != 7 || s.FC != 3 || s.Attempts != 2 || s.ConnectionErrors != 1 || s.ExceptionCodes[2] != 1 {
+		t.Fatal(s)
+	}
+	ws.session = &session{}
+	if ws.sessionLinkHealth() != nil {
+		t.Fatal("profile survived a new session")
+	}
+}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
+	"modbus-ai-studio/internal/diag"
 	"modbus-ai-studio/internal/modbus"
 )
 
@@ -21,11 +23,12 @@ const qualityRTTCapacity = 1024
 // LATE_RESPONSE, UNEXPECTED and PARSE_ERROR cannot count as extra attempts.
 // Connection generations are scoped to their original logical session.
 type communicationQuality struct {
-	mu sync.Mutex
+	profiler                                                       diag.LinkProfiler
+	mu                                                             sync.Mutex
 	success, timeout, checksum, exception, connection, nonstandard uint64
-	cancelled, broadcasts, late, unexpected, malformed uint64
-	rtt [qualityRTTCapacity]time.Duration
-	next, count int
+	cancelled, broadcasts, late, unexpected, malformed             uint64
+	rtt                                                            [qualityRTTCapacity]time.Duration
+	next, count                                                    int
 }
 
 func (q *communicationQuality) observe(p modbus.Packet) {
@@ -35,6 +38,7 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 		switch {
 		case p.Status == modbus.StatusConnectionError:
 			q.connection++
+			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkDisconnected, p.RTT, 0)
 		case p.Status == modbus.StatusSent && p.Slave == 0 && p.Mode != modbus.ModeTCP && p.Mode != "":
 			q.broadcasts++
 		}
@@ -46,8 +50,10 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 	switch p.Status {
 	case modbus.StatusLate:
 		q.late++
+		q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkLate, p.RTT, 0)
 	case modbus.StatusUnexpected:
 		q.unexpected++
+		q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkUnexpected, p.RTT, 0)
 	case modbus.StatusParseError:
 		q.malformed++
 	default:
@@ -58,6 +64,7 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 		switch p.Status {
 		case modbus.StatusSuccess:
 			q.success++
+			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkOK, p.RTT, 0)
 			if p.RTT > 0 {
 				q.rtt[q.next] = p.RTT
 				q.next = (q.next + 1) % len(q.rtt)
@@ -65,14 +72,24 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 			}
 		case modbus.StatusTimeout:
 			q.timeout++
+			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkTimeout, p.RTT, 0)
 		case modbus.StatusCRCError:
 			q.checksum++
+			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkChecksum, p.RTT, 0)
 		case modbus.StatusException:
 			q.exception++
+			var ex *modbus.ExceptionError
+			var code byte
+			if errors.As(p.Err, &ex) && ex != nil {
+				code = byte(ex.Code)
+			}
+			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkException, p.RTT, code)
 		case modbus.StatusConnectionError:
 			q.connection++
+			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkDisconnected, p.RTT, 0)
 		case modbus.StatusNonstandard:
 			q.nonstandard++
+			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkNonstandard, p.RTT, 0)
 		case modbus.StatusCancelled:
 			q.cancelled++
 		}
@@ -81,9 +98,9 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 
 type qualitySnapshot struct {
 	success, timeout, checksum, exception, connection, nonstandard uint64
-	cancelled, broadcasts, late, unexpected, malformed uint64
-	samples int
-	minRTT, maxRTT, meanRTT, p95RTT time.Duration
+	cancelled, broadcasts, late, unexpected, malformed             uint64
+	samples                                                        int
+	minRTT, maxRTT, meanRTT, p95RTT                                time.Duration
 }
 
 func (s qualitySnapshot) failed() uint64 {
@@ -108,7 +125,7 @@ func (q *communicationQuality) snapshot() qualitySnapshot {
 	slices.Sort(samples)
 	var mean float64
 	for i, value := range samples {
-		mean += (float64(value)-mean)/float64(i+1)
+		mean += (float64(value) - mean) / float64(i+1)
 	}
 	s.minRTT, s.maxRTT, s.meanRTT = samples[0], samples[len(samples)-1], time.Duration(mean)
 	s.p95RTT = samples[(95*len(samples)+99)/100-1] // nearest rank
@@ -156,16 +173,16 @@ func (ws *Workspace) showCommunicationQuality() {
 			body.SetText("原设备会话已结束，请关闭窗口后重新打开统计。")
 			return
 		}
-		body.SetText(s.desc + "\n" + s.quality.snapshot().report())
+		body.SetText(s.desc + "\n" + s.quality.snapshot().report() + "\n\n" + s.quality.profiler.Snapshot().Format(nil))
 	}
 	refresh()
 	note := widget.NewLabel("统计当前主连接会话，含自动重连、采集及主连接上的控制和调试请求；每次重试单独计数。独立网络检测连接不纳入统计，未完成请求不纳入成功率。")
 	note.Wrapping = fyne.TextWrapWord
-	d := dialog.NewCustom("通信质量统计", "关闭", container.NewVBox(body, note,
+	d := dialog.NewCustom("通信质量统计", "关闭", container.NewBorder(nil, container.NewVBox(note,
 		container.NewHBox(widget.NewButton("刷新", refresh), widget.NewButton("复制统计", func() {
 			refresh()
 			ws.win.Clipboard().SetContent(body.Text)
-		}))), ws.win)
-	d.Resize(fyne.NewSize(590, 0))
+		}))), nil, nil, container.NewVScroll(body)), ws.win)
+	d.Resize(fyne.NewSize(660, 500))
 	d.Show()
 }
