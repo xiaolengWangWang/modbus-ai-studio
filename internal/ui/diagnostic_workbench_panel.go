@@ -319,7 +319,10 @@ func NewDiagnosticWorkbenchPanel(
 		widget.NewSeparator(),
 		p.statusLbl,
 	)
-	p.root = container.NewPadded(container.NewBorder(header, footer, nil, nil, p.subViewStack))
+	content := container.NewPadded(container.NewBorder(header, footer, nil, nil, p.subViewStack))
+	scroll := container.NewScroll(content)
+	scroll.SetMinSize(fyne.NewSize(1, 80))
+	p.root = scroll
 	p.syncing = false
 	p.syncSubViewButtons()
 	p.RefreshSnapshots("")
