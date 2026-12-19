@@ -4,20 +4,17 @@
 
 ![主界面](assets/screenshots/main.png)
 
-## v2.9.1 桌面版操作入口
+## v2.10.0 跨平台体检与导出
 
-| 想解决的问题 | 菜单 | 结果 |
-| --- | --- | --- |
-| 哪个站号经常超时 | [连接 → 通信质量统计](docs/guide.md#链路质量体检) | 分站号和功能码查看成功率、超时、校验错误、异常码及响应分位数 |
-| 点表读数能否交接 | [调试 → 只读现场点检](docs/guide.md#只读现场点检) | 核对窗口缓存，导出 HTML、Markdown 或 CSV 报告 |
-| 如何把点表交给采集平台 | [读取 → 导出到下游平台](docs/guide.md#生态配置导出) | 预检并生成 Telegraf、viSCADA 或 Node-RED 配置 |
+| 操作 | Windows 和 macOS | [Linux Web 版](docs/guide.md#linux-web-版) | [命令行工具](docs/guide.md#命令行工具) |
+| --- | --- | --- | --- |
+| [链路体检](docs/guide.md#链路质量体检) | 连接 → 通信质量统计 | 体检与导出 → 链路体检 | `health 当前.json` |
+| [只读现场点检](docs/guide.md#只读现场点检) | 调试 → 只读现场点检 | 体检与导出 → 现场点检 | `-report 点检.html checklist 当前.json` |
+| [生成下游配置](docs/guide.md#生态配置导出) | 读取 → 导出到下游平台 | 体检与导出 → 配置导出 | `export telegraf`、`export viscada` 或 `export nodered` |
 
-三个入口均不额外发包。常规轮询照常进行。
+桌面版和 Web 版使用当前连接的统计与已有读取缓存，不额外发包。Linux Web 版的 **体检与导出** 在读取窗口上方。
 
-**开发分支新增**（不包含在已发布的 v2.9.1 安装包中）
-
-- [Linux Web 版](docs/guide.md#linux-web-版)在读取窗口上方选择 **体检与导出**，可查看链路统计、点检缓存并下载报告，也能从读取窗口生成下游配置。
-- [命令行工具](docs/guide.md#命令行工具)用 `get` 的 `-snapshot` 选项保存一次读取，再用 `health` 和 `checklist` 离线分析。用 `export` 直接从点表生成配置。只有 `get` 需要连接设备。
+命令行用 `get` 的 `-snapshot 当前.json` 选项在正常读取时保存快照，之后可离线体检、点检。配置导出用 `-points` 指定点表。Telegraf 和 Node-RED 还需指定目标 TCP 地址或 RTU 串口，生成配置时不连接设备。参见[完整命令示例](docs/guide.md#命令行工具)。
 
 ## 能做什么
 
@@ -48,20 +45,20 @@
 
 ## 下载
 
-[下载最新正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/latest) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v2.9.1 更新说明](dist/v2.9.1/release-2.9.1-summary.md)
+[下载最新正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/latest) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v2.10.0 更新说明](dist/v2.10.0/release-2.10.0-summary.md)
 
-下表按 v2.9.1 列出文件名。下载时请核对发布页中的版本、架构及 SHA-256。各平台附件以 GitHub 发布页为准。
+下表按 v2.10.0 列出文件名。下载时请核对发布页中的版本、架构及 SHA-256。各平台附件以 GitHub 发布页为准。
 
 | 文件 | 适用 |
 | --- | --- |
-| `ModbusAIStudio-2.9.1-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
-| `ModbusAIStudio-2.9.1-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
-| `ModbusAIStudio-2.9.1-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-2.9.1-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-Web-2.9.1-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
-| `ModbusAIStudio-Web-2.9.1-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
-| `ModbusAIStudio-Web-2.9.1-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
-| `modbus-cli-2.9.1-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
+| `ModbusAIStudio-2.10.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
+| `ModbusAIStudio-2.10.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
+| `ModbusAIStudio-2.10.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-2.10.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-Web-2.10.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
+| `ModbusAIStudio-Web-2.10.0-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
+| `ModbusAIStudio-Web-2.10.0-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
+| `modbus-cli-2.10.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
 
 Linux 桌面版没有安装包，可以 [从源码编译](docs/development.md#从源码编译)；网关、服务器上用 Web 版，见 [Linux Web 版](docs/guide.md#linux-web-版)。Windows 远程桌面、虚拟机里打不开时用兼容版；macOS 提示无法打开，见 [常见问题](docs/faq.md#安装与运行)。
 
