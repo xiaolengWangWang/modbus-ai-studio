@@ -127,11 +127,55 @@ func TestTelegrafScaleAndSafety(t *testing.T) {
 		t.Fatal(text)
 	}
 	p.Name = "=1+2"
-	if !Generate([]points.Point{p}, ViSCADA, local).Blocked() {
+	if !bytes.Contains(Generate([]points.Point{p}, ViSCADA, local).Data, []byte("'=1+2")) {
 		t.Fatal("unsafe CSV")
 	}
 	p.Type = "unknown"
 	if !Generate([]points.Point{p}, NodeRED, local).Blocked() {
 		t.Fatal("unknown type")
+	}
+}
+
+func TestRTUControllerAndBitFields(t *testing.T) {
+	a, b := register("bit1", 0, modbus.TypeBool), register("bit7", 0, modbus.TypeBool)
+	i, j := 1, 7
+	a.Bit, b.Bit = &i, &j
+	a.Scale = 0.1
+	for addr, want := range map[string]string{"COM3": "file://COM3", "file://COM3": "file://COM3", "/dev/ttyUSB0": "file:///dev/ttyUSB0", "FILE:///dev/ttyUSB0": "file:///dev/ttyUSB0"} {
+		r := Generate([]points.Point{b, a}, Telegraf, ExportProfile{Mode: "rtu", Address: addr})
+		text := string(r.Data)
+		for _, part := range []string{`timeout = "1s"`, fmt.Sprintf("controller = %q", want), `name = "reg_4x_0"`, `0#1 -> "bit1"`, `0#7 -> "bit7"`, `data_type = "UINT16", scale = 1.0`} {
+			if !strings.Contains(text, part) {
+				t.Errorf("%s missing %s", addr, part)
+			}
+		}
+		if strings.Count(text, "address = [0]") != 1 {
+			t.Error(text)
+		}
+	}
+	c := register("reg_4x_0", 2, modbus.TypeUint16)
+	text := string(Generate([]points.Point{a, b, c}, Telegraf, local).Data)
+	if strings.Count(text, `name = "reg_4x_0"`) != 1 || !strings.Contains(text, `name = "reg_4x_0_0"`) {
+		t.Error(text)
+	}
+}
+
+func TestViSCADACellSafety(t *testing.T) {
+	for _, unit := range []string{"-dBm", "+V", "@cmd", "  =1+2"} {
+		p := register("=1+2", 0, modbus.TypeInt16)
+		low := -12.5
+		p.Min, p.Unit, p.Enum = &low, unit, map[int]string{-1: "故障", 0: "正常"}
+		r := Generate([]points.Point{p}, ViSCADA, local)
+		if r.Blocked() {
+			t.Fatal(r.Issues)
+		}
+		rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(r.Data), "\uFEFF"))).ReadAll()
+		if err != nil || len(rows) != 2 {
+			t.Fatal(err)
+		}
+		line := rows[1]
+		if line[0] != "'=1+2" || line[9] != "'"+unit || line[11] != "-12.5" || line[13] != "'-1:故障;0:正常" {
+			t.Fatal(line)
+		}
 	}
 }

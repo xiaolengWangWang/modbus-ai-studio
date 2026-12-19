@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/diag"
+	"modbus-ai-studio/internal/modbus"
 )
 
 func (ws *Workspace) checklistSamples(all bool) ([]diag.ChecklistSample, string) {
@@ -29,7 +30,8 @@ func (ws *Workspace) checklistSamples(all bool) ([]diag.ChecklistSample, string)
 		name := strings.TrimSpace(fmt.Sprintf("窗口 %d %s", i+1, w.def.Name))
 		for _, item := range items {
 			s := diag.ChecklistSample{Window: name, Point: item, LastOK: last, Scan: w.def.Scan}
-			if w.valueFormat(int(item.Key.Offset-w.def.Start)).kind == kindPoint {
+			index := int(item.Key.Offset) - int(w.def.Start)
+			if index >= 0 && index < w.def.Qty && w.valueFormat(index).kind == kindPoint {
 				if p, ok := ws.points.Get(w.def.area(), item.Key.Offset); ok {
 					s.Enum = p.Enum
 					s.Low, s.High, s.HasLimits = p.Limits()
@@ -168,8 +170,15 @@ func markUnchanged(next, prev []diag.ChecklistSample) {
 	}
 	for i, s := range next {
 		old, ok := last[key{s.Window, s.Point.Key}]
-		if ok && old.Point.Quality == "ok" && s.Point.Quality == "ok" && !old.LastOK.IsZero() && s.LastOK.After(old.LastOK) && old.Point.DataType == s.Point.DataType && old.Point.ScaledText == s.Point.ScaledText && len(s.Point.RawRegs) > 0 && slices.Equal(old.Point.RawRegs, s.Point.RawRegs) {
-			next[i].Unchanged = true
+		next[i].Unchanged = false
+		if !ok || old.Point.Quality != "ok" || s.Point.Quality != "ok" || old.LastOK.IsZero() || !s.LastOK.After(old.LastOK) || old.Point.DataType != s.Point.DataType {
+			continue
 		}
+		// A register bit shares its raw word with unrelated signals.
+		if s.Point.DataType == string(modbus.TypeBool) && old.Point.HasNumeric && s.Point.HasNumeric {
+			next[i].Unchanged = old.Point.NumericValue == s.Point.NumericValue
+			continue
+		}
+		next[i].Unchanged = old.Point.ScaledText == s.Point.ScaledText && len(s.Point.RawRegs) > 0 && slices.Equal(old.Point.RawRegs, s.Point.RawRegs)
 	}
 }

@@ -58,6 +58,8 @@ func (ws *Workspace) exportCenter(save func(string, []byte)) dialog.Dialog {
 	case modbus.ModeRTU:
 		mode.SetSelected("RTU")
 		address.SetText(ws.port.Selected)
+	default:
+		mode.PlaceHolder = "请选择协议"
 	}
 	var lines, issues []string
 	preview, checks := exportLines(&lines), exportLines(&issues)
@@ -98,7 +100,13 @@ func (ws *Workspace) exportCenter(save func(string, []byte)) dialog.Dialog {
 		id, idErr := strconv.ParseUint(strings.TrimSpace(slave.Text), 10, 8)
 		rate, rateErr := strconv.Atoi(strings.TrimSpace(baud.Text))
 		p := ecosystem.ExportProfile{DeviceName: strings.TrimSpace(device.Text), Mode: strings.ToLower(mode.Selected), Address: strings.TrimSpace(address.Text), BaudRate: rate, FrameFormat: strings.ToUpper(strings.TrimSpace(frame.Text)), SlaveID: byte(id), PollInterval: strings.TrimSpace(poll.Text)}
-		r := ecosystem.Generate(pts, platform, p)
+		var r ecosystem.Result
+		if !csv && mode.Selected == "" {
+			r.Issues = ecosystem.Preflight(pts, platform)
+			r.Issues = append(r.Issues, ecosystem.Diagnostic{Severity: "ERROR", Message: ws.proto.Selected + " 暂不支持直接导出，请明确选择 TCP 或 RTU 并核对目标地址。"})
+		} else {
+			r = ecosystem.Generate(pts, platform, p)
+		}
 		if !csv && (idErr != nil || id == 0) {
 			r.Issues = append(r.Issues, ecosystem.Diagnostic{Severity: "ERROR", Message: "站号应为 1–247"})
 		}
@@ -124,6 +132,9 @@ func (ws *Workspace) exportCenter(save func(string, []byte)) dialog.Dialog {
 			copyBtn.Disable()
 			saveBtn.Disable()
 			lines = []string{"请先修正导出预检中的错误。"}
+			if !csv && mode.Selected == "" {
+				lines = append(lines, ws.proto.Selected+" 暂不支持直接导出，请明确选择 TCP 或 RTU。")
+			}
 		} else {
 			copyBtn.Enable()
 			saveBtn.Enable()

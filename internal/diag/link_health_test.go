@@ -108,3 +108,22 @@ func TestLinkConcurrentSnapshots(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestLinkNonstandardThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		bad, good int
+		grade     string
+	}{{3, 0, "需排查"}, {3, 27, "需排查"}, {3, 28, "需关注"}, {2, 8, "需关注"}} {
+		var p LinkProfiler
+		for range tc.bad {
+			p.Observe(1, 3, LinkNonstandard, 0, 0)
+		}
+		for range tc.good {
+			p.Observe(1, 3, LinkOK, time.Millisecond, 0)
+		}
+		r := p.Snapshot()
+		if r.Grade != tc.grade || tc.grade == "需排查" && !strings.Contains(strings.Join(r.Findings, ""), "非标准") {
+			t.Errorf("%+v: %+v", tc, r)
+		}
+	}
+}

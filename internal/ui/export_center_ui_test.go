@@ -63,3 +63,33 @@ func TestExportCenterEmpty(t *testing.T) {
 		}
 	})
 }
+
+func TestExportCenterUnsupportedMode(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		ws.setPoints(newPointTable([]point{{Area: modbus.AreaHoldingRegisters, Name: "温度", Type: modbus.TypeInt16, Scale: 1, Order: modbus.OrderAB}}))
+		for _, proto := range []string{protoASCII, protoASCIITCP, protoRTUTCP} {
+			ws.proto.SetSelected(proto)
+			d := ws.exportCenter(func(string, []byte) {})
+			d.Show()
+			top := ws.win.Canvas().Overlays().Top()
+			save := findButtons(top, "保存配置文件")[0]
+			if !save.Disabled() {
+				t.Errorf("%s silently exported as TCP", proto)
+			}
+			for _, s := range findSelects(top) {
+				if len(s.Options) == 3 {
+					s.SetSelectedIndex(1)
+					if save.Disabled() {
+						t.Error("CSV should remain available")
+					}
+					s.SetSelectedIndex(2)
+					if !save.Disabled() {
+						t.Error("unsupported Node-RED profile enabled")
+					}
+				}
+			}
+			d.Hide()
+		}
+	})
+}
