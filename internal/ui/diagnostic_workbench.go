@@ -319,6 +319,7 @@ func (ws *Workspace) openDiagnosticWorkbench() {
 			}
 		}
 		b := diag.BuildDiagnosticBundle(diag.BundleBuildInput{
+			LinkHealth:    ws.sessionLinkHealth(),
 			Point:         *row.Right,
 			Tracker:       tracker,
 			RuleInput:     in,
@@ -510,6 +511,7 @@ func (ws *Workspace) buildDiagnosticBundle(w *readWindow, prev *diag.SnapshotIte
 		tracker = ws.highlight.Tracker()
 	}
 	return diag.BuildDiagnosticBundle(diag.BundleBuildInput{
+		LinkHealth:    ws.sessionLinkHealth(),
 		Point:         curr,
 		Tracker:       tracker,
 		RuleInput:     in,
@@ -564,4 +566,15 @@ func (ws *Workspace) refreshVisibleTables() {
 			w.table.Refresh()
 		}
 	}
+}
+
+func (ws *Workspace) sessionLinkHealth() *diag.LinkHealthReport {
+	if ws.session == nil {
+		return nil
+	}
+	h := ws.session.quality.profiler.Snapshot()
+	if len(h.Profiles) == 0 && h.Late == 0 && h.Unexpected == 0 {
+		return nil
+	}
+	return &h
 }
