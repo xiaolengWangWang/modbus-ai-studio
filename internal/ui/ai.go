@@ -31,7 +31,7 @@ type aiTool struct {
 	includeRaw, includeValues, remember                                 *widget.Check
 	send, cancelBtn, testBtn, refresh, save, forget, copyBtn, exportBtn *widget.Button
 	state, destination, source, captureInfo                             *widget.Label
-	snapshot                                                            ai.Snapshot
+	snapshot, captured                                                  ai.Snapshot
 	target                                                              aiTarget
 	origin                                                              *inspector
 	endpoint                                                            string
@@ -201,7 +201,24 @@ func (t *aiTool) build() fyne.CanvasObject {
 	resultTop := widget.NewLabel("点击 E 编号查看对应证据；检查步骤由你手动执行。")
 	resultTop.Wrapping = fyne.TextWrapWord
 	results := container.NewBorder(resultTop, nil, nil, nil, container.NewVScroll(t.reportView))
-	previewTop := container.NewVBox(t.captureInfo, t.includeRaw, t.includeValues)
+	questionPreview := widget.NewLabel("")
+	questionPreview.Wrapping = fyne.TextWrapWord
+	previewText := func(string) {
+		questionPreview.SetText("将发送的提问（请复核脱敏结果）\n" + ai.RedactQuestion(t.question.Text, t.key.Text))
+	}
+	t.question.OnChanged = previewText
+	keyChanged := t.key.OnChanged
+	t.key.OnChanged = func(key string) {
+		keyChanged(key)
+		previewText("")
+		if !t.closed && !t.busy && t.captured.ID != "" {
+			t.showRedactedPreview(t.captured)
+		}
+	}
+	previewText("")
+	questionScroll := container.NewVScroll(questionPreview)
+	questionScroll.SetMinSize(fyne.NewSize(0, 60))
+	previewTop := container.NewVBox(t.captureInfo, t.includeRaw, t.includeValues, questionScroll)
 	previewContent := container.NewBorder(previewTop, nil, nil, nil, t.buildEvidenceBrowser())
 	resultTab := container.NewTabItem("分析结果", results)
 	t.previewTab = container.NewTabItem("发送内容", previewContent)
@@ -310,21 +327,30 @@ func (t *aiTool) capture() {
 	if t.invalidSource {
 		t.send.Disable()
 		t.preview.SetText("")
-		t.snapshot = ai.Snapshot{}
+		t.captured, t.snapshot = ai.Snapshot{}, ai.Snapshot{}
 		t.updateEvidenceBrowser()
 		t.captureInfo.SetText("")
 		t.source.SetText("来源需要重新选择")
 		t.state.SetText(sourceErr)
 		return
 	}
-	t.snapshot = t.ws.aiSnapshotFor(t.target, t.includeRaw.Checked, t.includeValues.Checked)
+	t.captured = t.ws.aiSnapshotFor(t.target, t.includeRaw.Checked, t.includeValues.Checked)
+	t.showRedactedPreview(t.captured)
+}
+
+func (t *aiTool) showRedactedPreview(s ai.Snapshot) {
+	var err error
+	t.snapshot, err = ai.RedactSnapshot(s, t.key.Text)
 	t.source.SetText(t.snapshot.Source)
 	if t.target.read == nil {
 		t.includeValues.Disable()
 	} else {
 		t.includeValues.Enable()
 	}
-	b, err := t.snapshot.JSON()
+	var b []byte
+	if err == nil {
+		b, err = t.snapshot.JSON()
+	}
 	if err != nil {
 		t.preview.SetText(err.Error())
 		t.snapshot = ai.Snapshot{}
@@ -391,7 +417,7 @@ func (t *aiTool) setBusy(busy bool) {
 			t.remember.Enable()
 		}
 		t.cancelBtn.Disable()
-		if _, err := t.snapshot.JSON(); err != nil {
+		if _, err := t.snapshot.JSON(); err != nil || t.snapshot.ID == "" {
 			t.send.Disable()
 		}
 		if t.invalidSource {
@@ -482,7 +508,7 @@ func (t *aiTool) start(testOnly bool) {
 	if t.closed || t.busy || t.ws.closed {
 		return
 	}
-	if !testOnly && t.invalidSource {
+	if !testOnly && (t.invalidSource || t.snapshot.ID == "") {
 		t.state.SetText("来源需要重新选择，请使用当前选择刷新证据")
 		return
 	}
@@ -494,10 +520,7 @@ func (t *aiTool) start(testOnly bool) {
 	}
 	client := &ai.Client{Endpoint: t.endpoint, Key: key, Model: strings.TrimSpace(t.model.Text)}
 	snapshot := t.snapshot
-	question := strings.TrimSpace(t.question.Text)
-	if question == "" {
-		question = "请诊断当前证据"
-	}
+	question := ai.RedactQuestion(t.question.Text, key)
 	if testOnly {
 		snapshot = ai.Snapshot{ID: "connection-test", Evidence: []ai.Evidence{{ID: "E1", Kind: "synthetic", Data: []byte(`{"connection_test":true,"device_data":false}`)}}}
 		question = "这是接口连接测试，只需确认收到合成证据。不要推测设备问题。"

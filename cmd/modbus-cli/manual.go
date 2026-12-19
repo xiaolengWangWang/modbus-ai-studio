@@ -10,6 +10,7 @@ const usage = `用法：modbus-cli [选项] <命令> [参数]（选项写在命�
   probe [auto|single|quick] <地址> <数量> · -points 点表 probe points|each
   -points 点表 points · get [点名…] · set <点名> <值> · manual · version
   health 快照.json… · checklist 快照.json [较早快照.json] · -points 点表 export telegraf|viscada|nodered
+  diff 基准.json 对比.json · project [项目.json] · -gateway 网关名 -scan-file 搜索.json -out 项目.json project
 运行 modbus-cli manual 查看完整说明。
 
 选项：
@@ -128,6 +129,13 @@ JSON 输出（-json）
   modbus-cli -points 点表.xlsx points
   modbus-cli -target 192.168.1.100:502 -points 点表.xlsx -snapshot 当前.json get
   modbus-cli health 当前.json
+  modbus-cli -report 差分.csv -out 项目.json diff 基准.json 当前.json
+  modbus-cli -json -include-equal project 项目.json
+  modbus-cli -gateway 一号线 -scan-file 搜索.json -out 登记.json project 项目.json
+  modbus-cli -gateway 一号线 -profile-id 2 -profile-name 泵 -profile-model M1 -profile-note 备用 -out 更新.json project 登记.json
+  以上 diff 和 project 命令都离线运行。-scan-file 使用 -json scan 保存的完整结果，按网关和站号更新。
+  设备资料编辑会替换该站的名称、型号和备注。-out、-mapping 和 -report 只新建文件。
+  export 加 -mapping 字段.csv 保存实际字段对照。get 加 -smart-poll 可在 FC03/04 非法地址时尝试分段读取，两段有时间差。
   modbus-cli -report 点检.html checklist 当前.json
   modbus-cli -points 点表.xlsx -port COM3 -out 采集.conf export telegraf
   modbus-cli -target 192.168.1.100:502 -points 点表.xlsx -json get 二次供温 二次回温

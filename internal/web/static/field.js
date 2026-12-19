@@ -79,7 +79,9 @@
   function showRows() {
     if (!checklist) return;
     const status = $('check-filter').value;
-    const rows = checklist.report.Rows.filter(row => !status || row.Status === status);
+    const search = $('check-search').value.trim().toLowerCase();
+    const rows = checklist.report.Rows.filter(row => (!status || row.Status === status) &&
+      (!search || [row.Window, row.Key.SlaveID, row.Key.Name, row.Reason].join(' ').toLowerCase().includes(search)));
     const pages = Math.ceil(rows.length / 100);
     page = Math.max(0, Math.min(page, pages - 1));
     $('check-pages').hidden = pages <= 1;
@@ -153,7 +155,8 @@
       field('issues').replaceChildren(...issues.map(x => h('li', {'data-status': x.Severity}, x.Message)));
       field('actions').hidden = field('preview').hidden = result.blocked;
       if (result.blocked) return;
-      config = {target, content: result.content};
+      config = {target, content: result.content, mapping: result.mappingCSV};
+      field('map').disabled = !config.mapping;
       field('preview').textContent = config.content;
     });
   }
@@ -180,7 +183,7 @@
     field('baud').value = $('c-baud').value;
     field('frame').value = $('c-databits').value + $('c-parity').value + $('c-stop').value;
     setAddress();
-    $('check-filter').value = '';
+    $('check-search').value = $('check-filter').value = '';
     dialog.showModal();
     choose('health');
   };
@@ -190,7 +193,14 @@
   scope.onchange = () => { setStation(); choose(active); };
   $('health-refresh').onclick = health;
   $('check-zero').onchange = $('check-stuck').onchange = $('check-run').onclick = check;
-  $('check-filter').onchange = () => { page = 0; showRows(); };
+  $('check-search').oninput = $('check-filter').onchange = () => { page = 0; showRows(); };
+  $('check-snapshot').onclick = () => {
+    if (checklist?.snapshot) download('snapshot.json', checklist.snapshot);
+  };
+  $('scan-save').onclick = () => {
+    const s = state?.scan;
+    if (s && !s.running && !s.stopped && !s.error && s.found?.length) download('scan.json', JSON.stringify(s));
+  };
   $('check-prev').onclick = () => { page--; showRows(); };
   $('check-next').onclick = () => { page++; showRows(); };
   for (const btn of dialog.querySelectorAll('[data-report]')) {
@@ -205,6 +215,9 @@
     invalidate();
     if (e.target === field('mode')) setAddress();
     targetFields();
+  };
+  field('map').onclick = () => {
+    if (config?.mapping) download('modbus-' + config.target + '-mapping.csv', config.mapping);
   };
   field('save').onclick = () => {
     if (!config) return;

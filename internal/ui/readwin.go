@@ -24,6 +24,7 @@ import (
 
 // readWindow 是 Modbus Poll 式读取窗口：读取定义、状态行、错误与自动分析、按列排布的数据表（设计文档 13.3）。
 type readWindow struct {
+	smartPoll bool
 	ws             *Workspace
 	no             int
 	def            readDef // 只在 UI 线程读写；轮询 goroutine 拿的是副本
@@ -587,7 +588,11 @@ func (w *readWindow) start() {
 	gen := w.gen
 	w.lastStart, w.actualScan = time.Time{}, 0
 	w.mu.Unlock()
-	go w.run(ctx, s.client, w.def, gen)
+	var cut uint16
+	if w.smartPoll {
+		cut = modbus.SplitBoundary(w.def.Qty, func(i int) bool { return w.valueFormat(i).start == i })
+	}
+	go w.run(ctx, s.client, w.def, gen, cut)
 }
 
 func (w *readWindow) halt() {
@@ -762,7 +767,12 @@ func (w *readWindow) setDiagnosis(dg diagnosis) {
 }
 
 // run 按计划周期轮询。超期后等待一个完整周期，避免失败后立即补发。
-func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen int) {
+func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen int, cuts ...uint16) {
+	var plan modbus.SmartPlan
+	var cut uint16
+	if len(cuts) != 0 {
+		cut = cuts[0]
+	}
 	t := time.NewTimer(d.Scan)
 	t.Stop()
 	defer t.Stop()
@@ -774,7 +784,13 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 			return
 		}
 		started := time.Now()
-		resp, connID, reqID, err := c.DoWithIdentity(ctx, req)
+		var connID string
+		var reqID uint64
+		resp, err := plan.Read(ctx, req, cut, func(ctx context.Context, part modbus.Request) (*modbus.Response, error) {
+			r, id, n, e := c.DoWithIdentity(ctx, part)
+			connID, reqID = id, n
+			return r, e
+		})
 		w.ws.pollGate.RUnlock()
 		if ctx.Err() != nil {
 			return

@@ -18,6 +18,8 @@ import (
 var (
 	snapshotPath = flag.String("snapshot", "", "将本次 get 的读数及请求统计另存为离线 JSON 快照")
 	warnZero     = flag.Bool("warn-zero", false, "点检时标记零值")
+	smartPoll    = flag.Bool("smart-poll", false, "get 遇到非法地址时尝试沿点位边界分两次读取寄存器")
+	mapPath      = flag.String("mapping", "", "另存源地址、原点名与实际导出字段的 CSV 对照表")
 	exportDevice = flag.String("device", "modbus_device", "导出配置的设备名称")
 	exportPoll   = flag.String("interval", "10s", "导出的采集周期，如 10s")
 	exportPath   = flag.String("out", "", "导出配置到新文件，默认标准输出")
@@ -168,10 +170,19 @@ func runExport(name string) {
 		res.Issues = append(res.Issues, ecosystem.Diagnostic{Severity: "WARN", Message: note})
 	}
 	ok := !res.Blocked()
+	if ok && *mapPath != "" {
+		if *mapPath == *exportPath {
+			fail("映射表和配置文件不能使用同一路径")
+		}
+		saveNew(*mapPath, res.MappingCSV())
+	}
 	if ok && *exportPath != "" {
 		saveNew(*exportPath, res.Data)
 	}
 	body := map[string]any{"ok": ok, "blocks": res.Blocks, "issues": res.Issues, "path": *exportPath}
+	if ok {
+		body["mapping"] = res.Mapping
+	}
 	if !ok {
 		body["error"] = "导出预检失败"
 	} else if *exportPath == "" {

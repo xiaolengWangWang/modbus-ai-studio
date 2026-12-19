@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>项目工作台 · Modbus AI Studio</title>
+  <link rel="stylesheet" href="workbench.css">
+  <script src="workbench.js" defer></script>
+  <script src="project.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <div><small>MODBUS AI STUDIO　/　离线工具</small><h1>项目工作台</h1></div>
+    <div class="bar">
+      <input id="name" value="现场项目" aria-label="项目名称">
+      <button id="open">打开项目</button><button id="save" class="primary">另存项目</button>
+    </div>
+  </header>
+  <p>文件仅在此页处理。项目包含快照原文和设备档案，请在关闭前保存并妥善保管。项目校验需要 HTTPS、本机 localhost 或本地文件环境。</p>
+  <input id="file" type="file" accept=".json" hidden>
+  <p id="message" role="status"></p>
+  <section>
+    <h2>离线差分</h2>
+    <div class="pair">
+      <div><button id="left">选择基准</button><span id="leftInfo">等待 v1 快照</span></div>
+      <div><button id="right">选择对比</button><span id="rightInfo">等待 v1 快照</span></div>
+    </div>
+    <div class="bar">
+      <input id="query" type="search" placeholder="搜索点名、区域、站号" aria-label="搜索差分">
+      <label><input id="all" type="checkbox"> 含未变化</label>
+      <button id="csv">导出筛选结果 CSV</button>
+      <span id="count"></span><button id="prev">上一页</button><button id="next">下一页</button>
+    </div>
+    <div class="table"><table>
+      <thead><tr><th>站号</th><th>区域</th><th>偏移</th><th>点名</th><th>状态</th><th>基准</th><th>对比</th><th>变化量 / 说明</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <p id="hint">可从现场点检下载快照，或打开 modbus-cli get 保存的两份快照。</p>
+  </section>
+  <section>
+    <h2>网关与设备档案</h2>
+    <p>先填写网关名，再导入已完成的搜索 JSON。按网关和站号合并，同一站号只能登记一份档案。此页不发起扫描。</p>
+    <div class="bar">
+      <input id="gateway" placeholder="网关名" aria-label="网关名"><button id="scan">导入搜索结果</button>
+      <input id="slave" type="number" min="1" max="255" aria-label="站号" placeholder="站号">
+      <input id="alias" placeholder="设备名称" aria-label="设备名称"><input id="model" placeholder="型号" aria-label="型号">
+      <input id="note" placeholder="备注" aria-label="备注"><button id="add">保存到项目</button>
+    </div>
+    <div id="devices"></div>
+  </section>
+</main>
+</body>
+</html>

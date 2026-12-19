@@ -77,6 +77,8 @@ func (ws *Workspace) showChecklist() {
 	})
 	list.OnSelected = func(id widget.ListItemID) { detail.SetText(report.Rows[visible[id]].Text()) }
 	all := widget.NewCheck("全部读取窗口", nil)
+	search := widget.NewEntry()
+	search.SetPlaceHolder("按点名、窗口、站号或原因筛选")
 	status := widget.NewSelect([]string{"全部", "仅失败", "仅预警", "仅通过"}, nil)
 	status.SetSelectedIndex(0)
 	zero := widget.NewCheck("零值预警", nil)
@@ -84,7 +86,11 @@ func (ws *Workspace) showChecklist() {
 	filter := func() {
 		list.UnselectAll()
 		visible = visible[:0]
+		q := strings.ToLower(strings.TrimSpace(search.Text))
 		for i, row := range report.Rows {
+			if q != "" && !strings.Contains(strings.ToLower(fmt.Sprint(row.Window, " ", row.Key.SlaveID, " ", row.Key.Name, " ", row.Reason)), q) {
+				continue
+			}
 			if status.Selected == "全部" || row.Status == strings.TrimPrefix(status.Selected, "仅") {
 				visible = append(visible, i)
 			}
@@ -137,6 +143,7 @@ func (ws *Workspace) showChecklist() {
 		evaluate()
 	}
 	all.OnChanged = func(bool) { refresh() }
+	search.OnChanged = func(string) { filter() }
 	status.OnChanged = func(string) { filter() }
 	zero.OnChanged = func(bool) { evaluate() }
 	stuck.OnChanged = func(bool) { evaluate() }
@@ -145,7 +152,7 @@ func (ws *Workspace) showChecklist() {
 	note.Wrapping = fyne.TextWrapWord
 	info := container.NewVScroll(summary)
 	info.SetMinSize(fyne.NewSize(0, 88))
-	head := container.NewVBox(container.NewHBox(all, zero, stuck, status, widget.NewButton("重新点检", refresh)), info)
+	head := container.NewVBox(search, container.NewHBox(all, zero, stuck, status, widget.NewButton("重新点检", refresh)), info)
 	details := container.NewVScroll(detail)
 	details.SetMinSize(fyne.NewSize(0, 60))
 	footer := container.NewVBox(details, note, container.NewHBox(html, md, csv))

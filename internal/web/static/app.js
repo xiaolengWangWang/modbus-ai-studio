@@ -459,6 +459,7 @@ function openTableDialog(t) {
   f.elements.count.value = cfg.count || 10;
   f.elements.scale.value = cfg.scale || 1;
   f.elements.intervalMs.value = cfg.intervalMs || 1000;
+  f.elements.smartPoll.checked = !!(t && cfg.smartPoll);
   setupTypes(f.elements.type, f.elements.order, cfg.type || 'UINT16', cfg.order || '');
   const points = !!(cfg.points && cfg.points.length);
   $('table-points').hidden = !points;
@@ -486,6 +487,7 @@ async function saveTable() {
     order: f.order.value,
     scale: +f.scale.value || 1,
     intervalMs: +f.intervalMs.value,
+    smartPoll: +f.function.value >= 3 && f.smartPoll.checked,
   };
   if (editing && editing.config.points) cfg.points = editing.config.points;
   try {
@@ -1009,6 +1011,7 @@ function scanView(view) { // setup 填参数、run 进度、result 结果
   $('scan-start').hidden = view !== 'setup';
   $('scan-stop').hidden = view !== 'run';
   $('scan-again').hidden = view !== 'result';
+  $('scan-save').hidden = view !== 'result' || !state?.scan?.found?.length || !!state.scan.stopped || !!state.scan.error;
   $('scan-close').textContent = view === 'run' ? '后台搜索' : '关闭';
   $('scan-close').title = view === 'run' ? '关掉对话框，搜索在服务端继续；“搜索站号”按钮可以回来看进度' : '';
   if (view !== 'run') { $('scan-stop').disabled = false; $('scan-stop').textContent = '停止'; }

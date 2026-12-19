@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"fmt"
+	"math/big"
 	"slices"
 	"sort"
 	"strconv"
@@ -357,7 +358,15 @@ func isSnapshotItemModified(left, right SnapshotItem, compareHex bool) bool {
 		}
 		return left.HexText != right.HexText
 	}
+	if left.Unit != right.Unit || left.DataType != right.DataType || left.Scale != right.Scale || left.Endian != right.Endian {
+		return true
+	}
 	if left.HasNumeric && right.HasNumeric {
+		if left.NumericValue == right.NumericValue && left.ScaledText != right.ScaledText {
+			if d := integerDelta(left, right); d != nil {
+				return d.Sign() != 0
+			}
+		}
 		return left.NumericValue != right.NumericValue
 	}
 	if left.ScaledText != right.ScaledText {
@@ -366,9 +375,28 @@ func isSnapshotItemModified(left, right SnapshotItem, compareHex bool) bool {
 	return !slices.Equal(left.RawRegs, right.RawRegs)
 }
 
+// ScaledText preserves integer bits that float64 cannot represent.
+func integerDelta(a, b SnapshotItem) *big.Int {
+	if len(a.ScaledText) > 21 || len(b.ScaledText) > 21 {
+		return nil
+	}
+	x, ok := new(big.Int).SetString(a.ScaledText, 10)
+	y, valid := new(big.Int).SetString(b.ScaledText, 10)
+	if !ok || !valid {
+		return nil
+	}
+	return y.Sub(y, x)
+}
+
 func formatDiffDelta(left, right SnapshotItem, compareHex bool) string {
 	if compareHex {
 		return fmt.Sprintf("%s -> %s", left.HexText, right.HexText)
+	}
+	if !isQualityOK(left.Quality) && isQualityOK(right.Quality) {
+		return "质量恢复"
+	}
+	if left.Unit != right.Unit || left.DataType != right.DataType || left.Scale != right.Scale || left.Endian != right.Endian {
+		return "点位定义变化"
 	}
 	if left.HasNumeric && right.HasNumeric {
 		diff := right.NumericValue - left.NumericValue
@@ -377,6 +405,12 @@ func formatDiffDelta(left, right SnapshotItem, compareHex bool) string {
 			sign = ""
 		}
 		numStr := strconv.FormatFloat(diff, 'f', -1, 64)
+		if d := integerDelta(left, right); d != nil {
+			sign, numStr = "+", d.String()
+			if d.Sign() < 0 {
+				sign = ""
+			}
+		}
 		unit := strings.TrimSpace(right.Unit)
 		if unit == "" {
 			unit = strings.TrimSpace(left.Unit)
@@ -434,6 +468,13 @@ func FormatSnapshotDiffCSV(rows []SnapshotDiffRow, useHex bool) ([]byte, error) 
 			leftQual,
 			rightQual,
 			pktID,
+		}
+		for i, field := range record {
+			if t := strings.TrimSpace(field); t != "" && strings.ContainsAny(t[:1], "=+-@") {
+				if _, err := strconv.ParseFloat(t, 64); err != nil {
+					record[i] = "'" + field
+				}
+			}
 		}
 		if err := w.Write(record); err != nil {
 			return nil, err

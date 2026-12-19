@@ -8,6 +8,7 @@ import (
 
 	"modbus-ai-studio/internal/diag"
 	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/workbench"
 )
 
 func TestFieldCacheSessionAndBits(t *testing.T) {
@@ -76,11 +77,15 @@ func TestReadOnlyFieldAPI(t *testing.T) {
 		t.Fatal(h)
 	}
 	var result struct {
+		Snapshot string
 		Report diag.ChecklistReport
 		Files  map[string]string
 	}
 	if e.call("POST", "/api/checklist", nil, &result) != 200 || !result.Report.Valid() || result.Report.Passed != 2 {
 		t.Fatal(result.Report)
+	}
+	if s, err := workbench.Parse(result.Snapshot); err != nil || len(s.Items) != 2 {
+		t.Fatal("offline snapshot", err, len(s.Items))
 	}
 	for _, ext := range []string{"md", "csv", "html"} {
 		if !strings.Contains(result.Files[ext], result.Report.PayloadSHA256) {
@@ -88,6 +93,7 @@ func TestReadOnlyFieldAPI(t *testing.T) {
 		}
 	}
 	var out struct {
+		MappingCSV string
 		Content string
 		Blocked bool
 	}
@@ -96,6 +102,9 @@ func TestReadOnlyFieldAPI(t *testing.T) {
 	}
 	if e.call("POST", "/api/export", map[string]any{"target": "viscada"}, &out) != 200 || out.Blocked || !strings.HasPrefix(out.Content, "\uFEFF") {
 		t.Fatal(out)
+	}
+	if !strings.Contains(out.MappingCSV, "40001") {
+		t.Fatal(out.MappingCSV)
 	}
 	if before != e.srv.packets.last() {
 		t.Fatal("diagnostics sent extra frames")

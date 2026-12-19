@@ -72,6 +72,7 @@
       <button id="set-slave" class="ghost" hidden>改站号</button>
       <span class="action-divider" aria-hidden="true"></span><span class="action-label">诊断工具</span>
       <button id="probe" class="ghost diagnostic" title="找出一段地址或点表里哪些读得通、哪些是非法地址、哪些不响应">检测寄存器</button>
+      <a class="ghost diagnostic" href="workbench.html" target="_blank" rel="noopener">项目工作台</a>
       <button id="field-open" class="ghost diagnostic" aria-haspopup="dialog">体检与导出</button>
       <button id="probe-status" class="probe-status" hidden></button>
       <button id="scan" class="ghost diagnostic" title="找出总线上在应答的站号（Slave ID）">搜索站号</button>
@@ -202,6 +203,7 @@
       <label class="reg-only">倍率（工程值 = 原始值 × 倍率） <input name="scale" type="number" step="any" value="1"></label>
       <label>读取间隔 ms <input name="intervalMs" type="number" min="100" max="3600000" step="100" value="1000" required aria-describedby="table-interval-help"></label>
     </div>
+    <label class="reg-only"><input name="smartPoll" type="checkbox"> 智能轮询（非法地址时尝试分段，两个读数可能有时间差）</label>
     <p class="muted small" id="table-interval-help">同一连接上的请求依次处理，配置间隔从本次读取结束后开始计算。</p>
     <p class="muted small" id="table-points" hidden>这是点表读取表：每行一个点，类型和倍率按点表；这里只能改通信参数。</p>
     <p class="error" id="table-error"></p>
@@ -289,6 +291,7 @@
     <p class="error" id="scan-error"></p>
     <div class="buttons">
       <button value="close" formnovalidate id="scan-close">关闭</button>
+      <button type="button" id="scan-save" hidden>保存站号 JSON</button>
       <button value="again" id="scan-again" hidden>再搜索</button>
       <button value="stop" id="scan-stop" hidden>停止</button>
       <button value="start" class="primary" id="scan-start">开始搜索</button>
@@ -336,6 +339,7 @@
       <div id="check-result" hidden>
         <div class="field-bar">
           <strong id="check-total"></strong>
+          <input id="check-search" type="search" placeholder="点名、窗口、站号或原因" aria-label="搜索点检结果">
           <select id="check-filter" aria-label="按点检状态筛选">
             <option value="">全部状态</option><option>失败</option><option>预警</option><option>通过</option>
           </select>
@@ -346,7 +350,7 @@
         </div>
         <p id="check-digest" class="small muted"></p>
         <div class="field-bar">
-          <span>下载报告</span><button data-report="html">HTML</button><button data-report="md">Markdown</button><button data-report="csv">CSV</button>
+          <button id="check-snapshot">快照 JSON</button><span>下载报告</span><button data-report="html">HTML</button><button data-report="md">Markdown</button><button data-report="csv">CSV</button>
         </div>
       </div>
     </section>
@@ -378,7 +382,7 @@
         <ul id="export-issues"></ul>
         <pre id="export-preview" tabindex="0" aria-label="配置预览"></pre>
         <div class="field-bar" id="export-actions">
-          <button id="export-copy">复制配置</button>
+          <button id="export-map">字段映射 CSV</button><button id="export-copy">复制配置</button>
           <button id="export-save" class="primary">保存配置</button>
         </div>
       </div>

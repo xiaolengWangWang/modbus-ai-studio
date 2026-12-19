@@ -66,10 +66,15 @@ func (ws *Workspace) exportCenter(save func(string, []byte)) dialog.Dialog {
 	tabs := container.NewAppTabs(container.NewTabItem("配置预览", preview), container.NewTabItem("导出预检", checks))
 	summary := widget.NewLabel("")
 	summary.Wrapping = fyne.TextWrapWord
-	var data []byte
+	var data, mapping []byte
 	var file string
 	copyBtn := widget.NewButton("复制内容", func() { ws.win.Clipboard().SetContent(string(data)) })
 	saveBtn := widget.NewButton("保存配置文件", func() { save(file, data) })
+	mapBtn := widget.NewButton("保存字段映射", func() {
+		if len(mapping) > 0 {
+			save(strings.SplitN(file, ".", 2)[0]+"-mapping.csv", mapping)
+		}
+	})
 	refresh := func() {
 		idx := target.SelectedIndex()
 		if idx < 0 {
@@ -126,6 +131,12 @@ func (ws *Workspace) exportCenter(save func(string, []byte)) dialog.Dialog {
 		if len(issues) == 0 {
 			issues = []string{"未发现配置问题。"}
 		}
+		mapping = r.MappingCSV()
+		if len(mapping) == 0 {
+			mapBtn.Disable()
+		} else {
+			mapBtn.Enable()
+		}
 		data = r.Data
 		if r.Blocked() {
 			data = nil
@@ -167,7 +178,7 @@ func (ws *Workspace) exportCenter(save func(string, []byte)) dialog.Dialog {
 		return container.NewBorder(nil, nil, widget.NewLabel(name), nil, o)
 	}
 	header := container.NewVBox(container.NewGridWithColumns(2, field("平台", target), field("设备", device)), container.NewGridWithColumns(3, field("站号", slave), field("周期", poll), field("模式", mode)), container.NewGridWithColumns(3, field("地址", address), field("波特率", baud), field("帧格式", frame)), summary)
-	d := dialog.NewCustom("生态配置导出中心", "关闭", container.NewBorder(header, container.NewHBox(copyBtn, saveBtn), nil, nil, tabs), ws.win)
+	d := dialog.NewCustom("生态配置导出中心", "关闭", container.NewBorder(header, container.NewHBox(mapBtn, copyBtn, saveBtn), nil, nil, tabs), ws.win)
 	size := ws.win.Canvas().Size()
 	d.Resize(fyne.NewSize(min(970, size.Width*.96), min(630, size.Height*.94)))
 	return d

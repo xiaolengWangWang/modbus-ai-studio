@@ -108,6 +108,14 @@ func (c *Client) Analyze(ctx context.Context, s Snapshot, question string) (Resp
 	if len(question) > 4096 {
 		return out, errors.New("提问过长，请限制在 4096 字节以内")
 	}
+	s, err := RedactSnapshot(s, c.Key)
+	if err != nil {
+		return out, err
+	}
+	question = RedactQuestion(question, c.Key)
+	if len(question) > 4096 {
+		return out, errors.New("脱敏后的提问超过 4096 字节")
+	}
 	snapshot, err := s.JSON()
 	if err != nil {
 		return out, err

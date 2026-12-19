@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	ecosystem "modbus-ai-studio/internal/export"
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/points"
+	"modbus-ai-studio/internal/workbench"
 )
 
 // Keep two immutable reads, not rendered rows. A logical session survives
@@ -171,10 +173,16 @@ func (s *Server) handleChecklist(w http.ResponseWriter, r *http.Request) {
 		scope = "指定读取窗口"
 	}
 	report := diag.EvaluateChecklist(time.Now(), scope, samples, in.Options)
+	// Deliver exact JSON text. JavaScript number parsing would round 64-bit IDs.
+	snapshot, err := json.Marshal(workbench.Capture("web", samples))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "快照包含不可编码的数据")
+		return
+	}
 	// All formats are generated from the same snapshot, even if polling
 	// continues before the user downloads the report.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"report": report, "summary": report.Summary(),
+		"report": report, "summary": report.Summary(), "snapshot": string(snapshot),
 		"files": map[string]string{"html": report.HTML(), "md": report.Markdown(), "csv": string(report.CSV())},
 	})
 }
@@ -204,6 +212,6 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	result := ecosystem.GenerateExplicit(pts, in.Target, in.Profile)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"blocked": result.Blocked(), "issues": result.Issues, "blocks": result.Blocks,
-		"count": len(pts), "content": string(result.Data),
+		"count": len(pts), "content": string(result.Data), "mappingCSV": string(result.MappingCSV()),
 	})
 }

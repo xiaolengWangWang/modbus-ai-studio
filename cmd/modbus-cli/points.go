@@ -178,7 +178,20 @@ func runGet(ctx context.Context, names []string) {
 	got := map[points.Key]pointValue{}
 	for _, r := range points.Ranges(selected) {
 		rq := modbus.Request{Slave: byte(*slave), Function: r.Area.ReadFunction(), Address: r.Start, Quantity: uint16(r.Count)}
-		resp, err := c.Do(ctx, rq)
+		var cut uint16
+		if *smartPoll {
+			cut = modbus.SplitBoundary(r.Count, func(i int) bool {
+				addr := int(r.Start) + i
+				for _, p := range selected {
+					if p.Area == r.Area && int(p.Offset) < addr && int(p.Offset)+p.Regs() > addr {
+						return false
+					}
+				}
+				return true
+			})
+		}
+		var plan modbus.SmartPlan
+		resp, err := plan.Read(ctx, rq, cut, c.Do)
 		at := time.Now().UTC()
 		for _, p := range selected {
 			if p.Area != r.Area || p.Offset < r.Start || int(p.Offset)+p.Regs() > int(r.Start)+r.Count {

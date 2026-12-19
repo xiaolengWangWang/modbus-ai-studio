@@ -35,6 +35,7 @@ type ExportProfile struct {
 }
 type Diagnostic struct{ Severity, Message string }
 type Result struct {
+	Mapping []FieldMapping
 	Data   []byte
 	Blocks int
 	Issues []Diagnostic
@@ -174,8 +175,15 @@ func Generate(pts []points.Point, target TargetPlatform, c ExportProfile) Result
 	}
 	blocks := split(fields)
 	r.Blocks = len(blocks)
+	original := make(map[points.Key]string, len(pts))
+	for _, p := range pts {
+		original[p.Key()] = p.Name
+	}
+	record := func(p points.Point, field string) {
+		r.Mapping = append(r.Mapping, FieldMapping{Address: p.Ref(), Name: original[p.Key()], Field: field})
+	}
 	if target == ViSCADA {
-		r.Data = viscada(fields)
+		r.Data = viscada(fields, record)
 		return r
 	}
 	if target == Telegraf && (strings.Contains(c.Address, "${") || strings.Contains(c.DeviceName, "${")) {
@@ -238,8 +246,11 @@ func Generate(pts []points.Point, target TargetPlatform, c ExportProfile) Result
 		return r
 	}
 	if target == Telegraf {
-		r.Data = toml(blocks, c)
+		r.Data = toml(blocks, c, record)
 	} else {
+		for _, p := range fields {
+			record(p, p.Name)
+		}
 		r.Data = flow(blocks, c, interval)
 	}
 	return r
@@ -257,7 +268,7 @@ func tomlScale(n float64) string {
 	}
 	return s
 }
-func toml(blocks []block, c ExportProfile) []byte {
+func toml(blocks []block, c ExportProfile, record func(points.Point, string)) []byte {
 	var b strings.Builder
 	// Reserve point names across all blocks before naming raw register fields.
 	seen := make(map[string]bool)
@@ -279,16 +290,20 @@ func toml(blocks []block, c ExportProfile) []byte {
 		}
 		fmt.Fprintf(&b, "  %s = [\n", groups[part.area])
 		lastBit := -1
+		var rawField string
 		for _, p := range part.fields {
 			if p.Bit != nil {
 				fmt.Fprintf(&b, "    # %d#%d -> %s\n", p.Offset, *p.Bit, jsonText(p.Name))
 				if lastBit == int(p.Offset) {
+					record(p, rawField)
 					continue
 				}
 				lastBit = int(p.Offset)
 				p.Name = unique(fmt.Sprintf("reg_%s_%d", p.Area.Prefix(), p.Offset), p.Offset, seen)
+				rawField = p.Name
 				p.Type, p.Order, p.Scale = modbus.TypeUint16, modbus.OrderAB, 1
 			}
+			record(p, p.Name)
 			if p.Area <= modbus.AreaDiscreteInputs {
 				fmt.Fprintf(&b, "    { name = %s, address = [%d] },\n", jsonText(p.Name), p.Offset)
 				continue
@@ -346,7 +361,7 @@ func identifier(name string) string {
 	}
 	return b.String()
 }
-func viscada(fields []points.Point) []byte {
+func viscada(fields []points.Point, record func(points.Point, string)) []byte {
 	var b strings.Builder
 	b.WriteString("\uFEFF")
 	w := csv.NewWriter(&b)
@@ -365,6 +380,7 @@ func viscada(fields []points.Point) []byte {
 			id = fmt.Sprintf("point_%s_%d", p.Area.Prefix(), p.Offset)
 		}
 		id = unique(id, p.Offset, seen)
+		record(p, id)
 		var enums []string
 		for _, k := range slices.Sorted(maps.Keys(p.Enum)) {
 			enums = append(enums, fmt.Sprintf("%d:%s", k, p.Enum[k]))

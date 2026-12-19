@@ -18,7 +18,20 @@ func TestGetSnapshotAndOfflineChecks(t *testing.T) {
 			t.Fatal(v, code)
 		}
 	}
-	v, code := jsonCLI(t, "health", one)
+	project := filepath.Join(dir, "project.json")
+	csv := filepath.Join(dir, "diff.csv")
+	v, code := jsonCLI(t, "-out", project, "-report", csv, "diff", one, two)
+	if code != 0 || v["paired"] != true {
+		t.Fatal(v, code)
+	}
+	v, code = jsonCLI(t, "-include-equal", "project", project)
+	if code != 0 || len(v["rows"].([]any)) != 1 {
+		t.Fatal(v, code)
+	}
+	if _, code = jsonCLI(t, "-out", project, "project", project); code == 0 {
+		t.Fatal("overwrote existing project")
+	}
+	v, code = jsonCLI(t, "health", one)
 	if code != 0 || v["health"].(map[string]any)["Grade"] != "样本不足" {
 		t.Fatal(v, code)
 	}
@@ -53,7 +66,12 @@ func TestOfflineConfigurationExport(t *testing.T) {
 	if err := os.WriteFile(path, []byte("地址,名称,类型\n40001#0,开关,BOOL\n40001#1,运行,BOOL\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	v, code := jsonCLI(t, "-points", path, "-port", "file://COM3", "export", "telegraf")
+	mapping := filepath.Join(dir, "fields.csv")
+	v, code := jsonCLI(t, "-points", path, "-mapping", mapping, "-port", "file://COM3", "export", "telegraf")
+	data, err := os.ReadFile(mapping)
+	if err != nil || strings.Count(string(data), "reg_4x_0") != 2 {
+		t.Fatal(string(data), err)
+	}
 	if code != 0 || !strings.Contains(v["content"].(string), "reg_4x_0") || strings.Count(v["content"].(string), "file://") != 1 {
 		t.Fatal(v, code)
 	}

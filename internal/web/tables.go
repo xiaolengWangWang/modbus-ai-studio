@@ -18,6 +18,7 @@ import (
 
 // TableConfig 是一个读取表：按间隔读一段地址，逐行显示。
 type TableConfig struct {
+	SmartPoll  bool          `json:"smartPoll,omitempty"`
 	Name       string        `json:"name"`
 	Slave      int           `json:"slave"`
 	Function   int           `json:"function"` // 1 线圈、2 离散输入、3 保持寄存器、4 输入寄存器
@@ -79,6 +80,9 @@ type RowView struct {
 }
 
 type table struct {
+	planMu sync.Mutex
+	ownerClient *modbus.Client
+	plan modbus.SmartPlan
 	id     int
 	cfg    TableConfig
 	fn     modbus.FunctionCode
@@ -281,7 +285,29 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	}
 	req := modbus.Request{Slave: byte(t.cfg.Slave), Function: t.fn, Address: t.start, Quantity: uint16(t.cfg.Count)}
 	s.pollGate.RLock() // 搜索站号时在这里等
-	resp, wireRTT, err := c.DoWithTiming(ctx, req)
+	var cut uint16
+	if t.cfg.SmartPoll {
+		cut = modbus.SplitBoundary(t.cfg.Count, func(i int) bool {
+			addr := int(t.start) + i
+			for _, p := range t.points {
+				if int(p.Offset) < addr && int(p.Offset)+p.Regs() > addr {
+					return false
+				}
+			}
+			return true
+		})
+	}
+	var wireRTT time.Duration
+	t.planMu.Lock()
+	if t.ownerClient != c {
+		t.ownerClient, t.plan = c, modbus.SmartPlan{}
+	}
+	resp, err := t.plan.Read(ctx, req, cut, func(ctx context.Context, part modbus.Request) (*modbus.Response, error) {
+		r, elapsed, e := c.DoWithTiming(ctx, part)
+		wireRTT += elapsed
+		return r, e
+	})
+	t.planMu.Unlock()
 	s.pollGate.RUnlock()
 	if ctx.Err() != nil || errors.Is(err, modbus.ErrConnection) && s.probing() {
 		return // 检测开始时让出了连接，在途的读取断开，不算读取失败

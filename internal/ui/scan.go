@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"modbus-ai-studio/internal/devicecapture"
@@ -273,6 +274,22 @@ func (ws *Workspace) showSlaveScanResultWithSummary(hits []slavescan.Hit, err er
 	body.Wrapping = fyne.TextWrapWord
 	scroll := container.NewVScroll(body)
 	scroll.SetMinSize(fyne.NewSize(480, 240))
+	var resultView fyne.CanvasObject = scroll
+	if err == nil && !stopped && len(hits) > 0 {
+		save := widget.NewButton("保存站号搜索 JSON", func() {
+			found := make([]map[string]any, 0, len(hits))
+			for _, hit := range hits {
+				found = append(found, map[string]any{"slave": hit.ID, "note": hit.Note()})
+			}
+			data, e := json.Marshal(map[string]any{"found": found})
+			if e != nil {
+				dialog.ShowError(e, ws.win)
+				return
+			}
+			ws.saveDiagnosticFile("scan.json", data)
+		})
+		resultView = container.NewBorder(nil, save, nil, nil, scroll)
+	}
 	var others []string // 和读取窗口现在用的不同的站号
 	if len(ws.windows) > 0 {
 		for _, h := range hits {
@@ -282,16 +299,16 @@ func (ws *Workspace) showSlaveScanResultWithSummary(hits []slavescan.Hit, err er
 		}
 	}
 	if len(others) == 0 {
-		dlg := dialog.NewCustom("搜索结果", "关闭", scroll, ws.win)
+		dlg := dialog.NewCustom("搜索结果", "关闭", resultView, ws.win)
 		dlg.Resize(fyne.NewSize(600, 480))
 		dlg.Show()
 		return
 	}
 	pick := widget.NewSelect(others, nil)
 	pick.SetSelectedIndex(0)
-	content := container.NewBorder(nil, container.NewBorder(nil, nil, widget.NewLabel("读取窗口改用"), nil, pick), nil, nil, scroll)
+	content := container.NewBorder(nil, container.NewBorder(nil, nil, widget.NewLabel("读取窗口改用"), nil, pick), nil, nil, resultView)
 	if len(others) == 1 {
-		content = container.NewBorder(nil, nil, nil, nil, scroll) // 只有一个可选时按钮上直接写站号
+		content = container.NewBorder(nil, nil, nil, nil, resultView) // 只有一个可选时按钮上直接写站号
 	}
 	confirm := "读取窗口改用 " + others[0]
 	if len(others) > 1 {
