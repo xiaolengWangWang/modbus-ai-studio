@@ -4,6 +4,16 @@
 
 ![主界面](assets/screenshots/main.png)
 
+## v2.9.0 桌面版操作入口
+
+| 想解决的问题 | 菜单 | 结果 |
+| --- | --- | --- |
+| 哪个站号经常超时 | [连接 → 通信质量统计](docs/guide.md#链路质量体检) | 分站号和功能码查看成功率、超时、校验错误、异常码及响应分位数 |
+| 点表读数能否交接 | [调试 → 只读现场点检](docs/guide.md#只读现场点检) | 核对窗口缓存，导出 HTML、Markdown 或 CSV 报告 |
+| 如何把点表交给采集平台 | [读取 → 导出到下游平台](docs/guide.md#生态配置导出) | 预检并生成 Telegraf、viSCADA 或 Node-RED 配置 |
+
+三个入口均不额外发包。常规轮询照常进行。Linux Web 版和命令行工具没有这三个桌面菜单。
+
 ## 能做什么
 
 - **连接**：Modbus TCP、RTU over TCP、ASCII over TCP、RTU 串口、ASCII 串口。不知道协议、站号、波特率时可以自动识别和扫描；断线自动重连；下次启动沿用上次的连接参数。
@@ -33,27 +43,20 @@
 
 ## 下载
 
-**v2.7.0 已于 2026-12-05 正式发布，当前最新正式版本为 v2.7.0。** [查看 GitHub v2.7.0 Release](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v2.7.0)。v2.6.0 及其安装包继续保留，不会被覆盖。
+[下载最新正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/latest) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v2.9.0 更新说明](dist/v2.9.0/release-2.9.0-summary.md)
 
-- [全平台源码测试与 UI 测试（11/11 检查通过）](https://github.com/xiaolengWangWang/modbus-ai-studio/actions/runs/47487455079)
-- [跨平台安装包构建与冒烟验收（8/8 检查通过）](https://github.com/xiaolengWangWang/modbus-ai-studio/actions/runs/47488843037)
-- 合计 **19/19 GitHub Actions 检查通过**：包括 Windows、macOS Intel / Apple Silicon、Linux x64 / ARM64 测试，Linux / macOS UI 分片，以及 Windows、macOS、Linux 和 LoongArch64（QEMU）安装包冒烟测试。
-- 正式 Release 共提供 **17 个附件**：12 个跨平台安装包和 5 份平台功能差异说明。
-
-下表为 v2.7.0 正式发布文件名称；可从 [GitHub v2.7.0 Release](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v2.7.0) 下载。CI 通过代表自动化构建和测试通过，不替代现场 PLC / 网关的实际联调验收。
-
-GitHub 提供 v2.7.0 正式安装包；[Gitee 下载页](https://gitee.com/xiaolengwangwang/modbus_ai_studio/releases)作为镜像入口，版本同步情况以该页面实际显示为准。
+下表按 v2.9.0 列出文件名。下载时请核对发布页中的版本、架构及 SHA-256。各平台附件以 GitHub 发布页为准。
 
 | 文件 | 适用 |
 | --- | --- |
-| `ModbusAIStudio-2.7.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
-| `ModbusAIStudio-2.7.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
-| `ModbusAIStudio-2.7.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-2.7.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-Web-2.7.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
-| `ModbusAIStudio-Web-2.7.0-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
-| `ModbusAIStudio-Web-2.7.0-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
-| `modbus-cli-2.7.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
+| `ModbusAIStudio-2.9.0-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
+| `ModbusAIStudio-2.9.0-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
+| `ModbusAIStudio-2.9.0-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-2.9.0-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-Web-2.9.0-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
+| `ModbusAIStudio-Web-2.9.0-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
+| `ModbusAIStudio-Web-2.9.0-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
+| `modbus-cli-2.9.0-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
 
 Linux 桌面版没有安装包，可以 [从源码编译](docs/development.md#从源码编译)；网关、服务器上用 Web 版，见 [Linux Web 版](docs/guide.md#linux-web-版)。Windows 远程桌面、虚拟机里打不开时用兼容版；macOS 提示无法打开，见 [常见问题](docs/faq.md#安装与运行)。
 
@@ -95,7 +98,7 @@ Windows 同一版本提供标准版和兼容版。每个 macOS、Linux Web 发�
 | 平台代码 | `platform/`：Windows 专用代码，macOS / Windows 打包配置 |
 | 文档 | `README.md`、`docs/` |
 | 打包编译 | `build/`：macOS、Windows、Linux Web 版打包脚本，发版工具和图标生成器；`.github/workflows/`：持续集成 |
-| 各版本构建文件 | `dist/vX.Y.Z/`：该版本安装包、差异说明、SHA-256 和发布记录；不提交到 Git |
+| 各版本构建文件 | `dist/vX.Y.Z/`：该版本安装包、差异说明、SHA-256 和发布记录。仅提交各版源说明，构建产物在发布页下载 |
 
 ## 许可证
 

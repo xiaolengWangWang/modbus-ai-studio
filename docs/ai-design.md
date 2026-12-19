@@ -68,7 +68,7 @@ API 约定以 [官方 Chat Completions](https://api-docs.deepseek.com/api/create
 | 报文逐字段解码和寄存器多种解释 | [decode.go](../internal/ui/decode.go)、[inspector.go](../internal/ui/inspector.go) |
 | 断开原因、退避重连与故障恢复 | [link.go](../internal/ui/link.go)、[faultlog.go](../internal/ui/faultlog.go) |
 | 寄存器检测结果：可读、非法地址、无法判断、未检测 | [registerprobe_result.go](../internal/ui/registerprobe_result.go) |
-| 点表、工作区与只读模式 | [points.go](../internal/ui/points.go)、[workspace.go](../internal/ui/workspace.go)、[readonly.go](../internal/ui/readonly.go) |
+| 点表、工作区与只读模式 | [points.go](../internal/points/points.go)、[workspace.go](../internal/ui/workspace.go)、[readonly.go](../internal/ui/readonly.go) |
 | 写入后的回读结论 | [verify.go](../internal/control/verify.go)：`Report`，包含生效、未生效、被覆盖、值不符等结果 |
 
 现有规则继续承担校验和确定性判断。AI 负责解释证据、组织排查顺序、回答追问；AI 的输出不改变协议引擎已经判定的 CRC、异常码、响应配对和写入验证结果。
@@ -117,6 +117,10 @@ AI 应说明：设备确实回了响应；当前等待时间短于观测到的�
 用户应用配置后，可以点击“重新分析”，生成新的证据快照并比较前后变化。
 
 ## 4. 证据快照与回答约束
+
+v2.9.0 的桌面诊断工作台从当前主连接获取链路统计快照。构造 `DiagnosticBundle` 时复制分组和异常码计数，格式化 AI 证据时只展开目标站前 8 个功能码，每组最多展示 8 个异常码。体检建议按全会话计算。历史快照对比时，当前会话汇总不能作为历史时刻的站点状态。无连接或无采样时省略此段。
+
+打开只读现场点检或配置导出窗口不会调用 AI。点检报告和采集配置由用户手动保存，请在分享前检查设备标识、读数、故障信息和目标地址。
 
 ### 4.1 输入范围
 

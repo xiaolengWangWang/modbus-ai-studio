@@ -97,40 +97,62 @@ go test -race -count=3 ./...        # 并发与稳定性
 - 持续集成（`.github/workflows/test.yml`）在发布的每种架构上测：Windows x64、macOS Intel（`macos-15-intel`）、macOS Apple Silicon、Linux x64 跑 `go vet` 和全部测试，Windows 以外加 `-race`；Linux x64 和 Linux ARM64（`ubuntu-24.04-arm`）再用 `CGO_ENABLED=0` 测 Web 版和 modbus-cli 用到的全部包（发布时就这样编）。只在推分支和 Pull Request 时运行，发版推 tag 不重跑。
 - `cmd/modbus-cli` 的测试把测试程序自己当成 modbus-cli 再运行，对内置模拟器读写线圈和寄存器、识别协议、扫描站号、发自定义请求、按点表读写、检测寄存器（含报告文件），检查 JSON 输出和退出码。`internal/web` 的测试同样对内置模拟器检测寄存器，检查读取表暂停与恢复、停止和报告 zip。寄存器检测的算法在 `internal/probe`，桌面版、Web 版、modbus-cli 共用。
 
+## 桌面只读诊断与配置导出
+
+| 模块 | 输入 | 输出和约束 |
+| --- | --- | --- |
+| `internal/diag/link_health.go` | 主连接的终态请求及独立帧事件 | 按站号和功能码累计计数。每组仅保留 256 个正值成功 RTT，在锁外按最近秩计算分位数。 |
+| `internal/diag/checklist.go` | `ChecklistSample` 切片、时间和预警选项 | `EvaluateChecklist` 无设备句柄。对行、选项、范围和 UTC 时间等结构化数据计算指纹，计算时将摘要字段置空。 |
+| `internal/export/ecosystem.go` | 点表副本、目标平台、连接配置 | `Preflight` 核对点表，`Generate` 再检查平台参数。发生 ERROR 时不可复制或保存。 |
+| `internal/ui` | 主连接观察器、各读取窗口的缓存和工作区点表 | 入口在 `app.go`。点检与配置导出不调用 Modbus 客户端。缓存按窗口分别取样，各行保留最近成功时间。 |
+
+### 链路体检规则
+
+计数覆盖当前主连接会话。只有正值的成功响应耗时进入滑动窗口。以下条件用于提示排查方向，不能单独认定硬件故障。
+
+| 观察项 | 提示条件 |
+| --- | --- |
+| 校验错误 | 同组至少 3 次，且占比达到 5% |
+| 超时 | 每站跨功能码合计至少 5 次请求才参与对照。至少 3 次超时且占比达到 20% 视为频繁。只有一个样本站时不推断全总线故障。 |
+| 抖动 | 同组至少 20 个有效 RTT，P95 减 P50 至少 50 ms，且不小于 P50 |
+| 晚到与不匹配 | 会话内两类帧合计至少 3 次 |
+| 异常码 | 同组同一异常码至少 3 次，且占请求的比例达到 10% |
+| 连接不稳定 | 会话连接错误累计至少 3 次 |
+
+工作台提示文本保留全会话结论，明细最多列目标站前 8 个功能码，每组最多 8 个异常码。链路体检与点检分别评级，不能用一个评级替代另一个。
+
+### 回归验证
+
+```sh
+go test -race ./internal/diag ./internal/export
+go test ./internal/ui -count=1 -run 'Checklist|ExportCenter|CommunicationQuality|Workbench|DiagnosticBundle'
+go vet ./internal/diag ./internal/export ./internal/ui
+python3 scripts/check_docs.py
+```
+
+离线样例可用 INT16、UINT16、INT32、UINT32、FLOAT32、INT64、UINT64、FLOAT64 的全部字节序组合，编码值 246、倍率 0.5，预期 28 个工程值均为 123。追加位 3 和长 3 字节的 BA 字符串，核对原始字 8 和字符串 ABC。另测倍率 0.501，整数源经定点数转换后应保留 123.246。测试接收端限于本地模拟设备。
+
 ## 打包与发版
 
-`build/macos.sh` 在 macOS 上打 Intel 和 Apple Silicon 两个 .app 和 DMG（ad-hoc 签名，最低 macOS 12）；`build/windows.sh` 在 Linux / macOS 上用 mingw-w64 交叉编译 Windows x64 绿色版，打两个 zip（静态链接，只依赖系统 DLL）：普通版；兼容版 `-Windows-x64-Compat.zip` 用 [go-legacy-win7](https://github.com/thongtech/go-legacy-win7) 工具链加 `-tags compat` 编译（能在 Win7 / 8 / 8.1 上运行），exe 旁边带 [mesa-dist-win](https://github.com/pal1000/mesa-dist-win) 的 `opengl32.dll`、`libgallium_wgl.dll`（llvmpipe 软件渲染，不依赖显卡）和 `Mesa-LICENSE.txt`，数据放在程序目录的 `data` 文件夹。两者的版本和 SHA-256 写在脚本开头，下载后缓存在 `~/.cache/modbus-ai-studio`，解开 Mesa 的 .7z 要 `7z`；`build/linux-web.sh` 用 `CGO_ENABLED=0` 编 Linux Web 版 x64 和 ARM64，各打一个 tar.gz（`modbus-web` 加 `README.txt`，打包时写上可执行位）；`build/cli.sh` 用 `CGO_ENABLED=0` 交叉编译 modbus-cli 的 Windows x64、macOS Intel / Apple Silicon、Linux x64 / ARM64，各打一个包（程序加 `README.txt`，说明是 `modbus-cli manual` 的输出）。Actions 分别使用 Ubuntu 和 macOS runner，Web 版、modbus-cli 和 Windows 版都在 Ubuntu 上打。
+`build/macos.sh` 在 macOS 上打 Intel 和 Apple Silicon 两个 .app 和 DMG（ad-hoc 签名，最低 macOS 12）；`build/windows.sh` 在 Linux / macOS 上用 mingw-w64 交叉编译 Windows x64 绿色版，打两个 zip（静态链接，只依赖系统 DLL）：普通版；兼容版 `-Windows-x64-Compat.zip` 用 [go-legacy-win7](https://github.com/thongtech/go-legacy-win7) 工具链加 `-tags compat` 编译（能在 Win7 / 8 / 8.1 上运行），exe 旁边带 [mesa-dist-win](https://github.com/pal1000/mesa-dist-win) 的 `opengl32.dll`、`libgallium_wgl.dll`（llvmpipe 软件渲染，不依赖显卡）和 `Mesa-LICENSE.txt`，数据放在程序目录的 `data` 文件夹。两者的版本和 SHA-256 写在脚本开头，下载后缓存在 `~/.cache/modbus-ai-studio`，解开 Mesa 的 .7z 要 `7z`；`build/linux-web.sh` 用 `CGO_ENABLED=0` 编 Linux Web 版 x64、ARM64 和 LoongArch64，各打一个 tar.gz（`modbus-web` 加 `README.txt`，打包时写上可执行位）；`build/cli.sh` 用 `CGO_ENABLED=0` 交叉编译 modbus-cli 的 Windows x64、macOS Intel / Apple Silicon、Linux x64 / ARM64，各打一个包（程序加 `README.txt`，说明是 `modbus-cli manual` 的输出）。Actions 分别使用 Ubuntu 和 macOS runner，Web 版、modbus-cli 和 Windows 版都在 Ubuntu 上打。
 
 打完包，`package` 工作流的 `smoke` 任务在 Windows x64、macOS Intel、macOS Apple Silicon、Linux x64、Linux ARM64 五种机器上各运行一次 `build/smoke.sh`：解开本机架构的 modbus-cli 包，对内置模拟器写入、回读；Linux 上启动 Web 版并打开页面；Windows、macOS 上确认桌面版程序是本机架构、`-version` 能运行（runner 没有显卡，不开窗口）；Windows 兼容版用软件渲染，真的启动一次，等 `data\ModbusAIStudio\app.log` 写出窗口已显示、用的是 Mesa llvmpipe。任何一种机器没通过，`package` 就算失败，发版停在 prepare。
 
 Windows 启动阶段耗时和字体预扫描结果追加写入 `%AppData%\ModbusAIStudio\app.log`（兼容版在程序目录的 `data\ModbusAIStudio\app.log`：`platform.Setup` 把本进程的 `APPDATA`、`LOCALAPPDATA` 改到 `data`、`data\cache`，打开浏览器、资源管理器和更新后的新版本时用 `platform.ChildEnv` 换回原值；exe 旁边有 `opengl32.dll` 时设 `GALLIUM_DRIVER=llvmpipe`，否则新版 Mesa 先试 d3d12 驱动，缺 `dxil.dll` 时直接退出），每行带进程号，多个实例不会相互覆盖日志；图标资源可用 `go-winres extract` 检查 `GLFW_ICON` 和高 DPI 清单。主窗口默认 1040 × 680 逻辑尺寸，并按屏幕可用区域和 DPI 缩放适配；关闭按钮默认隐藏到托盘，采集继续，托盘菜单退出时关闭本实例全部连接并写完数据库缓冲。界面测试覆盖后台轮询、独立窗口关闭和退出清理，Windows 本机已验证两个进程同时运行及隐藏后保留进程。150% 缩放、16 像素图标和启动速度仍需在不同设备上验证；遇到问题时请附 `app.log`。
 
-版本号只写在 `cmd/modbus-ai/main.go` 的 `version` 一处，打包脚本、`package` 工作流和发版工具都从这里取。通用功能在 `main` 的核心代码开发；已发布固定版本的缺陷从对应 tag 建立 `maintenance/v主版本.次版本` 分支修复，补丁版本从该分支发布。发版用 Go 写的 `build/release`，不用按版本复制脚本：
+### GitHub 全平台发布
 
-1. 改 `version`，在 `platform/windows/README.txt`（打进 zip 的说明）的更新记录里加这一版，提交并推送。
-2. 写发布说明 `dist/vx.y.z/release-x.y.z-summary.md`，第一行 `# Modbus AI Studio x.y.z`；不写 SHA-256 段落。
-3. `go run ./build/release prepare`：
-   - 确认 GitHub 上当前 `main` 或匹配版本的 `maintenance/v主版本.次版本` 分支就是本地 HEAD、版本号比已发布的新，`platform/windows/README.txt` 里有这一版的更新记录（`### x.y.z …` 标题）；
-   - 等 `test` 工作流在五种架构上通过；这个提交还没打过包就触发 `package` 工作流，它在 GitHub Actions 上调用 `build/windows.sh`、`build/linux-web.sh`、`build/cli.sh` 和 `build/macos.sh`，再在五种架构上运行 `build/smoke.sh`，本机不需要 macOS 编译环境；macOS runner 排不上、任务被取消时自动重跑；
-   - 下载两个产物，按 GitHub 记录的摘要核对，再逐个检查安装包：DMG 结尾有 koly 块；Windows zip 只有 `ModbusAIStudio.exe` 和 `README.txt`（兼容版另有 Mesa 的两个 DLL 和 `Mesa-LICENSE.txt`）、路径用 `/`，README 是没被加密的 UTF-8 BOM + CRLF 文本、带这一版的更新记录，exe 的文件版本、`GLFW_ICON` 图标和 per monitor v2 高 DPI 清单都在；兼容版的 exe 是 go-legacy-win7 编译的（有 `SystemFunction036`），exe 和 Mesa 都没有静态导入常见的 Win8 起才有的函数；Web 版 tar.gz 只有可执行的 `modbus-web` 和明文 `README.txt`，程序是对应架构（x86-64 / ARM64）的 Linux ELF，说明里有这一版的版本号；modbus-cli 的包只有程序和明文 `README.txt`，程序是包名里那个系统和 CPU 的（PE / Mach-O / ELF），tar.gz 里有可执行位，说明里有这一版的版本号；四份 macOS 和 Linux Web 差异 Markdown 必须分别匹配包名及版本、为明文且完整；
-   - 生成 `dist/vx.y.z/release-x.y.z.md`（说明末尾加 `## SHA-256` 段落，每行 `校验值  文件名`，自动更新按它校验下载的安装包）、各安装包的 `.sha256` 和记录 `release-x.y.z-assets.json`；Windows 版另解压到同一版本目录下的 `ModbusAIStudio-x.y.z-Windows-x64/`，可以直接试用。
-4. 看一遍 `dist/vx.y.z/release-x.y.z.md`，运行 `go run ./build/release publish`：
-   - 在打包的提交上打 tag，推到 GitHub；建草稿，逐个上传全部 11 个包及 4 份差异说明（网络慢时一次传完会超时），按 GitHub 算出的摘要核对后发布为最新版；
-   - 把这个提交和 tag 推到 Gitee 镜像，建发行版，上传全部 11 个包及 4 份差异说明；Gitee 没有草稿，传完之前检查更新会改用 GitHub 上的同一版本；
-   - 核对结果（也可单独运行 `verify`）：两边的说明都与本地一致；不带令牌从 Gitee 下载全部包，SHA-256 与 CI 产物一致；用程序自己的检查更新代码确认优先查到 Gitee 上的新版本，四个桌面版安装包和校验值都对，GitHub 可作备用下载源；
-   - 清理当前版本目录的临时下载文件，保留各版本构建和发布记录。
-
-仅发布 Windows 标准版和兼容版时，在 `prepare` 命令前设置 `MODBUS_RELEASE_WINDOWS_ONLY=1`。发布记录会保存这个范围，后续 `publish`、`verify` 无需再设置；CI 仍构建并测试各平台，`prepare` 只下载包含 Windows 安装包的 Linux runner 产物，并从中提取、核对和发布两个 Windows 安装包。发布说明和首页下载表应明确其他平台保留的版本。
+1. 以 `cmd/modbus-ai/main.go` 的 `version` 为版本来源。同步修改 Windows 包内说明、README、使用说明和平台差异文档。把 `dist/vX.Y.Z/release-X.Y.Z-summary.md` 纳入提交，首行为 `# Modbus AI Studio X.Y.Z`，校验值由发版工具生成。运行 `python3 scripts/check_docs.py`。
+2. 按 [cloud-release 工作流](../.github/workflows/cloud-release.yml) 核对触发方式。普通 main 推送执行准备。发行提交含 `[publish-github-only]` 标记或在 main 手动选择 `publish=true` 时，工作流将在准备完成后公开发布到 GitHub。仅验证时请勿使用该标记或打开发布开关。
+3. 核对同一提交的源码、UI、依赖和各项吞吐验收。准备阶段调用 `go run ./build/release prepare`，检查测试、触发或复用全平台打包，核验安装包结构、版本和摘要，生成带 SHA-256 的说明及制品清单。LoongArch64 的 Web 包另用 QEMU 冒烟测试。
+4. 从 Windows 两个 ZIP 中分别检查 `ModbusAIStudio.exe`。v2.9.0 的主程序目标均为 ≤ 31,457,280 字节。脚本对普通版强制限值，兼容版需另核对打印出的字节数。此限制不按含 Mesa 的 ZIP 总大小计算。
+5. 发布后确认标签指向目标提交，Release 已公开、非预发布，并逐一核对 12 个安装包和 5 个平台差异文件的名称与摘要。GitHub 发布不意味着 Gitee 镜像已同步。
 
 安装包文件名不要改：程序检查更新时同时查 Gitee 和 GitHub，按结尾（`-Windows-x64.zip`、`-macOS-Intel.dmg`、`-macOS-AppleSilicon.dmg`）找本机的安装包；兼容版（`-tags compat`）只认 `-Windows-x64-Compat.zip`，免得更新成 Win7 上起不来的普通版，普通版按结尾也不会取到兼容版。Web 版的包（`ModbusAIStudio-Web-x.y.z-Linux-x64.tar.gz`、`-Linux-arm64.tar.gz`）只随发布上传，检查更新不认它们，Web 版没有自动更新，换新版本时替换程序后重启。modbus-cli 的包用小写的 `modbus-cli-x.y.z-windows-x64.zip` 这类名字，结尾和安装包不同：旧版本的检查更新只看结尾，同结尾就会把 CLI 的包当成更新下载；1.4.0 起检查更新还要求文件名以 `ModbusAIStudio-` 加版本号开头。
 
-macOS 与 Linux Web 的差异源文件在 `docs/platform-parity/`。每次优化对应平台时，核对 Windows 标准版与兼容版的功能，更新目标平台状态、缺失原因、`补齐` / `暂缓` / `不适用` 决定及验证依据。构建时为四个非 Windows 包各生成一份 `<包名>-differences.md`；发版工具检查明文、版本、包名、处理决定和 SHA-256，并随包一起发布。共用功能改在核心代码；已发布固定版本的缺陷改在对应维护分支。
+macOS 与 Linux Web 的差异源文件在 `docs/platform-parity/`。每次优化对应平台时，核对 Windows 标准版与兼容版的功能，更新目标平台状态、缺失原因、`补齐` / `暂缓` / `不适用` 决定及验证依据。构建时为五个非 Windows 桌面及 Web 包各生成一份 `<包名>-differences.md`；发版工具检查明文、版本、包名、处理决定和 SHA-256，并随包一起发布。共用功能改在核心代码；已发布固定版本的缺陷改在对应维护分支。
 
-凭据：GitHub 用 git 凭据管理器里推送用的令牌（或环境变量 `GH_TOKEN`）；Gitee 用 `~/.gitee_token` 里的私人令牌（勾选 projects，或环境变量 `GITEE_TOKEN`），推送走 https，由工具回答 git 的用户名和密码提问，令牌不出现在命令行里。
-
-每一步先查已有状态再动手，网络出错自动重试；仍失败时重跑同一条命令，已完成的步骤会跳过。过程记在 `dist/vx.y.z/release-x.y.z.log`。
-
-发布前会先验证两侧凭据、本地安装包名称与 SHA-256、发布说明中的校验值，再执行推 tag 和远程发布。可以编辑发布正文，校验段必须与核对过的安装包一致。发布说明写短：几条一行的要点，下载说明放在 `## 下载` 下（程序的更新提示不显示它）。发布后要改说明，编辑 `dist/vx.y.z/release-x.y.z.md` 再运行一次 `publish`，两边的说明都会更新并重新核对。
+云端 GitHub 发布使用工作流提供的令牌。独立运行本地双平台发布工具时，还需另行配置镜像凭据。不要把令牌、配置文件或未脱敏的现场报文提交到仓库。
 
 ## Linux Web 版
 
