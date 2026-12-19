@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -113,6 +114,56 @@ func (w *readWindow) latestDiagnosticPacketID(fault error) int64 {
 		}
 	}
 	return 0
+}
+
+func (ws *Workspace) diagnosticDualTrackTimeline(at time.Time) *diag.DualTrackTimeline {
+	rec := currentRecorder()
+	sid := ws.recID.Load()
+	if rec == nil || sid <= 0 {
+		return nil
+	}
+	var from, to time.Time
+	if !at.IsZero() {
+		from = at.Add(-15 * time.Second)
+		to = at.Add(15 * time.Second)
+	}
+	dual, err := rec.LoadDualTrackSession(context.Background(), "", sid, from, to, 200)
+	if err != nil || len(dual.NetworkRecords) == 0 {
+		return nil
+	}
+	in := diag.TimelineInput{SessionID: sid}
+	for _, p := range dual.AppPackets {
+		var errText string
+		if p.Err != nil {
+			errText = p.Err.Error()
+		}
+		in.AppFrames = append(in.AppFrames, diag.TimelineAppFrame{
+			Timestamp:    p.Time,
+			Direction:    string(p.Dir),
+			ConnectionID: p.ConnectionID,
+			RequestID:    p.RequestID,
+			Slave:        p.Slave,
+			Function:     uint8(p.Function),
+			Address:      p.Address,
+			Count:        p.Count,
+			Status:       string(p.Status),
+			RTT:          p.RTT,
+			ErrText:      errText,
+			Raw:          p.Raw,
+		})
+	}
+	for _, nr := range dual.NetworkRecords {
+		in.NetworkFrames = append(in.NetworkFrames, diag.TimelineNetworkFrame{
+			Timestamp:      nr.Time,
+			Direction:      nr.Direction,
+			LinkType:       nr.LinkType,
+			OriginalLength: nr.OriginalLength,
+			Detail:         nr.Detail,
+			Raw:            nr.Raw,
+		})
+	}
+	tl := diag.BuildDualTrackTimeline(in)
+	return &tl
 }
 
 func (ws *Workspace) diagnosticPacketProvider() diag.PacketContextProvider {
@@ -273,6 +324,7 @@ func (ws *Workspace) openDiagnosticWorkbench() {
 			RuleInput:     in,
 			ContextRadius: 5,
 			Packets:       ws.diagnosticPacketProvider(),
+			DualTrack:     ws.diagnosticDualTrackTimeline(latest.CreatedAt),
 			GeneratedAt:   latest.CreatedAt,
 		})
 		report.SetText(b.FormatPromptContext())
@@ -463,6 +515,7 @@ func (ws *Workspace) buildDiagnosticBundle(w *readWindow, prev *diag.SnapshotIte
 		RuleInput:     in,
 		ContextRadius: 5,
 		Packets:       ws.diagnosticPacketProvider(),
+		DualTrack:     ws.diagnosticDualTrackTimeline(at),
 		GeneratedAt:   at,
 	})
 }

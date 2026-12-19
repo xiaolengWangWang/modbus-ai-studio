@@ -43,6 +43,14 @@ func (r *Recorder) LoadDualTrackSession(ctx context.Context, path string, sessio
 	if r == nil {
 		return DualTrackCapture{}, errors.New("recorder is nil")
 	}
+	if path == "" {
+		r.readMu.RLock()
+		path = r.path
+		r.readMu.RUnlock()
+	}
+	if path == "" {
+		return DualTrackCapture{}, errors.New("recorder path is empty")
+	}
 	if session <= 0 {
 		return DualTrackCapture{}, fmt.Errorf("invalid session id %d", session)
 	}
