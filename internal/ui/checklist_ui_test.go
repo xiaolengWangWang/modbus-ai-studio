@@ -70,3 +70,40 @@ func TestChecklistUnchangedRequiresNewPoll(t *testing.T) {
 		t.Fatal("missed equal new sample")
 	}
 }
+
+func TestChecklistBitIsolation(t *testing.T) {
+	now := time.Now()
+	sample := func(raw uint16, stamp time.Time) diag.ChecklistSample {
+		return diag.ChecklistSample{LastOK: stamp, Point: diag.SnapshotItem{Quality: "ok", DataType: string(modbus.TypeBool), RawRegs: []uint16{raw}, HasNumeric: true, NumericValue: float64(raw & 1)}}
+	}
+	old := []diag.ChecklistSample{sample(1, now)}
+	next := []diag.ChecklistSample{sample(129, now.Add(time.Second))}
+	markUnchanged(next, old)
+	if !next[0].Unchanged {
+		t.Fatal("bit 7 masked stable bit 0")
+	}
+	next[0] = sample(128, now.Add(time.Second))
+	markUnchanged(next, old)
+	if next[0].Unchanged {
+		t.Fatal("missed bit 0 change")
+	}
+}
+
+func TestChecklistCoilAndDiscreteSamples(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	locked(func() {
+		for _, fc := range []modbus.FunctionCode{modbus.FuncReadCoils, modbus.FuncReadDiscreteInputs} {
+			d := defaultDef()
+			d.Start, d.Qty, d.Function = 10, 2, fc
+			w := ws.addWindow(d)
+			w.mu.Lock()
+			w.regs = []uint16{1, 0}
+			w.lastOK = time.Now()
+			w.mu.Unlock()
+			items, _, _ := w.diagnosticItems()
+			if len(items) != 2 || len(items[0].RawRegs) != 1 || items[0].RawRegs[0] != 1 || !items[0].HasNumeric || items[0].NumericValue != 1 || !items[1].HasNumeric || items[1].NumericValue != 0 {
+				t.Fatalf("FC %d: %+v", fc, items)
+			}
+		}
+	})
+}

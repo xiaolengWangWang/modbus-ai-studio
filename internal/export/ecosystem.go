@@ -88,9 +88,17 @@ func prepare(pts []points.Point, target TargetPlatform) ([]points.Point, Result)
 			r.issue("ERROR", "%s 不支持的数据类型 %s", p.Name, p.Type)
 			continue
 		}
-		if target == ViSCADA && (formula(p.Name) || formula(p.Unit)) {
-			r.issue("ERROR", "%s 点名或单位可能被表格软件作为公式执行，请调整。", p.Ref())
-			continue
+		if target == ViSCADA {
+			negativeKey := false
+			for k := range p.Enum {
+				if k < 0 {
+					negativeKey = true
+					break
+				}
+			}
+			if formula(p.Name) || formula(p.Unit) || negativeKey {
+				r.issue("WARN", "%s CSV 中可能触发公式的文本将加前置单引号，导入时请核对。", p.Ref())
+			}
 		}
 		if target == Telegraf && strings.Contains(p.Name, "${") {
 			r.issue("ERROR", "%s 点名包含环境变量占位符。", p.Ref())
@@ -209,8 +217,18 @@ func Generate(pts []points.Point, target TargetPlatform, c ExportProfile) Result
 			r.issue("ERROR", "请填写 TCP 主机和端口，例如 192.168.1.10:502")
 		}
 	case "rtu":
+		if strings.ContainsAny(c.Address, "\r\n") {
+			r.issue("ERROR", "串口地址不能包含换行。")
+		}
+		c.Address = strings.TrimSpace(c.Address)
+		if strings.HasPrefix(strings.ToLower(c.Address), "file://") {
+			c.Address = c.Address[len("file://"):]
+		}
+		if strings.Contains(c.Address, "://") {
+			r.issue("ERROR", "串口地址包含重复或不支持的协议前缀。")
+		}
 		f := c.FrameFormat
-		if strings.TrimSpace(c.Address) == "" || strings.ContainsAny(c.Address, "\r\n") || c.BaudRate < 1 || len(f) != 3 || f[0] != '8' || !strings.Contains("NEO", f[1:2]) || !strings.Contains("12", f[2:]) {
+		if strings.TrimSpace(c.Address) == "" || c.BaudRate < 1 || len(f) != 3 || f[0] != '8' || !strings.Contains("NEO", f[1:2]) || !strings.Contains("12", f[2:]) {
 			r.issue("ERROR", "请核对串口、波特率和帧格式，例如 8N1")
 		}
 	default:
@@ -241,16 +259,22 @@ func tomlScale(n float64) string {
 }
 func toml(blocks []block, c ExportProfile) []byte {
 	var b strings.Builder
+	// Reserve point names across all blocks before naming raw register fields.
+	seen := make(map[string]bool)
+	for _, part := range blocks {
+		for _, p := range part.fields {
+			seen[p.Name] = true
+		}
+	}
 	groups := []string{"", "coils", "discrete_inputs", "input_registers", "holding_registers"}
 	for _, part := range blocks {
 		fmt.Fprintf(&b, "[[inputs.modbus]]\n  name = %s\n  slave_id = %d\n  interval = %s\n  configuration_type = \"register\"\n", jsonText(c.DeviceName), c.SlaveID, jsonText(c.PollInterval))
 		if c.Mode == "tcp" {
 			fmt.Fprintf(&b, "  controller = %s\n", jsonText("tcp://"+c.Address))
 		} else {
-			addr := c.Address
-			if !strings.HasPrefix(strings.ToUpper(addr), "COM") {
-				addr = "file://" + addr
-			}
+			// The RTU handler uses a zero read deadline if timeout is omitted.
+			b.WriteString("  timeout = \"1s\"\n")
+			addr := "file://" + c.Address
 			fmt.Fprintf(&b, "  controller = %s\n  baud_rate = %d\n  data_bits = 8\n  parity = %q\n  stop_bits = %s\n", jsonText(addr), c.BaudRate, c.FrameFormat[1:2], c.FrameFormat[2:])
 		}
 		fmt.Fprintf(&b, "  %s = [\n", groups[part.area])
@@ -262,7 +286,8 @@ func toml(blocks []block, c ExportProfile) []byte {
 					continue
 				}
 				lastBit = int(p.Offset)
-				p.Type = modbus.TypeUint16
+				p.Name = unique(fmt.Sprintf("reg_%s_%d", p.Area.Prefix(), p.Offset), p.Offset, seen)
+				p.Type, p.Order, p.Scale = modbus.TypeUint16, modbus.OrderAB, 1
 			}
 			if p.Area <= modbus.AreaDiscreteInputs {
 				fmt.Fprintf(&b, "    { name = %s, address = [%d] },\n", jsonText(p.Name), p.Offset)
@@ -300,7 +325,11 @@ func toml(blocks []block, c ExportProfile) []byte {
 
 func formula(s string) bool {
 	s = strings.TrimSpace(s)
-	return len(s) > 0 && strings.ContainsAny(s[:1], "=+-@")
+	if len(s) == 0 || !strings.ContainsAny(s[:1], "=+-@") {
+		return false
+	}
+	_, err := strconv.ParseFloat(s, 64)
+	return err != nil
 }
 
 func identifier(name string) string {
@@ -352,7 +381,14 @@ func viscada(fields []points.Point) []byte {
 		if p.Type == points.TypeString {
 			kind += fmt.Sprintf("[%d]", p.Len)
 		}
-		w.Write([]string{p.Name, id, p.Area.Prefix(), strconv.Itoa(int(p.Offset)), modbus.Reference(p.Area, p.Offset), kind, string(p.Order), bit, number(p.Scale), p.Unit, access, limit(p.Min), limit(p.Max), strings.Join(enums, ";")})
+		row := []string{p.Name, id, p.Area.Prefix(), strconv.Itoa(int(p.Offset)), modbus.Reference(p.Area, p.Offset), kind, string(p.Order), bit, number(p.Scale), p.Unit, access, limit(p.Min), limit(p.Max), strings.Join(enums, ";")}
+		// Escape formula-like text in every column while preserving signed numbers.
+		for i, cell := range row {
+			if formula(cell) {
+				row[i] = "'" + cell
+			}
+		}
+		w.Write(row)
 	}
 	w.Flush()
 	return []byte(b.String())

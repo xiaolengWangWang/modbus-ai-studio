@@ -150,7 +150,7 @@ func (r *LinkHealthReport) assess() {
 	type station struct{ attempts, timeouts uint64 }
 	var stations [256]station
 	var attempts, errors, disconnects uint64
-	var checksum, jitter, exception bool
+	var checksum, jitter, exception, nonstandard bool
 	for _, s := range r.Profiles {
 		st := &stations[s.Slave]
 		st.attempts += s.Attempts
@@ -158,6 +158,7 @@ func (r *LinkHealthReport) assess() {
 		attempts += s.Attempts
 		errors += s.Attempts - s.Success
 		disconnects += s.ConnectionErrors
+		nonstandard = nonstandard || s.Nonstandard >= 3 && float64(s.Nonstandard)/float64(s.Attempts) >= 0.1
 		checksum = checksum || s.ChecksumErrors >= 3 && s.ChecksumRate >= 0.05
 		jitter = jitter || s.Samples >= 20 && s.Jitter >= 50*time.Millisecond && s.Jitter >= s.P50
 		for _, count := range s.ExceptionCodes {
@@ -198,6 +199,9 @@ func (r *LinkHealthReport) assess() {
 	}
 	if exception {
 		add("同一协议异常码频繁出现。请按异常码核对功能码、地址范围和设备状态。")
+	}
+	if nonstandard {
+		add("非标准响应频繁。请核对协议模式、响应功能码和网关转发设置。")
 	}
 	if disconnects >= 3 {
 		add("连接不稳定。请检查连接日志、网络或串口状态。")
