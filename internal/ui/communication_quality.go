@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,11 +33,11 @@ type communicationQuality struct {
 func (q *communicationQuality) observe(p modbus.Packet) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.profiler.ObservePacket(p)
 	if p.Dir == modbus.DirTX {
 		switch {
 		case p.Status == modbus.StatusConnectionError:
 			q.connection++
-			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkDisconnected, p.RTT, 0)
 		case p.Status == modbus.StatusSent && p.Slave == 0 && p.Mode != modbus.ModeTCP && p.Mode != "":
 			q.broadcasts++
 		}
@@ -50,10 +49,8 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 	switch p.Status {
 	case modbus.StatusLate:
 		q.late++
-		q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkLate, p.RTT, 0)
 	case modbus.StatusUnexpected:
 		q.unexpected++
-		q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkUnexpected, p.RTT, 0)
 	case modbus.StatusParseError:
 		q.malformed++
 	default:
@@ -64,7 +61,6 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 		switch p.Status {
 		case modbus.StatusSuccess:
 			q.success++
-			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkOK, p.RTT, 0)
 			if p.RTT > 0 {
 				q.rtt[q.next] = p.RTT
 				q.next = (q.next + 1) % len(q.rtt)
@@ -72,24 +68,14 @@ func (q *communicationQuality) observe(p modbus.Packet) {
 			}
 		case modbus.StatusTimeout:
 			q.timeout++
-			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkTimeout, p.RTT, 0)
 		case modbus.StatusCRCError:
 			q.checksum++
-			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkChecksum, p.RTT, 0)
 		case modbus.StatusException:
 			q.exception++
-			var ex *modbus.ExceptionError
-			var code byte
-			if errors.As(p.Err, &ex) && ex != nil {
-				code = byte(ex.Code)
-			}
-			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkException, p.RTT, code)
 		case modbus.StatusConnectionError:
 			q.connection++
-			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkDisconnected, p.RTT, 0)
 		case modbus.StatusNonstandard:
 			q.nonstandard++
-			q.profiler.Observe(p.Slave, byte(p.Function), diag.LinkNonstandard, p.RTT, 0)
 		case modbus.StatusCancelled:
 			q.cancelled++
 		}

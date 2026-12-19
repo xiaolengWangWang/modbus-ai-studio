@@ -9,6 +9,7 @@ const usage = `用法：modbus-cli [选项] <命令> [参数]（选项写在命�
   read <地址> <数量> · write <地址> <值> · detect · scan [起始 结束] [地址] · raw <PDU>
   probe [auto|single|quick] <地址> <数量> · -points 点表 probe points|each
   -points 点表 points · get [点名…] · set <点名> <值> · manual · version
+  health 快照.json · checklist 快照.json [较早快照.json] · -points 点表 export telegraf|viscada|nodered
 运行 modbus-cli manual 查看完整说明。
 
 选项：
@@ -53,6 +54,13 @@ modbus-cli 是命令行的 Modbus 主站，和桌面版用同一套通信核心�
                         写入后在 0、200、1000 ms 回读，判断通过、未生效、被改回还是值不符
                         寄存器里的位点（点表地址写 4x0001#3、40001#3 或 40001.3，类型 BOOL）读出 0 / 1；
                         set 先读整个寄存器，只改这一位，用 FC06 写回；点名重复时可以写地址 40001#3
+  health 快照.json      查看 get -snapshot 保存的请求统计、按站号和功能码汇总的链路评级及 RTT
+  checklist 快照.json [较早快照.json]
+                        按快照采集结束时间只读点检。-warn-zero 提示零值；提供同设备旧快照时比较死值。
+                        -report 文件.html、.md 或 .csv 保存报告。有失败点时退出码 1，预警不算失败。
+  export telegraf|viscada|nodered
+                        按 -points 离线导出；TCP 用 -target，串口 RTU 用 -port，viSCADA 无需连接参数。
+                        -out 写入新文件，不覆盖已有文件。预警输出到标准错误。-json 返回预检及内容或路径。
   manual                打印本说明
   version               打印版本号
 
@@ -115,6 +123,10 @@ JSON 输出（-json）
   modbus-cli -target 192.168.1.100:502 -timeout 3s -json probe single 40001 50
   modbus-cli -target 192.168.1.100:502 -points 点表.xlsx -report 检测报告.md probe each
   modbus-cli -points 点表.xlsx points
+  modbus-cli -target 192.168.1.100:502 -points 点表.xlsx -snapshot 当前.json get
+  modbus-cli health 当前.json
+  modbus-cli -report 点检.html checklist 当前.json
+  modbus-cli -points 点表.xlsx -port COM3 -out 采集.conf export telegraf
   modbus-cli -target 192.168.1.100:502 -points 点表.xlsx -json get 二次供温 二次回温
   modbus-cli -target 192.168.1.100:502 -points 点表.xlsx set 温差设定 16
   modbus-cli -port /dev/ttyUSB0 -baud 9600 -trace read 40001 10

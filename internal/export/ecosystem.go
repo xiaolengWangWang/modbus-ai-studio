@@ -470,3 +470,25 @@ func flow(blocks []block, c ExportProfile, interval time.Duration) []byte {
 	data, _ := json.MarshalIndent(nodes, "", "  ")
 	return data
 }
+
+// GenerateExplicit enforces the same user choices as the desktop form before
+// Generate applies its legacy defaults. CSV does not require a connection.
+func GenerateExplicit(pts []points.Point, target TargetPlatform, c ExportProfile) Result {
+	if target != ViSCADA {
+		r := Result{}
+		if c.Mode != "tcp" && c.Mode != "rtu" {
+			r.issue("ERROR", "请明确选择 TCP 或 RTU 并核对目标地址。")
+		}
+		if c.SlaveID < 1 || c.SlaveID > 247 {
+			r.issue("ERROR", "站号应为 1–247")
+		}
+		if c.Mode == "rtu" && (c.BaudRate <= 0 || c.FrameFormat == "") {
+			r.issue("ERROR", "请填写波特率和帧格式")
+		}
+		if r.Blocked() {
+			r.Issues = append(r.Issues, Preflight(pts, target)...)
+			return r
+		}
+	}
+	return Generate(pts, target, c)
+}

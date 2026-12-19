@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"modbus-ai-studio/internal/diag"
 	"modbus-ai-studio/internal/diagnose"
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/recorder"
@@ -117,6 +118,7 @@ type device struct {
 	ctx           context.Context // 本次连接，断开时结束（含重连和模拟器）
 	cancel        context.CancelFunc
 	netErr        error             // 最近一次连接错误的原始错误（客户端返回的错误只留了文字），用来判断断开方式
+	health        *diag.LinkProfiler
 	evidence      diagnose.Evidence // 本次连接的通信证据：晚到响应的延迟、别的主站的响应，出错分析用
 }
 
@@ -180,6 +182,7 @@ func (d *device) connect(cfg ConnConfig) error {
 	}
 	d.mu.Lock()
 	d.cfg, d.mode, d.target, d.session, d.ctx, d.cancel = cfg, mode, target, session, ctx, cancel
+	d.health = new(diag.LinkProfiler)
 	d.state, d.err, d.since = stateConnecting, "", time.Now()
 	d.mu.Unlock()
 	d.lifecycle.Unlock()
@@ -234,6 +237,7 @@ func (d *device) dial(ctx, owner context.Context) (c *modbus.Client, local, remo
 		return nil, "", "", context.Canceled
 	}
 	cfg, mode, target, session := d.cfg, d.mode, d.target, d.session
+	health := d.health
 	d.mu.Unlock()
 	timeout := time.Duration(cfg.TimeoutMs) * time.Millisecond
 	capture := d.captureSession(mode, session)
@@ -260,6 +264,9 @@ func (d *device) dial(ctx, owner context.Context) (c *modbus.Client, local, remo
 				d.netErr = p.Err
 			}
 			d.mu.Unlock()
+		}
+		if health != nil {
+			health.ObservePacket(p)
 		}
 		d.evidence.Observe(p)
 		d.s.packets.add(p)
@@ -354,6 +361,7 @@ func (d *device) disconnectLocked() {
 	d.s.stopProbe()
 	d.mu.Lock()
 	client, cancel, session, state := d.client, d.cancel, d.session, d.state
+	d.health = nil
 	d.client, d.cancel, d.session, d.state, d.err, d.since = nil, nil, 0, stateDisconnected, "", time.Now()
 	d.mu.Unlock()
 	if cancel == nil {

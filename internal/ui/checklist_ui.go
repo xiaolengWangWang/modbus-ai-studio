@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/diag"
-	"modbus-ai-studio/internal/modbus"
 )
 
 func (ws *Workspace) checklistSamples(all bool) ([]diag.ChecklistSample, string) {
@@ -158,27 +156,6 @@ func (ws *Workspace) showChecklist() {
 	d.Show()
 }
 
-// Never treat repeated views of the same cached sample as a dead value.
 func markUnchanged(next, prev []diag.ChecklistSample) {
-	type key struct {
-		window string
-		point  diag.PointKey
-	}
-	last := make(map[key]diag.ChecklistSample, len(prev))
-	for _, s := range prev {
-		last[key{s.Window, s.Point.Key}] = s
-	}
-	for i, s := range next {
-		old, ok := last[key{s.Window, s.Point.Key}]
-		next[i].Unchanged = false
-		if !ok || old.Point.Quality != "ok" || s.Point.Quality != "ok" || old.LastOK.IsZero() || !s.LastOK.After(old.LastOK) || old.Point.DataType != s.Point.DataType {
-			continue
-		}
-		// A register bit shares its raw word with unrelated signals.
-		if s.Point.DataType == string(modbus.TypeBool) && old.Point.HasNumeric && s.Point.HasNumeric {
-			next[i].Unchanged = old.Point.NumericValue == s.Point.NumericValue
-			continue
-		}
-		next[i].Unchanged = old.Point.ScaledText == s.Point.ScaledText && len(s.Point.RawRegs) > 0 && slices.Equal(old.Point.RawRegs, s.Point.RawRegs)
-	}
+	diag.MarkUnchanged(next, prev)
 }

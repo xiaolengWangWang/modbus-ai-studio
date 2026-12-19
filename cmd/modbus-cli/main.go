@@ -37,8 +37,8 @@ var (
 	typ         = flag.String("type", "uint16", "寄存器的数据类型：int16、uint16、int32、uint32、float32、int64、uint64、float64")
 	order       = flag.String("order", "", "字节序：AB、BA、ABCD、CDAB、BADC、DCBA，64 位还可写 ABCDEFGH、GHEFCDAB、BADCFEHG、HGFEDCBA\n（默认标准大端；64 位写 32 位的名字时按同样规则换算，CDAB 即 GHEFCDAB）")
 	scale       = flag.Float64("scale", 1, "工程值 = 原始值 × scale")
-	pointsFile  = flag.String("points", "", "点表文件（CSV 或 xlsx，本程序的点表或平台导出的设备属性表），points、get、set 命令用")
-	reportFile  = flag.String("report", "", "probe 检测完把报告写到这个 .md 文件，同目录另存同名的 JSONL 明细和 CSV 失败清单")
+	pointsFile  = flag.String("points", "", "点表文件（CSV 或 xlsx，本程序的点表或平台导出的设备属性表），points、get、set、export 命令用")
+	reportFile  = flag.String("report", "", "checklist 报告（.md/.html/.csv）或 probe 报告（.md，另存 JSONL 和 CSV）")
 	reportNote  = flag.String("report-note", "", "写进检测报告的实际设备备注（例如经过 DTU 转发时设备真正的地址），只是备注，不用于连接")
 	jsonOut     = flag.Bool("json", false, "结果按 JSON 打印到标准输出（一个对象，ok 表示是否成功），方便脚本和 AI 解析")
 	trace       = flag.Bool("trace", false, "把收发报文打印到标准错误")
@@ -185,6 +185,12 @@ func runCLI() (status int) {
 		runScan(ctx, rest)
 	case cmd == "raw" && len(rest) > 0:
 		runRaw(ctx, strings.Join(rest, ""))
+	case cmd == "health" && len(rest) == 1:
+		runHealth(rest[0])
+	case cmd == "checklist" && (len(rest) == 1 || len(rest) == 2):
+		runChecklist(rest)
+	case cmd == "export" && len(rest) == 1:
+		runExport(rest[0])
 	case cmd == "points" && len(rest) == 0:
 		runPoints()
 	case cmd == "get":

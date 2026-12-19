@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"modbus-ai-studio/internal/control"
+	"modbus-ai-studio/internal/diag"
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/points"
 )
@@ -157,7 +158,16 @@ func runGet(ctx context.Context, names []string) {
 			selected = append(selected, findPoint(t, n))
 		}
 	}
-	c := connect(ctx, 1)
+	if *slave > 255 {
+		fail("站号应为 0–255")
+	}
+	var profiler diag.LinkProfiler
+	var observe []func(modbus.Packet)
+	if *snapshotPath != "" {
+		observe = append(observe, profiler.ObservePacket)
+	}
+	var samples []diag.ChecklistSample
+	c := connect(ctx, 1, observe...)
 	defer c.Close()
 	start := time.Now()
 	res := getResult{OK: true, Mode: modeName(c.Mode()), Slave: *slave}
@@ -165,6 +175,7 @@ func runGet(ctx context.Context, names []string) {
 	for _, r := range points.Ranges(selected) {
 		rq := modbus.Request{Slave: byte(*slave), Function: r.Area.ReadFunction(), Address: r.Start, Quantity: uint16(r.Count)}
 		resp, err := c.Do(ctx, rq)
+		at := time.Now().UTC()
 		for _, p := range selected {
 			if p.Area != r.Area || p.Offset < r.Start || int(p.Offset)+p.Regs() > int(r.Start)+r.Count {
 				continue
@@ -172,6 +183,9 @@ func runGet(ctx context.Context, names []string) {
 			v := pointValue{Name: p.Name, Address: p.Ref(), Unit: p.Unit}
 			if err != nil {
 				v.Error = describe(rq, err)
+				if *snapshotPath != "" {
+					samples = append(samples, diag.CachedPoint("get", rq.Slave, p, nil, time.Time{}, 0, v.Error))
+				}
 				res.OK = false
 				got[p.Key()] = v
 				continue
@@ -188,6 +202,9 @@ func runGet(ctx context.Context, names []string) {
 				for _, x := range regs {
 					v.Registers = append(v.Registers, fmt.Sprintf("%04X", x))
 				}
+			}
+			if *snapshotPath != "" {
+				samples = append(samples, diag.CachedPoint("get", rq.Slave, p, regs, at, 0, ""))
 			}
 			text, plausible, derr := p.Text(regs)
 			switch {
@@ -208,6 +225,9 @@ func runGet(ctx context.Context, names []string) {
 		res.Values = append(res.Values, got[p.Key()])
 	}
 	res.ElapsedMS = time.Since(start).Milliseconds()
+	if *snapshotPath != "" {
+		saveReadSnapshot(samples, profiler.Snapshot())
+	}
 	if !res.OK {
 		res.Error = "有点没读出来，见各点的 error"
 	}

@@ -97,6 +97,7 @@ type table struct {
 	fails    int
 	lastFail string // 同一种错误连续出现只记一次日志
 	rows     []RowView
+	cache    pollCache
 }
 
 var dataTypes = []modbus.DataType{modbus.TypeUint16, modbus.TypeInt16, modbus.TypeUint32, modbus.TypeInt32,
@@ -258,7 +259,9 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	t.mu.Lock()
 	paused := t.paused
 	t.mu.Unlock()
-	c := s.dev.current()
+	s.dev.mu.Lock()
+	c, owner := s.dev.client, s.dev.ctx
+	s.dev.mu.Unlock()
 	probing, scanning := s.probing(), s.scanning()
 	if paused || probing || scanning || c == nil {
 		status := "offline" // 连接的原因在顶部状态和日志里
@@ -299,6 +302,7 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	t.mu.Lock()
 	t.polls++
 	t.updated = time.Now()
+	t.cache.record(owner, resp, t.updated, errText)
 	var logKind, logDetail string
 	if err != nil {
 		t.fails++
