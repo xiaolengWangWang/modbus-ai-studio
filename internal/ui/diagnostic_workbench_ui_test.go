@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"image/color"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"modbus-ai-studio/internal/diag"
+	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/recorder"
 )
 
 func TestChangeHighlightAdapterDecayAndPalette(t *testing.T) {
@@ -289,5 +292,134 @@ func TestWorkspaceDiagnosticWorkbenchPresetsAndHighlightWiring(t *testing.T) {
 	}
 	if inspectDockVisible || inspectActive {
 		t.Fatalf("expected inspect preset to hide dock and pause workbench, got dockVisible=%v active=%v", inspectDockVisible, inspectActive)
+	}
+}
+
+func TestDiagnosticWorkbenchPacketContextAndAIBundle(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+
+	prevRec := currentRecorder()
+	defer SetRecorder(prevRec, "", nil)
+	SetRecorder(nil, "", nil)
+
+	t0 := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+
+	// 1. In-memory packet ring fallback (±5 frames).
+	var (
+		ringBundle  diag.DiagnosticBundle
+		ringFrames  string
+		ringContext string
+		itemPktID   int64
+	)
+	locked(func() {
+		w := ws.addWindow(defaultDef())
+		w.mu.Lock()
+		w.regs = []uint16{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000}
+		w.lastOK = t0
+		w.mu.Unlock()
+
+		ws.ring.mu.Lock()
+		for i := 1; i <= 15; i++ {
+			ws.ring.buf[ws.ring.n%len(ws.ring.buf)] = modbus.Packet{
+				Time:      t0.Add(time.Duration(i) * 50 * time.Millisecond),
+				RequestID: uint64(500 + i),
+				Dir:       modbus.DirTX,
+				Mode:      modbus.ModeTCP,
+				Slave:     w.def.Slave,
+				Function:  w.def.Function,
+				Address:   w.def.Start,
+				Count:     uint16(w.def.Qty),
+				Raw:       []byte{0x00, byte(i), 0x00, 0x00, 0x00, 0x06, w.def.Slave, byte(w.def.Function), 0x00, 0x00, 0x00, 0x0A},
+				Status:    modbus.StatusSent,
+			}
+			ws.ring.n++
+		}
+		ws.ring.mu.Unlock()
+
+		items, _, _ := w.diagnosticItems()
+		itemPktID = items[0].PacketID
+		target := items[0]
+		target.PacketID = 508
+		ringBundle = ws.buildDiagnosticBundle(w, nil, target, nil, t0.Add(time.Second))
+		ws.diagPanel.SetBundle(ringBundle)
+		ringFrames = ws.diagPanel.framesLbl.Text
+		ringContext = ws.diagPanel.FormattedContext()
+	})
+
+	if itemPktID != 515 {
+		t.Fatalf("expected latest ring request id 515 on diagnostic item, got %d", itemPktID)
+	}
+	if len(ringBundle.ContextFrames) != 11 {
+		t.Fatalf("expected 11 ring context frames (±5 around 508), got %d", len(ringBundle.ContextFrames))
+	}
+	if ringBundle.ContextFrames[0].ID != 503 || ringBundle.ContextFrames[5].ID != 508 || ringBundle.ContextFrames[10].ID != 513 {
+		t.Fatalf("unexpected ring context frame range: first=%d mid=%d last=%d", ringBundle.ContextFrames[0].ID, ringBundle.ContextFrames[5].ID, ringBundle.ContextFrames[10].ID)
+	}
+	if ringBundle.PacketLookup == "" || !strings.Contains(ringFrames, ringBundle.PacketLookup) {
+		t.Fatalf("expected frames label to contain packet lookup %q, got %q", ringBundle.PacketLookup, ringFrames)
+	}
+	if !strings.Contains(ringContext, "00 08 00 00") {
+		t.Fatalf("expected formatted context to render anchor packet hex, got %q", ringContext)
+	}
+
+	// 2. SQLite recorder ±5 context drilldown takes precedence when recorder is active.
+	dbPath := filepath.Join(t.TempDir(), "diag_context.db")
+	rec, err := recorder.Open(dbPath)
+	if err != nil {
+		t.Fatalf("recorder.Open failed: %v", err)
+	}
+
+	sid, err := rec.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
+	if err != nil {
+		t.Fatalf("recorder.StartSession failed: %v", err)
+	}
+	for i := 1; i <= 15; i++ {
+		if err := rec.Record(sid, modbus.Packet{
+			Time:      t0.Add(time.Duration(i) * 100 * time.Millisecond),
+			RequestID: uint64(800 + i),
+			Dir:       modbus.DirRX,
+			Mode:      modbus.ModeTCP,
+			Slave:     1,
+			Function:  3,
+			Address:   0,
+			Count:     10,
+			Raw:       []byte{0x00, byte(0xA0 + i), 0x00, 0x00, 0x00, 0x05, 0x01, 0x03, 0x02, 0x00, byte(i)},
+			Status:    modbus.StatusSuccess,
+			RTT:       8 * time.Millisecond,
+		}); err != nil {
+			t.Fatalf("recorder.Record[%d] failed: %v", i, err)
+		}
+	}
+	if err := rec.Close(); err != nil {
+		t.Fatalf("recorder.Close failed: %v", err)
+	}
+
+	rec, err = recorder.Open(dbPath)
+	if err != nil {
+		t.Fatalf("recorder re-Open failed: %v", err)
+	}
+	defer rec.Close()
+
+	SetRecorder(rec, dbPath, nil)
+	ws.recID.Store(sid)
+
+	var sqlBundle diag.DiagnosticBundle
+	locked(func() {
+		w := ws.current()
+		sqlBundle = ws.buildDiagnosticBundle(w, nil, diag.SnapshotItem{
+			Key:        diag.PointKey{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"},
+			DataType:   "UINT16",
+			ScaledText: "42",
+			Quality:    "ok",
+			PacketID:   808,
+		}, nil, t0.Add(2*time.Second))
+	})
+
+	if len(sqlBundle.ContextFrames) != 11 {
+		t.Fatalf("expected 11 SQLite context frames (±5 around req 808), got %d", len(sqlBundle.ContextFrames))
+	}
+	prompt := sqlBundle.FormatPromptContext()
+	if !strings.Contains(prompt, "00 A8 00 00") {
+		t.Fatalf("expected AI bundle prompt context to include SQLite anchor frame hex, got:\n%s", prompt)
 	}
 }

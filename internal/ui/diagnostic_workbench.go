@@ -34,6 +34,7 @@ func (w *readWindow) diagnosticItems() ([]diag.SnapshotItem, time.Time, error) {
 	}
 	d := w.def
 	area := diagAreaName(d.area())
+	packetID := w.latestDiagnosticPacketID(fault)
 	items := make([]diag.SnapshotItem, 0, d.Qty)
 	for i := 0; i < d.Qty; i++ {
 		f := w.valueFormat(i)
@@ -51,7 +52,15 @@ func (w *readWindow) diagnosticItems() ([]diag.SnapshotItem, time.Time, error) {
 				p = found
 			}
 		}
-		item := diag.SnapshotItem{Key: diag.PointKey{SlaveID: d.Slave, Area: area, Offset: off, Name: strings.TrimSpace(p.Name)}, DataType: string(p.Type), Endian: string(p.Order), Scale: p.Scale, Unit: p.Unit, Quality: quality}
+		item := diag.SnapshotItem{
+			Key:      diag.PointKey{SlaveID: d.Slave, Area: area, Offset: off, Name: strings.TrimSpace(p.Name)},
+			DataType: string(p.Type),
+			Endian:   string(p.Order),
+			Scale:    p.Scale,
+			Unit:     p.Unit,
+			Quality:  quality,
+			PacketID: packetID,
+		}
 		if end := i + p.Regs(); end <= len(regs) {
 			item.RawRegs = regs[i:end:end]
 			text, _, err := p.Text(item.RawRegs)
@@ -68,6 +77,141 @@ func (w *readWindow) diagnosticItems() ([]diag.SnapshotItem, time.Time, error) {
 		items = append(items, item)
 	}
 	return items, last, fault
+}
+
+func (w *readWindow) latestDiagnosticPacketID(fault error) int64 {
+	if w == nil {
+		return 0
+	}
+	if fault != nil {
+		w.mu.Lock()
+		reqID := w.failedRequest.RequestID
+		w.mu.Unlock()
+		if reqID > 0 {
+			return int64(reqID)
+		}
+	}
+	if w.ws == nil {
+		return 0
+	}
+	d := w.def
+	w.ws.ring.mu.Lock()
+	defer w.ws.ring.mu.Unlock()
+	if w.ws.ring.n == 0 {
+		return 0
+	}
+	total := len(w.ws.ring.buf)
+	count := w.ws.ring.n
+	if count > total {
+		count = total
+	}
+	for i := count - 1; i >= 0; i-- {
+		idx := (w.ws.ring.n - count + i) % total
+		p := w.ws.ring.buf[idx]
+		if p.RequestID > 0 && p.Slave == d.Slave && p.Function == d.Function {
+			return int64(p.RequestID)
+		}
+	}
+	return 0
+}
+
+func (ws *Workspace) diagnosticPacketProvider() diag.PacketContextProvider {
+	return diag.PacketContextFunc(func(packetID int64, radius int) ([]diag.PacketFrame, error) {
+		if packetID <= 0 {
+			return nil, nil
+		}
+		if radius <= 0 {
+			radius = 5
+		}
+		if rec := currentRecorder(); rec != nil {
+			pkts, err := rec.ContextAroundPacket(packetID, radius)
+			if err != nil || len(pkts) == 0 {
+				pkts, err = rec.ContextAroundRequest(ws.recID.Load(), uint64(packetID), radius)
+			}
+			if err == nil && len(pkts) > 0 {
+				frames := make([]diag.PacketFrame, 0, len(pkts))
+				for _, cp := range pkts {
+					frames = append(frames, diagnosticPacketFrame(cp.ID, cp.Packet))
+				}
+				return frames, nil
+			}
+		}
+		if frames := ws.ringContextAroundRequest(uint64(packetID), radius); len(frames) > 0 {
+			return frames, nil
+		}
+		return nil, nil
+	})
+}
+
+func (ws *Workspace) ringContextAroundRequest(requestID uint64, radius int) []diag.PacketFrame {
+	if ws == nil || requestID == 0 {
+		return nil
+	}
+	if radius <= 0 {
+		radius = 5
+	}
+	ws.ring.mu.Lock()
+	defer ws.ring.mu.Unlock()
+
+	if ws.ring.n == 0 {
+		return nil
+	}
+	total := len(ws.ring.buf)
+	count := ws.ring.n
+	if count > total {
+		count = total
+	}
+	ordered := make([]modbus.Packet, count)
+	start := ws.ring.n - count
+	anchor := -1
+	for i := 0; i < count; i++ {
+		p := ws.ring.buf[(start+i)%total]
+		ordered[i] = p
+		if p.RequestID == requestID {
+			anchor = i
+		}
+	}
+	if anchor < 0 {
+		return nil
+	}
+	lo := anchor - radius
+	if lo < 0 {
+		lo = 0
+	}
+	hi := anchor + radius + 1
+	if hi > len(ordered) {
+		hi = len(ordered)
+	}
+	frames := make([]diag.PacketFrame, 0, hi-lo)
+	for _, p := range ordered[lo:hi] {
+		frames = append(frames, diagnosticPacketFrame(int64(p.RequestID), p))
+	}
+	return frames
+}
+
+func diagnosticPacketFrame(id int64, p modbus.Packet) diag.PacketFrame {
+	if id <= 0 && p.RequestID > 0 {
+		id = int64(p.RequestID)
+	}
+	summary := fmt.Sprintf("站号 %d · FC%02d · 地址 %d × %d", p.Slave, p.Function, p.Address, p.Count)
+	if p.Status != "" {
+		summary += " · " + string(p.Status)
+	}
+	if p.RTT > 0 {
+		summary += fmt.Sprintf(" · %dms", p.RTT.Milliseconds())
+	}
+	var errText string
+	if p.Err != nil {
+		errText = strings.TrimSpace(p.Err.Error())
+	}
+	return diag.PacketFrame{
+		ID:        id,
+		Timestamp: p.Time,
+		Direction: string(p.Dir),
+		RawHex:    frameText(p.Mode, p.Raw),
+		Summary:   summary,
+		ErrText:   errText,
+	}
 }
 
 func (ws *Workspace) openDiagnosticWorkbench() {
@@ -123,7 +267,14 @@ func (ws *Workspace) openDiagnosticWorkbench() {
 				}
 			}
 		}
-		b := diag.BuildDiagnosticBundle(diag.BundleBuildInput{Point: *row.Right, Tracker: tracker, RuleInput: in, GeneratedAt: latest.CreatedAt})
+		b := diag.BuildDiagnosticBundle(diag.BundleBuildInput{
+			Point:         *row.Right,
+			Tracker:       tracker,
+			RuleInput:     in,
+			ContextRadius: 5,
+			Packets:       ws.diagnosticPacketProvider(),
+			GeneratedAt:   latest.CreatedAt,
+		})
 		report.SetText(b.FormatPromptContext())
 		details.ScrollToTop()
 	}
@@ -307,10 +458,12 @@ func (ws *Workspace) buildDiagnosticBundle(w *readWindow, prev *diag.SnapshotIte
 		tracker = ws.highlight.Tracker()
 	}
 	return diag.BuildDiagnosticBundle(diag.BundleBuildInput{
-		Point:       curr,
-		Tracker:     tracker,
-		RuleInput:   in,
-		GeneratedAt: at,
+		Point:         curr,
+		Tracker:       tracker,
+		RuleInput:     in,
+		ContextRadius: 5,
+		Packets:       ws.diagnosticPacketProvider(),
+		GeneratedAt:   at,
 	})
 }
 
