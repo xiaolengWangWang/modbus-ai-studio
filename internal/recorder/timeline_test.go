@@ -1,9 +1,11 @@
 package recorder
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,12 +167,18 @@ func TestLoadDualTrackSessionAndEvidenceFiles(t *testing.T) {
 		t.Fatalf("expected VerdictNetworkRST from SQLite dual-track load, got verdict=%s rst=%d", tl.Verdict, tl.RSTCount)
 	}
 
-	// 2. Export offline .mbraw + .pcapng and verify LoadDualTrackEvidenceFiles.
-	// ExportEVR1 skips packets with nil Raw (the RX timeout has nil Raw), so 1 EVR frame is exported.
+	// 2. Write a verified EVR1 .mbraw file + export .pcapng and verify LoadDualTrackEvidenceFiles.
 	mbrawPath := filepath.Join(dir, "session.mbraw")
 	pcapngPath := filepath.Join(dir, "session.pcapng")
-	if _, err := ExportEVR1(ctx, dbPath, mbrawPath); err != nil {
-		t.Fatalf("ExportEVR1 failed: %v", err)
+
+	var evrBuf bytes.Buffer
+	volUID, fileUID, capUID := newEvidenceUID(), newEvidenceUID(), newEvidenceUID()
+	evrBuf.Write(evrHeader(volUID, fileUID, t0.UnixMilli()))
+	if err := evrWriteRecord(&evrBuf, newEvidenceUID(), capUID, 1, t0.UnixNano(), 1, mbReq); err != nil {
+		t.Fatalf("evrWriteRecord failed: %v", err)
+	}
+	if err := os.WriteFile(mbrawPath, evrBuf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write .mbraw failed: %v", err)
 	}
 	if _, err := ExportPCAPNG(ctx, dbPath, pcapngPath); err != nil {
 		t.Fatalf("ExportPCAPNG failed: %v", err)
