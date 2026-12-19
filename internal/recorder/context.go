@@ -72,19 +72,19 @@ func (r *Recorder) ContextAroundRequest(sessionID int64, requestID uint64, radiu
 		return nil, errors.New("recorder database is closed")
 	}
 
-	src := packetSource(db)
-	var (
-		packetID int64
-		err      error
-	)
+	source, err := packetSource(db)
+	if err != nil {
+		return nil, err
+	}
+	var packetID int64
 	if sessionID > 0 {
 		err = db.QueryRow(
-			"SELECT id FROM "+src+" WHERE session_id = ? AND request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
+			"SELECT id FROM "+source+" WHERE session_id = ? AND request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
 			sessionID, int64(requestID),
 		).Scan(&packetID)
 	} else {
 		err = db.QueryRow(
-			"SELECT id FROM "+src+" WHERE request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
+			"SELECT id FROM "+source+" WHERE request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
 			int64(requestID),
 		).Scan(&packetID)
 	}
@@ -98,11 +98,14 @@ func (r *Recorder) ContextAroundRequest(sessionID int64, requestID uint64, radiu
 }
 
 func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, radius int) ([]ContextPacket, error) {
-	src := packetSource(db)
+	source, err := packetSource(db)
+	if err != nil {
+		return nil, err
+	}
 
 	var sessionID, anchorTime int64
-	err := db.QueryRow(
-		"SELECT session_id, time FROM "+src+" WHERE id = ? ORDER BY is_control ASC LIMIT 1",
+	err = db.QueryRow(
+		"SELECT session_id, time FROM "+source+" WHERE id = ? ORDER BY is_control ASC LIMIT 1",
 		packetID,
 	).Scan(&sessionID, &anchorTime)
 	if err != nil {
@@ -112,23 +115,29 @@ func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, radius 
 		return nil, err
 	}
 
-	cols := databaseColumns(db, "packets")
-	rawCodecExpr := "''"
-	if cols["raw_codec"] {
-		rawCodecExpr = "COALESCE(raw_codec, '')"
+	columns, err := databaseColumns(db, "packets")
+	if err != nil {
+		return nil, err
 	}
-	selectCols := "id, session_id, time, request_id, direction, protocol, slave, tx_id, function, address, count, raw, status, rtt_us, error, " + rawCodecExpr
+	connection, codec := "''", "0"
+	if columns["connection_id"] {
+		connection = "connection_id"
+	}
+	if columns["raw_codec"] {
+		codec = "raw_codec"
+	}
+	selectCols := "id, session_id, time, request_id, direction, protocol, slave, tx_id, function, address, count, raw, status, rtt_us, error, " + connection + ", " + codec + ", is_control"
 
 	beforeRows, err := db.Query(
-		"SELECT "+selectCols+" FROM "+src+
+		"SELECT "+selectCols+" FROM "+source+
 			" WHERE session_id = ? AND (time < ? OR (time = ? AND id <= ?))"+
-			" ORDER BY time DESC, id DESC LIMIT ?",
+			" ORDER BY time DESC, id DESC, is_control DESC LIMIT ?",
 		sessionID, anchorTime, anchorTime, packetID, radius+1,
 	)
 	if err != nil {
 		return nil, err
 	}
-	before, err := scanContextPackets(beforeRows)
+	before, err := scanContextPackets(beforeRows, sessionID)
 	beforeRows.Close()
 	if err != nil {
 		return nil, err
@@ -138,15 +147,15 @@ func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, radius 
 	}
 
 	afterRows, err := db.Query(
-		"SELECT "+selectCols+" FROM "+src+
+		"SELECT "+selectCols+" FROM "+source+
 			" WHERE session_id = ? AND (time > ? OR (time = ? AND id > ?))"+
-			" ORDER BY time ASC, id ASC LIMIT ?",
+			" ORDER BY time ASC, id ASC, is_control ASC LIMIT ?",
 		sessionID, anchorTime, anchorTime, packetID, radius,
 	)
 	if err != nil {
 		return nil, err
 	}
-	after, err := scanContextPackets(afterRows)
+	after, err := scanContextPackets(afterRows, sessionID)
 	afterRows.Close()
 	if err != nil {
 		return nil, err
@@ -158,48 +167,36 @@ func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, radius 
 	return out, nil
 }
 
-func scanContextPackets(rows *sql.Rows) ([]ContextPacket, error) {
+func scanContextPackets(rows *sql.Rows, sessionID int64) ([]ContextPacket, error) {
 	var out []ContextPacket
 	for rows.Next() {
 		var (
-			cp    ContextPacket
-			t     int64
-			reqID int64
-			dir   string
-			proto string
-			slave int
-			txID  int
-			fn    int
-			addr  int
-			cnt   int
-			raw   []byte
-			stat  string
-			rtt   int64
-			errS  string
-			codec string
+			cp   ContextPacket
+			p    modbus.Packet
+			t    int64
+			rtt  int64
+			fn   byte
+			c    int
+			errS sql.NullString
 		)
 		if err := rows.Scan(
-			&cp.ID, &cp.SessionID, &t, &reqID, &dir, &proto,
-			&slave, &txID, &fn, &addr, &cnt, &raw, &stat, &rtt, &errS, &codec,
+			&cp.ID, &cp.SessionID, &t, &p.RequestID, &p.Dir, &p.Mode,
+			&p.Slave, &p.TxID, &fn, &p.Address, &p.Count, &p.Raw,
+			&p.Status, &rtt, &errS, &p.ConnectionID, &c, &p.ControlCommand,
 		); err != nil {
 			return nil, err
 		}
-		p := modbus.Packet{
-			Time:      time.UnixMicro(t),
-			RequestID: uint64(reqID),
-			Direction: dir,
-			Mode:      modbus.Mode(proto),
-			Slave:     byte(slave),
-			TxID:      uint16(txID),
-			Function:  modbus.FunctionCode(fn),
-			Address:   uint16(addr),
-			Count:     uint16(cnt),
-			Raw:       raw,
-			Status:    stat,
-			RTT:       time.Duration(rtt) * time.Microsecond,
-			Error:     errS,
+		p.Function = modbus.FunctionCode(fn)
+		raw, err := decodePacket(p, c)
+		if err != nil {
+			return nil, fmt.Errorf("读取会话 %d 的报文：%w", sessionID, err)
 		}
-		p = decodePacket(p, codec)
+		p.Raw = raw
+		p.Time = time.UnixMicro(t)
+		p.RTT = time.Duration(rtt) * time.Microsecond
+		if errS.Valid {
+			p.Err = errors.New(errS.String)
+		}
 		cp.Packet = p
 		out = append(out, cp)
 	}

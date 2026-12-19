@@ -322,14 +322,14 @@ func TestDiagnosticWorkbenchPacketContextAndAIBundle(t *testing.T) {
 			ws.ring.buf[ws.ring.n%len(ws.ring.buf)] = modbus.Packet{
 				Time:      t0.Add(time.Duration(i) * 50 * time.Millisecond),
 				RequestID: uint64(500 + i),
-				Direction: "TX",
+				Dir:       modbus.DirTX,
 				Mode:      modbus.ModeTCP,
 				Slave:     w.def.Slave,
 				Function:  w.def.Function,
 				Address:   w.def.Start,
 				Count:     uint16(w.def.Qty),
 				Raw:       []byte{0x00, byte(i), 0x00, 0x00, 0x00, 0x06, w.def.Slave, byte(w.def.Function), 0x00, 0x00, 0x00, 0x0A},
-				Status:    "ok",
+				Status:    modbus.StatusSent,
 			}
 			ws.ring.n++
 		}
@@ -363,28 +363,37 @@ func TestDiagnosticWorkbenchPacketContextAndAIBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recorder.Open failed: %v", err)
 	}
-	defer rec.Close()
 
-	sid, err := rec.Start("diag-ctx", modbus.ModeTCP, "127.0.0.1:502")
+	sid, err := rec.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
 	if err != nil {
-		t.Fatalf("recorder.Start failed: %v", err)
+		t.Fatalf("recorder.StartSession failed: %v", err)
 	}
 	for i := 1; i <= 15; i++ {
-		rec.Record(sid, modbus.Packet{
+		if err := rec.Record(sid, modbus.Packet{
 			Time:      t0.Add(time.Duration(i) * 100 * time.Millisecond),
 			RequestID: uint64(800 + i),
-			Direction: "RX",
+			Dir:       modbus.DirRX,
 			Mode:      modbus.ModeTCP,
 			Slave:     1,
-			Function:  modbus.FuncReadHoldingRegisters,
+			Function:  3,
 			Address:   0,
 			Count:     10,
 			Raw:       []byte{0x00, byte(0xA0 + i), 0x00, 0x00, 0x00, 0x05, 0x01, 0x03, 0x02, 0x00, byte(i)},
-			Status:    "ok",
+			Status:    modbus.StatusSuccess,
 			RTT:       8 * time.Millisecond,
-		})
+		}); err != nil {
+			t.Fatalf("recorder.Record[%d] failed: %v", i, err)
+		}
 	}
-	rec.Flush()
+	if err := rec.Close(); err != nil {
+		t.Fatalf("recorder.Close failed: %v", err)
+	}
+
+	rec, err = recorder.Open(dbPath)
+	if err != nil {
+		t.Fatalf("recorder re-Open failed: %v", err)
+	}
+	defer rec.Close()
 
 	SetRecorder(rec, dbPath, nil)
 	ws.recID.Store(sid)

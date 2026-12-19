@@ -195,18 +195,22 @@ func diagnosticPacketFrame(id int64, p modbus.Packet) diag.PacketFrame {
 	}
 	summary := fmt.Sprintf("站号 %d · FC%02d · 地址 %d × %d", p.Slave, p.Function, p.Address, p.Count)
 	if p.Status != "" {
-		summary += " · " + p.Status
+		summary += " · " + string(p.Status)
 	}
 	if p.RTT > 0 {
 		summary += fmt.Sprintf(" · %dms", p.RTT.Milliseconds())
 	}
+	var errText string
+	if p.Err != nil {
+		errText = strings.TrimSpace(p.Err.Error())
+	}
 	return diag.PacketFrame{
 		ID:        id,
 		Timestamp: p.Time,
-		Direction: p.Direction,
+		Direction: string(p.Dir),
 		RawHex:    frameText(p.Mode, p.Raw),
 		Summary:   summary,
-		ErrText:   strings.TrimSpace(p.Error),
+		ErrText:   errText,
 	}
 }
 

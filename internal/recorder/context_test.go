@@ -14,55 +14,68 @@ func TestContextAroundPacketAndRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
-	defer rec.Close()
 
 	baseTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
-	s1, err := rec.Start("session-1", modbus.ModeTCP, "127.0.0.1:502")
+	s1, err := rec.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
 	if err != nil {
-		t.Fatalf("Start session-1 failed: %v", err)
+		t.Fatalf("StartSession session-1 failed: %v", err)
 	}
 	for i := 1; i <= 15; i++ {
-		dir := "TX"
+		dir := modbus.DirTX
+		status := modbus.StatusSent
 		if i%2 == 0 {
-			dir = "RX"
+			dir = modbus.DirRX
+			status = modbus.StatusSuccess
 		}
-		rec.Record(s1, modbus.Packet{
+		if err := rec.Record(s1, modbus.Packet{
 			Time:      baseTime.Add(time.Duration(i) * 100 * time.Millisecond),
 			RequestID: uint64(100 + i),
-			Direction: dir,
+			Dir:       dir,
 			Mode:      modbus.ModeTCP,
 			Slave:     1,
 			TxID:      uint16(i),
-			Function:  modbus.FuncReadHoldingRegisters,
+			Function:  3,
 			Address:   0,
 			Count:     10,
 			Raw:       []byte{0x00, byte(i), 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x0A},
-			Status:    "ok",
+			Status:    status,
 			RTT:       12 * time.Millisecond,
-		})
+		}); err != nil {
+			t.Fatalf("Record s1[%d] failed: %v", i, err)
+		}
 	}
 
-	s2, err := rec.Start("session-2", modbus.ModeTCP, "127.0.0.1:502")
+	s2, err := rec.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
 	if err != nil {
-		t.Fatalf("Start session-2 failed: %v", err)
+		t.Fatalf("StartSession session-2 failed: %v", err)
 	}
 	for i := 1; i <= 4; i++ {
-		rec.Record(s2, modbus.Packet{
+		if err := rec.Record(s2, modbus.Packet{
 			Time:      baseTime.Add(time.Duration(20+i) * 100 * time.Millisecond),
 			RequestID: uint64(200 + i),
-			Direction: "TX",
+			Dir:       modbus.DirTX,
 			Mode:      modbus.ModeTCP,
 			Slave:     2,
 			TxID:      uint16(i),
-			Function:  modbus.FuncReadHoldingRegisters,
+			Function:  3,
 			Address:   10,
 			Count:     4,
 			Raw:       []byte{0x00, byte(i), 0x00, 0x00, 0x00, 0x06, 0x02, 0x03, 0x00, 0x0A, 0x00, 0x04},
-			Status:    "ok",
-		})
+			Status:    modbus.StatusSent,
+		}); err != nil {
+			t.Fatalf("Record s2[%d] failed: %v", i, err)
+		}
 	}
-	rec.Flush()
+	if err := rec.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	rec, err = Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-Open failed: %v", err)
+	}
+	defer rec.Close()
 
 	// Middle packet of session-1 (requestID 108 -> 8th frame): ±5 should yield 11 frames (103..113).
 	frames, err := rec.ContextAroundRequest(s1, 108, 5)
