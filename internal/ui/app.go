@@ -576,6 +576,7 @@ func (ws *Workspace) setMenu() {
 			key(item("全部继续", func() { ws.pauseAll(false) }), fyne.KeyR, true)),
 		fyne.NewMenu("调试",
 			item("诊断工作台…", modal(ws.openDiagnosticWorkbench)),
+			item("只读现场点检…", modal(ws.showChecklist)),
 			item("AI 诊断助手…", ws.inspect.openAI),
 			key(item("自定义请求…", ws.openRequestTool), fyne.KeyR, false),
 			key(item("功能码 / 数据类型 / 字节序调试…", func() { ws.openTypeTool(ws.current()) }), fyne.KeyB, false),
