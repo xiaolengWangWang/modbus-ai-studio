@@ -55,6 +55,23 @@ func TestProjectRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTCPUnitZero(t *testing.T) {
+	raw := strings.Replace(legacy, `"SlaveID":1`, `"SlaveID":0`, 1)
+	s, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := diag.PointKey{Area: "4x", Name: "温度"}
+	if item, ok := s.Items[k]; !ok || item.ScaledText != "1" || item.Key != k {
+		t.Fatal(s)
+	}
+	for _, field := range []string{`"SlaveID":0,`, `"Offset":0,`} {
+		if _, err := Parse(strings.Replace(raw, field, "", 1)); err == nil {
+			t.Fatal("missing field", field)
+		}
+	}
+}
+
 func TestSnapshotBoundaries(t *testing.T) {
 	for _, bad := range []string{"{}", "[]", legacy + legacy, strings.Replace(legacy, "4x", "bad", 1)} {
 		if _, err := Parse(bad); err == nil {

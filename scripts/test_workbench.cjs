@@ -24,6 +24,11 @@ async function run() {
   assert.equal(diff(left,file(bad))[0].status,'faulted');
   assert.equal(diff(file(bad),left)[0].delta,'质量恢复');
   assert.deepEqual(diff(left,file(point(1,5))).map(x => x.status),['removed','added']);
+  const zero = point(0,1);
+  zero.Point.Key.SlaveID = 0;
+  assert.equal(diff(file(zero),file(zero))[0].key[0],0);
+  delete zero.Point.Key.SlaveID;
+  assert.throws(() => W.snapshot(file(zero)));
   assert.throws(() => W.snapshot(file(start,start)),/重复/);
   assert.throws(() => W.snapshot(file(point(65536,0))));
   assert.throws(() => W.snapshot('{}'));

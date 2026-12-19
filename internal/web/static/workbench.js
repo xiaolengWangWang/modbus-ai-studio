@@ -21,7 +21,7 @@ const Workbench = (() => {
     for (const sample of s.Samples) {
       const p = sample?.Point, k = p?.Key;
       const area = areas.get(String(k?.Area).trim().toLowerCase());
-      check(area && Number.isInteger(k.SlaveID) && k.SlaveID >= 1 && k.SlaveID <= 255 &&
+      check(area && Number.isInteger(k.SlaveID) && k.SlaveID >= 0 && k.SlaveID <= 255 &&
         Number.isInteger(k.Offset) && k.Offset >= 0 && k.Offset <= 65535 &&
         (p.RawRegs == null || (Array.isArray(p.RawRegs) && p.RawRegs.length <= 125 &&
           p.RawRegs.every(n => Number.isInteger(n) && n >= 0 && n <= 65535))) &&

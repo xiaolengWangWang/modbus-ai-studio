@@ -66,7 +66,24 @@ var areas = map[string]modbus.Area{
 }
 
 func Parse(text string) (diag.PointSnapshot, error) {
-	var s Snapshot
+	// Keep zero distinct from a missing address. TCP snapshots may contain
+	// unit 0 and offset 0. Skip unused checklist and traffic data here.
+	var s struct {
+		Version int
+		Source  string
+		At      time.Time
+		Samples []struct {
+			Point struct {
+				diag.SnapshotItem
+				Key struct {
+					SlaveID *uint8
+					Area    string
+					Offset  *uint16
+					Name    string
+				}
+			}
+		}
+	}
 	var out diag.PointSnapshot
 	if len(text) > MaxSnapshot || !utf8.ValidString(text) ||
 		json.Unmarshal([]byte(strings.TrimPrefix(text, "\uFEFF")), &s) != nil ||
@@ -77,15 +94,14 @@ func Parse(text string) (diag.PointSnapshot, error) {
 	out.Source, out.CreatedAt = s.Source, s.At
 	out.Items = make(map[diag.PointKey]diag.SnapshotItem, len(s.Samples))
 	for i, sample := range s.Samples {
-		item := sample.Point
-		k := &item.Key
-		area, ok := areas[strings.ToLower(strings.TrimSpace(k.Area))]
-		if !ok || k.SlaveID == 0 || len(item.RawRegs) > 125 {
+		item, raw := sample.Point.SnapshotItem, sample.Point.Key
+		area, ok := areas[strings.ToLower(strings.TrimSpace(raw.Area))]
+		if !ok || raw.SlaveID == nil || raw.Offset == nil || len(item.RawRegs) > 125 {
 			return diag.PointSnapshot{}, fmt.Errorf("快照第 %d 行地址或数据无效", i+1)
 		}
-		k.Area = area.Prefix()
+		item.Key = diag.PointKey{SlaveID: *raw.SlaveID, Area: area.Prefix(), Offset: *raw.Offset, Name: strings.TrimSpace(raw.Name)}
+		k := &item.Key
 		ref := modbus.Reference(area, k.Offset)
-		k.Name = strings.TrimSpace(k.Name)
 		if k.Name == ref {
 			k.Name = ""
 		} else {
