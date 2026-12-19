@@ -306,9 +306,10 @@ func TestDiagnosticWorkbenchPacketContextAndAIBundle(t *testing.T) {
 
 	// 1. In-memory packet ring fallback (±5 frames).
 	var (
-		ringBundle diag.DiagnosticBundle
-		ringFrames string
-		itemPktID  int64
+		ringBundle  diag.DiagnosticBundle
+		ringFrames  string
+		ringContext string
+		itemPktID   int64
 	)
 	locked(func() {
 		w := ws.addWindow(defaultDef())
@@ -342,6 +343,7 @@ func TestDiagnosticWorkbenchPacketContextAndAIBundle(t *testing.T) {
 		ringBundle = ws.buildDiagnosticBundle(w, nil, target, nil, t0.Add(time.Second))
 		ws.diagPanel.SetBundle(ringBundle)
 		ringFrames = ws.diagPanel.framesLbl.Text
+		ringContext = ws.diagPanel.FormattedContext()
 	})
 
 	if itemPktID != 515 {
@@ -353,8 +355,11 @@ func TestDiagnosticWorkbenchPacketContextAndAIBundle(t *testing.T) {
 	if ringBundle.ContextFrames[0].ID != 503 || ringBundle.ContextFrames[5].ID != 508 || ringBundle.ContextFrames[10].ID != 513 {
 		t.Fatalf("unexpected ring context frame range: first=%d mid=%d last=%d", ringBundle.ContextFrames[0].ID, ringBundle.ContextFrames[5].ID, ringBundle.ContextFrames[10].ID)
 	}
-	if !strings.Contains(ringFrames, "00 08 00 00") {
-		t.Fatalf("expected frames label to render anchor packet hex, got %q", ringFrames)
+	if ringBundle.PacketLookup == "" || !strings.Contains(ringFrames, ringBundle.PacketLookup) {
+		t.Fatalf("expected frames label to contain packet lookup %q, got %q", ringBundle.PacketLookup, ringFrames)
+	}
+	if !strings.Contains(ringContext, "00 08 00 00") {
+		t.Fatalf("expected formatted context to render anchor packet hex, got %q", ringContext)
 	}
 
 	// 2. SQLite recorder ±5 context drilldown takes precedence when recorder is active.
