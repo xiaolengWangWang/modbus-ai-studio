@@ -43,6 +43,7 @@ type BundleBuildInput struct {
 	PacketID      int64
 	ContextRadius int // Default: 5 (+/- radius frames around PacketID)
 	Packets       PacketContextProvider
+	DualTrack     *DualTrackTimeline
 	GeneratedAt   time.Time
 }
 
@@ -56,6 +57,7 @@ type DiagnosticBundle struct {
 	RecentChanges []CellHighlightState
 	ContextFrames []PacketFrame
 	PacketLookup  string
+	DualTrack     *DualTrackTimeline
 }
 
 // BuildDiagnosticBundle assembles a DiagnosticBundle without mutating inputs.
@@ -141,6 +143,13 @@ func BuildDiagnosticBundle(in BundleBuildInput) DiagnosticBundle {
 		}
 	}
 
+	if in.DualTrack != nil {
+		tlCopy := *in.DualTrack
+		tlCopy.Events = append([]TimelineEvent(nil), in.DualTrack.Events...)
+		tlCopy.Evidence = append([]string(nil), in.DualTrack.Evidence...)
+		bundle.DualTrack = &tlCopy
+	}
+
 	return bundle
 }
 
@@ -197,6 +206,11 @@ func (b DiagnosticBundle) FormatPromptContext() string {
 			}
 			sb.WriteString(line + "\n")
 		}
+	}
+
+	if b.DualTrack != nil {
+		sb.WriteString("\n")
+		sb.WriteString(b.DualTrack.FormatReport())
 	}
 
 	return sb.String()

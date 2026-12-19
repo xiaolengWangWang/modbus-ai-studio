@@ -153,3 +153,37 @@ func TestDualTrackTimelineDistinguishesRootCauses(t *testing.T) {
 		t.Fatalf("expected VerdictInsufficientNetwork, got %s", noNetTL.Verdict)
 	}
 }
+
+func TestDiagnosticBundleIncludesDualTrackTimeline(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	mbReq := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x0A}
+	tl := BuildDualTrackTimeline(TimelineInput{
+		SessionID: 9,
+		AppFrames: []TimelineAppFrame{
+			{Timestamp: t0, Direction: "TX", Slave: 1, Function: 3, Address: 0, Count: 10, Status: "SENT", Raw: mbReq},
+			{Timestamp: t0.Add(120 * time.Millisecond), Direction: "RX", Slave: 1, Function: 3, Address: 0, Count: 10, Status: "TIMEOUT", ErrText: "connection reset by peer"},
+		},
+		NetworkFrames: []TimelineNetworkFrame{
+			{Timestamp: t0.Add(2 * time.Millisecond), Direction: "TX", LinkType: 1, Raw: buildEthIPv4TCP([4]byte{10, 0, 0, 1}, [4]byte{10, 0, 0, 2}, 51000, 502, 10, 1, TCPFlagPSH|TCPFlagACK, mbReq)},
+			{Timestamp: t0.Add(40 * time.Millisecond), Direction: "RX", LinkType: 1, Raw: buildEthIPv4TCP([4]byte{10, 0, 0, 2}, [4]byte{10, 0, 0, 1}, 502, 51000, 1, 22, TCPFlagRST|TCPFlagACK, nil)},
+		},
+	})
+
+	withTL := BuildDiagnosticBundle(BundleBuildInput{
+		Point:       SnapshotItem{Key: PointKey{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"}, DataType: "UINT16", Quality: "timeout"},
+		DualTrack:   &tl,
+		GeneratedAt: t0.Add(time.Second),
+	})
+	prompt := withTL.FormatPromptContext()
+	if !strings.Contains(prompt, "[.mbraw + PCAPNG 双轨时间线诊断]") || !strings.Contains(prompt, "NETWORK_RST") {
+		t.Fatalf("expected DiagnosticBundle prompt to include dual-track report, got:\n%s", prompt)
+	}
+
+	withoutTL := BuildDiagnosticBundle(BundleBuildInput{
+		Point:       SnapshotItem{Key: PointKey{SlaveID: 1, Area: "holding", Offset: 0, Name: "供温"}, DataType: "UINT16", Quality: "ok"},
+		GeneratedAt: t0.Add(time.Second),
+	})
+	if strings.Contains(withoutTL.FormatPromptContext(), "[.mbraw + PCAPNG 双轨时间线诊断]") {
+		t.Fatalf("did not expect dual-track section when DualTrack is nil")
+	}
+}
