@@ -166,6 +166,7 @@ func TestLoadDualTrackSessionAndEvidenceFiles(t *testing.T) {
 	}
 
 	// 2. Export offline .mbraw + .pcapng and verify LoadDualTrackEvidenceFiles.
+	// ExportEVR1 skips packets with nil Raw (the RX timeout has nil Raw), so 1 EVR frame is exported.
 	mbrawPath := filepath.Join(dir, "session.mbraw")
 	pcapngPath := filepath.Join(dir, "session.pcapng")
 	if _, err := ExportEVR1(ctx, dbPath, mbrawPath); err != nil {
@@ -179,8 +180,8 @@ func TestLoadDualTrackSessionAndEvidenceFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadDualTrackEvidenceFiles failed: %v", err)
 	}
-	if len(offline.EVRFrames) != 2 || len(offline.NetworkRecords) != 2 {
-		t.Fatalf("expected 2 EVR frames and 2 PCAPNG frames, got evr=%d net=%d", len(offline.EVRFrames), len(offline.NetworkRecords))
+	if len(offline.EVRFrames) != 1 || len(offline.NetworkRecords) != 2 {
+		t.Fatalf("expected 1 EVR frame and 2 PCAPNG frames, got evr=%d net=%d", len(offline.EVRFrames), len(offline.NetworkRecords))
 	}
 
 	offIn := diag.TimelineInput{SessionID: sid}

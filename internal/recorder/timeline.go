@@ -2,6 +2,7 @@ package recorder
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -52,21 +53,12 @@ func (r *Recorder) LoadDualTrackSession(ctx context.Context, path string, sessio
 		return DualTrackCapture{}, err
 	}
 
-	var (
-		appPkts   []modbus.Packet
-		truncated bool
-		err       error
-	)
-	hasRange := !from.IsZero() && !to.IsZero()
-	if hasRange {
-		appPkts, truncated, err = r.PacketsRangeFile(path, session, from, to, limit)
-	} else {
-		appPkts, err = r.PacketsFile(path, session, limit)
-	}
+	appPkts, truncated, err := loadSessionPacketsFile(ctx, path, session, from, to, limit)
 	if err != nil {
 		return DualTrackCapture{}, err
 	}
 
+	hasRange := !from.IsZero() && !to.IsZero()
 	var netRecs []transport.CaptureRecord
 	err = r.WalkCapturesFile(path, session, func(_ string, rec transport.CaptureRecord) error {
 		if err := ctx.Err(); err != nil {
@@ -98,6 +90,79 @@ func (r *Recorder) LoadDualTrackSession(ctx context.Context, path string, sessio
 		NetworkRecords: netRecs,
 		Truncated:      truncated,
 	}, nil
+}
+
+func loadSessionPacketsFile(ctx context.Context, path string, session int64, from, to time.Time, limit int) ([]modbus.Packet, bool, error) {
+	db, err := readDatabase(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer db.Close()
+
+	columns, err := databaseColumns(db, "packets")
+	if err != nil {
+		return nil, false, err
+	}
+	connectionColumn := "''"
+	if columns["connection_id"] {
+		connectionColumn = "connection_id"
+	}
+	codecColumn := "0"
+	if columns["raw_codec"] {
+		codecColumn = "raw_codec"
+	}
+	source, err := packetSource(db)
+	if err != nil {
+		return nil, false, err
+	}
+
+	args := []any{session}
+	where := "WHERE session_id = ?"
+	if !from.IsZero() && !to.IsZero() {
+		where += " AND time >= ? AND time <= ?"
+		args = append(args, from.UnixMicro(), to.UnixMicro())
+	}
+	args = append(args, limit+1)
+
+	query := `SELECT time, request_id, direction, protocol, slave, tx_id, function, address, count, raw,
+		status, rtt_us, error, ` + connectionColumn + `, ` + codecColumn + `, is_control FROM ` + source + ` ` + where + ` ORDER BY time ASC, id ASC LIMIT ?`
+
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	var out []modbus.Packet
+	truncated := false
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		var p modbus.Packet
+		var t, rtt int64
+		var fn byte
+		var codec int
+		var e sql.NullString
+		if err := rows.Scan(&t, &p.RequestID, &p.Dir, &p.Mode, &p.Slave, &p.TxID, &fn, &p.Address, &p.Count, &p.Raw,
+			&p.Status, &rtt, &e, &p.ConnectionID, &codec, &p.ControlCommand); err != nil {
+			return nil, false, err
+		}
+		if len(out) >= limit {
+			truncated = true
+			break
+		}
+		p.Function = modbus.FunctionCode(fn)
+		if p.Raw, err = decodePacket(p, codec); err != nil {
+			return nil, false, fmt.Errorf("读取会话 %d 的报文：%w", session, err)
+		}
+		p.Time, p.RTT = time.UnixMicro(t), time.Duration(rtt)*time.Microsecond
+		if e.Valid {
+			p.Err = errors.New(e.String)
+		}
+		out = append(out, p)
+	}
+	return out, truncated, rows.Err()
 }
 
 // LoadDualTrackEvidenceFiles loads verified records directly from an offline
