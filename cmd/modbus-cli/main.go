@@ -185,8 +185,8 @@ func runCLI() (status int) {
 		runScan(ctx, rest)
 	case cmd == "raw" && len(rest) > 0:
 		runRaw(ctx, strings.Join(rest, ""))
-	case cmd == "health" && len(rest) == 1:
-		runHealth(rest[0])
+	case cmd == "health" && len(rest) > 0:
+		runHealth(rest)
 	case cmd == "checklist" && (len(rest) == 1 || len(rest) == 2):
 		runChecklist(rest)
 	case cmd == "export" && len(rest) == 1:

@@ -65,6 +65,11 @@ window.onload = () => {
       for (const dlg of d.querySelectorAll('dialog')) {
         dlg.showModal()
         check(dlg.offsetHeight<=h && fits(dlg), 'clipped dialog '+dlg.id)
+        if (dlg.id==='field') {
+          q('[data-field="export"]').click()
+          check(fits(dlg) && fits(q('#export-form')), 'field form overflow')
+          q('[data-field="health"]').click()
+        }
         dlg.close()
       }
       check(fits(root), 'page overflow: '+root.scrollWidth+' / '+root.clientWidth)

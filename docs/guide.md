@@ -418,6 +418,9 @@ FROM events ORDER BY id DESC LIMIT 50;
 | `raw <PDU>` | 发任意请求 PDU（功能码 + 数据，十六进制），打印响应 PDU |
 | `points` | 列出 `-points` 点表里的点：名称、地址、类型、单位、可写、允许范围、枚举含义，不连设备 |
 | `get [点名…]` | 按点名读工程值，带单位和枚举含义；不写点名时读全部点。相近的点合成一次读取，某一段读不出来只影响那一段的点 |
+| `health 快照.json [更多快照…]` | 按站号和功能码汇总相同连接参数的多次 `get`，重新计算成功率、响应分位数及评级。支持只传一个文件，样本少时会标明“样本不足” |
+| `checklist 当前.json [先前.json]` | 离线点检，按采集结束时间计算读数是否过期。可选 `-warn-zero` 和 `-report 报告.html`（也支持 `.md`、`.csv`） |
+| `export telegraf` / `export viscada` / `export nodered` | 预检 `-points` 点表并生成配置。用 `-out` 保存，省略时输出到标准输出。Telegraf 和 Node-RED 可用 `-device`、`-interval` 和 `-slave` 指定设备名、采集周期和站号 |
 | `set <点名> <值>` | 按点表的类型、字节序、倍率写一个点，检查可写和允许范围；枚举点可以写含义（例如 `自动`）。写入后在 0、200、1000 ms 回读，判断通过、未生效、被改回还是值不符 |
 | `probe [方式] <地址> <数量>` | 检测寄存器（1.5.0 起），和桌面版“检测寄存器”同一套算法：`auto` 自动定位（默认）、`single` 逐个寄存器、`quick` 快速排查。`-json` 给出 `readable`（常规读取可以改用的范围）和 `failures`（读不通的地址） |
 | `probe points` / `probe each` | 按 `-points` 点表检测：按点表分段 / 逐点独立验证，`-fc` 选数据区。进度和预计剩余时间打到标准错误，Ctrl+C 停止并保留已完成的结果；加 `-report 报告.md` 另存检测报告（Markdown、JSONL 明细、CSV 失败清单） |
@@ -447,6 +450,23 @@ modbus-cli -target 192.168.1.10:502 -slave 3 raw 08 00 00 12 34
 modbus-cli -target 192.168.1.10:502 probe 40001 200
 modbus-cli -target 192.168.1.10:502 -points 点表.xlsx -report 检测报告.md probe each
 ```
+
+**开发分支的链路体检、点检和配置导出**（v2.9.1 安装包尚未包含）
+
+只有下面两次 `get` 会读取设备。指定 `-snapshot` 同时记录点值、采样时间和链路统计，不增加读取次数。若只做一次点检，可省略第一次采样及 `checklist` 的第二个文件。若需要判断死值，请间隔一个合适的采样周期，用相同连接参数和站号采集两次。将较新的文件放在前面。
+
+```sh
+modbus-cli -target 192.168.1.10:502 -points 点表.xlsx -snapshot 先前.json get
+modbus-cli -target 192.168.1.10:502 -points 点表.xlsx -snapshot 当前.json get
+modbus-cli health 先前.json 当前.json
+modbus-cli -warn-zero -report 点检.html checklist 当前.json 先前.json
+
+modbus-cli -points 点表.xlsx -target 192.168.1.10:502 -out 采集.conf export telegraf
+modbus-cli -points 点表.xlsx -out 导入.csv export viscada
+modbus-cli -points 点表.xlsx -port /dev/ttyUSB0 -baud 9600 -out 流程.json export nodered
+```
+
+快照和报告可能包含现场数据，请妥善保管。快照、点检报告和配置文件都只写入新文件。三条离线命令均可加 `-json`。点检有失败项或配置预检阻断时退出码为 1，单独出现预警时为 0。配置导出前请核对[合并位点字段名](points.md#下游配置映射)。
 
 **给脚本和 AI 用**：加 `-json` 时每条命令在标准输出打印一个 JSON 对象，`"ok"` 表示成败，失败时 `"error"` 是原因和建议；`-trace` 的收发报文打到标准错误，不影响 JSON。退出码 0 成功，1 连接或通信失败、异常响应、写入后回读不符，2 命令或参数写错。例如：
 
@@ -503,7 +523,17 @@ cd ModbusAIStudio-Web-x.y.z-Linux-x64
 | `-cert server.crt -key server.key` | 用 HTTPS 提供服务。HTTP 明文传输口令，跨网访问时用 HTTPS |
 | `-no-record` | 不记录收发报文 |
 
-页面上能做的事：
+**体检与导出**（开发分支新增，v2.9.1 安装包尚未包含）
+
+在读取窗口上方单击 **体检与导出**。常规轮询照常进行，以下操作不额外访问设备。
+
+- **链路体检** 按站号和功能码统计当前主连接的请求，支持下载文本。自动重连保留统计，手动重新连接后重新计数。
+- **现场点检** 连接设备并等待轮询后，选择全部窗口或某个窗口。零值和死值预警可单独开启。死值只比较同一窗口最近两次连续成功的轮询，重复查看不会增加样本。可按状态筛选，下载的 HTML、Markdown、CSV 都包含该次点检的全部点和同一份数据指纹。
+- **配置导出** 使用已有读取窗口的点位，断开设备后仍可用。若窗口包含多个站号，请分窗口导出。选择目标平台，核对参数后单击 **预检并生成**。有错误时不能保存，修改参数后需要重新生成。Telegraf 和 Node-RED 需要明确选择 TCP 或 RTU 串口，viSCADA CSV 无需通信参数。
+
+单次点检或导出最多处理 10,000 个点。大点表可分窗口处理。详见[体检判定条件](development.md#链路体检规则)、[点检报告](#只读现场点检)和[下游配置映射](points.md#下游配置映射)。
+
+页面还支持以下操作。
 
 - **连接**：Modbus TCP、RTU over TCP、ASCII over TCP，以及网关上的串口（RTU / ASCII，`/dev/ttyUSB0` 等，列表可刷新）；“识别协议”依次试三种 TCP 报文格式，站号先试第一个读取表的再试 1 和 255；“换热站示例”连接内置模拟器。TCP 断开后每 3 秒自动重连，顶部显示断开原因（设备关闭、被复位、网络中断等）。
 - **读取表**：每张表按周期读一段地址，可设数据类型、字节序、倍率；FLOAT32 数值不合理时提示更可能的字节序。可暂停、编辑、删除，顶部按钮全部暂停 / 继续。

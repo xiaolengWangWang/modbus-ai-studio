@@ -22,6 +22,14 @@ func TestGetSnapshotAndOfflineChecks(t *testing.T) {
 	if code != 0 || v["health"].(map[string]any)["Grade"] != "样本不足" {
 		t.Fatal(v, code)
 	}
+	v, code = jsonCLI(t, "health", two, one)
+	if code != 0 || v["snapshots"] != float64(2) ||
+		v["health"].(map[string]any)["Profiles"].([]any)[0].(map[string]any)["Attempts"] != float64(2) {
+		t.Fatal(v, code)
+	}
+	if _, code = jsonCLI(t, "health", one, one); code == 0 {
+		t.Fatal("duplicated snapshot counted")
+	}
 	for _, ext := range []string{".html", ".md", ".csv"} {
 		out := filepath.Join(dir, "check"+ext)
 		v, code = jsonCLI(t, "-report", out, "checklist", two, one)

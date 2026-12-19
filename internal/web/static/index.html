@@ -7,6 +7,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
+<script src="field.js" defer></script>
 </head>
 <body>
 
@@ -71,6 +72,7 @@
       <button id="set-slave" class="ghost" hidden>改站号</button>
       <span class="action-divider" aria-hidden="true"></span><span class="action-label">诊断工具</span>
       <button id="probe" class="ghost diagnostic" title="找出一段地址或点表里哪些读得通、哪些是非法地址、哪些不响应">检测寄存器</button>
+      <button id="field-open" class="ghost diagnostic" aria-haspopup="dialog">体检与导出</button>
       <button id="probe-status" class="probe-status" hidden></button>
       <button id="scan" class="ghost diagnostic" title="找出总线上在应答的站号（Slave ID）">搜索站号</button>
       <button id="tables-layout" aria-controls="tables" aria-pressed="false" title="在宽屏上切换读取窗口的排列方式" hidden>单列显示</button>
@@ -305,5 +307,84 @@
   </form>
 </dialog>
 
+<dialog id="field" aria-labelledby="field-title">
+  <header class="field-bar">
+    <h3 id="field-title">体检与导出</h3>
+    <button id="field-close" class="ghost">关闭</button>
+  </header>
+  <div class="field-tabs" role="group" aria-label="功能">
+    <button data-field="health" aria-pressed="true">链路体检</button>
+    <button data-field="checklist" aria-pressed="false">现场点检</button>
+    <button data-field="export" aria-pressed="false">配置导出</button>
+  </div>
+  <div class="field-body">
+    <label id="field-scope" hidden>读取窗口 <select id="field-table"></select></label>
+    <section id="field-health">
+      <div class="field-bar">
+        <span class="muted">当前主连接会话 · 不额外发包</span>
+        <button id="health-refresh">刷新统计</button>
+      </div>
+      <div id="health-result"></div>
+    </section>
+    <section id="field-checklist" hidden>
+      <div class="field-bar">
+        <label><input id="check-zero" type="checkbox">零值预警</label>
+        <label><input id="check-stuck" type="checkbox">死值预警</label>
+        <button id="check-run" class="primary">重新点检</button>
+      </div>
+      <p class="muted">只读缓存。死值预警比较最近两次连续成功的轮询。报告含筛选前的全部点位。</p>
+      <div id="check-result" hidden>
+        <div class="field-bar">
+          <strong id="check-total"></strong>
+          <select id="check-filter" aria-label="按点检状态筛选">
+            <option value="">全部状态</option><option>失败</option><option>预警</option><option>通过</option>
+          </select>
+        </div>
+        <div id="check-grid" class="field-scroll"></div>
+        <div id="check-pages" class="field-bar" hidden>
+          <button id="check-prev">上一页</button><span id="check-page"></span><button id="check-next">下一页</button>
+        </div>
+        <p id="check-digest" class="small muted"></p>
+        <div class="field-bar">
+          <span>下载报告</span><button data-report="html">HTML</button><button data-report="md">Markdown</button><button data-report="csv">CSV</button>
+        </div>
+      </div>
+    </section>
+    <section id="field-export" hidden>
+      <form id="export-form">
+        <div class="fields">
+          <label>目标平台<select id="export-target">
+            <option value="telegraf">Telegraf TOML</option>
+            <option value="viscada">viSCADA CSV</option>
+            <option value="nodered">Node-RED JSON</option>
+          </select></label>
+          <label>设备名<input id="export-device" value="modbus_device" maxlength="120"></label>
+          <label>目标站号<input id="export-slave" type="number" min="1" max="247" required></label>
+          <label>采集周期<input id="export-poll" value="10s" required maxlength="24"></label>
+          <label>目标模式<select id="export-mode" required>
+            <option value="">请选择</option><option value="tcp">TCP</option><option value="rtu">RTU 串口</option>
+          </select></label>
+          <label>目标地址<input id="export-address" required maxlength="300"></label>
+          <label>波特率<input id="export-baud" type="number" min="1" required></label>
+          <label>帧格式<input id="export-frame" placeholder="8N1" required maxlength="3"></label>
+        </div>
+        <div class="field-bar">
+          <button type="submit" class="primary">预检并生成</button>
+          <span class="muted" id="export-tip"></span>
+        </div>
+      </form>
+      <div id="export-result" hidden>
+        <strong id="export-summary"></strong>
+        <ul id="export-issues"></ul>
+        <pre id="export-preview" tabindex="0" aria-label="配置预览"></pre>
+        <div class="field-bar" id="export-actions">
+          <button id="export-copy">复制配置</button>
+          <button id="export-save" class="primary">保存配置</button>
+        </div>
+      </div>
+    </section>
+    <div role="status" id="field-message"></div>
+  </div>
+</dialog>
 </body>
 </html>

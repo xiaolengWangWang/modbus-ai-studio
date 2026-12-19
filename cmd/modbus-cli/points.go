@@ -161,10 +161,14 @@ func runGet(ctx context.Context, names []string) {
 	if *slave > 255 {
 		fail("站号应为 0–255")
 	}
-	var profiler diag.LinkProfiler
+	var events []diag.LinkEvent
 	var observe []func(modbus.Packet)
 	if *snapshotPath != "" {
-		observe = append(observe, profiler.ObservePacket)
+		observe = append(observe, func(p modbus.Packet) {
+			if event, ok := diag.PacketEvent(p); ok {
+				events = append(events, event)
+			}
+		})
 	}
 	var samples []diag.ChecklistSample
 	c := connect(ctx, 1, observe...)
@@ -226,7 +230,7 @@ func runGet(ctx context.Context, names []string) {
 	}
 	res.ElapsedMS = time.Since(start).Milliseconds()
 	if *snapshotPath != "" {
-		saveReadSnapshot(samples, profiler.Snapshot())
+		saveReadSnapshot(samples, events)
 	}
 	if !res.OK {
 		res.Error = "有点没读出来，见各点的 error"

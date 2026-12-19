@@ -525,3 +525,37 @@ dialog h3 { font-size: 18px; }
   .tabs button { flex-shrink: 0; padding: 4px 6px; }
   .card .actions { margin-left: 0; }
 }
+
+/* Read-only diagnostics and offline collector configuration */
+#field { width: min(900px, calc(100vw - 20px)); max-height: 94dvh; overflow: auto; }
+#field > header { padding: 14px 18px 10px; }
+.field-bar { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
+.field-bar > :last-child { margin-left: auto; }
+.field-tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 12px; }
+.field-tabs button { border: none; border-bottom: 3px solid transparent; border-radius: 0; flex: 1; padding: 8px 3px; color: var(--text); }
+.field-tabs button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.field-body { padding: 16px 18px 20px; overflow-wrap: anywhere; }
+#field-scope { display: flex; margin-bottom: 12px; }
+#field-table { flex: 1; min-width: 0; }
+#field .field-scroll { overflow: auto; max-height: 40dvh; margin: 12px 0; border: 1px solid var(--line); border-radius: 6px; }
+#field table { width: 100%; border-spacing: 0; font-variant-numeric: tabular-nums; }
+#field td, #field th { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+#field th { position: sticky; top: 0; background: var(--head); color: var(--text); }
+#field td:last-child { white-space: normal; min-width: 9em; }
+#field tbody tr:last-child td { border-bottom: none; }
+#field [data-status="失败"], #field [data-status="ERROR"], #field [data-status="需排查"] { color: var(--err); }
+#field [data-status="预警"], #field [data-status="WARN"], #field [data-status="需关注"] { color: var(--warn); }
+#field [data-status="通过"], #field [data-status="良好"] { color: var(--ok); }
+#field .field-grade { font-size: 18px; }
+#field ul { padding-left: 1.35em; max-height: 18dvh; overflow: auto; }
+#field form { padding: 0; margin-bottom: 14px; grid-template-columns: minmax(0, 1fr); }
+#field .fields { grid-template-columns: repeat(auto-fit, minmax(min(154px, 100%), 1fr)); }
+#field form :disabled { background: var(--head); color: var(--muted); }
+#export-preview { background: var(--head); border: 1px solid var(--line); border-radius: 6px; max-height: 32dvh; overflow: auto; padding: 12px; font: 13px/1.55 var(--mono); }
+#field-message:not(:empty) { margin-top: 12px; }
+@media (max-width: 520px) {
+  #field > header, .field-body { padding: 10px; }
+  #field .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #field .fields label { min-width: 0; }
+  #field .field-bar { gap: 6px; }
+}

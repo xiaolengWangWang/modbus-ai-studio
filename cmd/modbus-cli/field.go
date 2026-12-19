@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +28,8 @@ type readSnapshot struct {
 	Source  string
 	At      time.Time
 	Samples []diag.ChecklistSample
-	Health  diag.LinkHealthReport
+	Slave   byte
+	Events  []diag.LinkEvent
 }
 
 // Reports can contain sensitive process data. Never truncate an existing file.
@@ -46,9 +48,9 @@ func saveNew(path string, data []byte) {
 	}
 }
 
-func saveReadSnapshot(samples []diag.ChecklistSample, health diag.LinkHealthReport) {
-	source := fmt.Sprintf("%s|%q|%q|%d|%d|%s|%d|%d", modeName(mode()), *target, *port, *baud, *dataBit, *parity, *stop, *slave)
-	s := readSnapshot{Version: 1, Source: fmt.Sprintf("%x", sha256.Sum256([]byte(source))), At: time.Now().UTC(), Samples: samples, Health: health}
+func saveReadSnapshot(samples []diag.ChecklistSample, events []diag.LinkEvent) {
+	source := fmt.Sprintf("%s|%q|%q|%d|%d|%s|%d", modeName(mode()), *target, *port, *baud, *dataBit, *parity, *stop)
+	s := readSnapshot{Version: 1, Source: fmt.Sprintf("%x", sha256.Sum256([]byte(source))), At: time.Now().UTC(), Samples: samples, Slave: byte(*slave), Events: events}
 	data, err := json.Marshal(s)
 	if err != nil {
 		fail("生成快照：%v", err)
@@ -68,11 +70,36 @@ func loadReadSnapshot(path string) readSnapshot {
 	return s
 }
 
-func runHealth(path string) {
-	s := loadReadSnapshot(path)
-	output(map[string]any{"ok": true, "at": s.At, "health": s.Health}, func() {
-		fmt.Println("get 快照", s.At.Format(time.RFC3339))
-		fmt.Println(s.Health.Format(nil))
+func runHealth(paths []string) {
+	type batch struct {
+		at     time.Time
+		events []diag.LinkEvent
+	}
+	var source string
+	var batches []batch
+	for _, path := range paths {
+		s := loadReadSnapshot(path)
+		if source != "" && source != s.Source {
+			fail("链路体检需要使用相同连接参数采集的快照")
+		}
+		source = s.Source
+		batches = append(batches, batch{s.At, s.Events})
+	}
+	slices.SortFunc(batches, func(a, b batch) int { return a.at.Compare(b.at) })
+	var profiler diag.LinkProfiler
+	for i, b := range batches {
+		if i > 0 && b.at.Equal(batches[i-1].at) {
+			fail("快照时间重复，不能重复统计同一次读取")
+		}
+		for _, event := range b.events {
+			event.Apply(&profiler)
+		}
+	}
+	health := profiler.Snapshot()
+	at := batches[len(batches)-1].at
+	output(map[string]any{"ok": true, "at": at, "snapshots": len(batches), "health": health}, func() {
+		fmt.Printf("get 快照 %d 份，最近一次 %s\n", len(batches), at.Format(time.RFC3339))
+		fmt.Println(strings.Replace(health.Format(nil), "当前主连接会话体检", "离线链路体检", 1))
 	})
 }
 
@@ -81,7 +108,7 @@ func runChecklist(args []string) {
 	var previous []diag.ChecklistSample
 	if len(args) == 2 {
 		old := loadReadSnapshot(args[1])
-		if old.Source != s.Source || !old.At.Before(s.At) {
+		if old.Source != s.Source || old.Slave != s.Slave || !old.At.Before(s.At) {
 			fail("对比需要同一设备和站号的更早快照")
 		}
 		previous = old.Samples
@@ -103,7 +130,11 @@ func runChecklist(args []string) {
 		}
 		saveNew(*reportFile, data)
 	}
-	output(map[string]any{"ok": result.Failed == 0, "report": result}, func() { fmt.Print(result.Markdown()) })
+	body := map[string]any{"ok": result.Failed == 0, "report": result}
+	if result.Failed > 0 {
+		body["error"] = result.Summary()
+	}
+	output(body, func() { fmt.Print(result.Markdown()) })
 	if result.Failed > 0 {
 		exitCLI(1)
 	}

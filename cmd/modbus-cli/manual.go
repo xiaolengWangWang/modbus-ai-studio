@@ -9,7 +9,7 @@ const usage = `用法：modbus-cli [选项] <命令> [参数]（选项写在命�
   read <地址> <数量> · write <地址> <值> · detect · scan [起始 结束] [地址] · raw <PDU>
   probe [auto|single|quick] <地址> <数量> · -points 点表 probe points|each
   -points 点表 points · get [点名…] · set <点名> <值> · manual · version
-  health 快照.json · checklist 快照.json [较早快照.json] · -points 点表 export telegraf|viscada|nodered
+  health 快照.json… · checklist 快照.json [较早快照.json] · -points 点表 export telegraf|viscada|nodered
 运行 modbus-cli manual 查看完整说明。
 
 选项：
@@ -54,7 +54,7 @@ modbus-cli 是命令行的 Modbus 主站，和桌面版用同一套通信核心�
                         写入后在 0、200、1000 ms 回读，判断通过、未生效、被改回还是值不符
                         寄存器里的位点（点表地址写 4x0001#3、40001#3 或 40001.3，类型 BOOL）读出 0 / 1；
                         set 先读整个寄存器，只改这一位，用 FC06 写回；点名重复时可以写地址 40001#3
-  health 快照.json      查看 get -snapshot 保存的请求统计、按站号和功能码汇总的链路评级及 RTT
+  health 快照.json…     按站号和功能码汇总 -snapshot 文件.json get 保存的请求统计及 RTT。可合并相同连接参数的多次读取。
   checklist 快照.json [较早快照.json]
                         按快照采集结束时间只读点检。-warn-zero 提示零值；提供同设备旧快照时比较死值。
                         -report 文件.html、.md 或 .csv 保存报告。有失败点时退出码 1，预警不算失败。
@@ -100,6 +100,9 @@ JSON 输出（-json）
              summary（一行统计）、problems（有读不通或无法判断的地址）、readable（最长的连续可读范围：start、offset、count，
              常规读取可以改用，auto 和 single 才有）、failures（读不通的地址或点，字段和 CSV 失败清单一样）、
              text（完整说明，和桌面版结果框一样）、report（-report 写出的文件）
+    health   at（最近一次读取时间）、snapshots（快照数）、health（Grade、Findings、Profiles 等，耗时单位为纳秒）
+    checklist report（Rows、Passed、Review、Failed、PayloadSHA256 等，含所有点检行）
+    export   blocks、issues、path（-out 文件名）或 content（没有指定 -out 时返回配置）
     version  version
   失败时 "ok": false，error 是原因和建议；write 回读不符、raw 收到异常响应时也带上收到的内容。
   probe 检测完就是 ok（查出读不通的地址也算完成，看 problems 和 failures）；中途停止时 ok 为 false，

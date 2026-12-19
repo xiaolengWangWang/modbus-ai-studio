@@ -91,6 +91,7 @@ let events = null;
 let retryTimer = null;
 
 function showLogin(msg) {
+  if ($('field').open) $('field').close();
   if (events) { events.close(); events = null; }
   clearTimeout(retryTimer);
   $('app').hidden = true;

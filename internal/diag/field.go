@@ -10,22 +10,40 @@ import (
 	"modbus-ai-studio/internal/points"
 )
 
-// ObservePacket is shared by the desktop, Web session and CLI get observer.
-// Count terminal attempts only. A late or unmatched frame is not a retry.
+// LinkEvent stores only the fields needed to replay health statistics.
+// Keep individual RTTs so combining CLI snapshots never averages percentiles.
+type LinkEvent struct {
+	Slave, FC byte
+	Outcome   LinkOutcome
+	RTT       time.Duration
+	Code      byte
+}
+
+func (e LinkEvent) Apply(l *LinkProfiler) {
+	l.Observe(e.Slave, e.FC, e.Outcome, e.RTT, e.Code)
+}
+
 func (l *LinkProfiler) ObservePacket(p modbus.Packet) {
+	if event, ok := PacketEvent(p); ok {
+		event.Apply(l)
+	}
+}
+
+// PacketEvent counts terminal attempts and independent frame diagnostics.
+func PacketEvent(p modbus.Packet) (LinkEvent, bool) {
 	var outcome LinkOutcome
 	var code byte
 	switch {
 	case p.Dir == modbus.DirTX && p.Status == modbus.StatusConnectionError:
 		outcome = LinkDisconnected
 	case p.Dir != modbus.DirRX:
-		return
+		return LinkEvent{}, false
 	case p.Status == modbus.StatusLate:
 		outcome = LinkLate
 	case p.Status == modbus.StatusUnexpected:
 		outcome = LinkUnexpected
 	case p.RequestID == 0:
-		return
+		return LinkEvent{}, false
 	default:
 		switch p.Status {
 		case modbus.StatusSuccess:
@@ -44,10 +62,10 @@ func (l *LinkProfiler) ObservePacket(p modbus.Packet) {
 		case modbus.StatusNonstandard:
 			outcome = LinkNonstandard
 		default:
-			return
+			return LinkEvent{}, false
 		}
 	}
-	l.Observe(p.Slave, byte(p.Function), outcome, p.RTT, code)
+	return LinkEvent{Slave: p.Slave, FC: byte(p.Function), Outcome: outcome, RTT: p.RTT, Code: code}, true
 }
 
 // CachedPoint decodes a single point from a read that has already completed.
