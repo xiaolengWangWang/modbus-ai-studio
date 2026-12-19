@@ -1,0 +1,436 @@
+// Package export renders offline, read-only collector configurations.
+package export
+
+import (
+	"crypto/sha256"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/points"
+)
+
+type TargetPlatform string
+
+const (
+	Telegraf TargetPlatform = "telegraf"
+	ViSCADA  TargetPlatform = "viscada"
+	NodeRED  TargetPlatform = "nodered"
+)
+
+type ExportProfile struct {
+	DeviceName, Mode, Address string
+	BaudRate                  int
+	FrameFormat               string
+	SlaveID                   uint8
+	PollInterval              string
+}
+type Diagnostic struct{ Severity, Message string }
+type Result struct {
+	Data   []byte
+	Blocks int
+	Issues []Diagnostic
+}
+
+func (r Result) Blocked() bool {
+	for _, d := range r.Issues {
+		if d.Severity == "ERROR" {
+			return true
+		}
+	}
+	return false
+}
+func (r *Result) issue(level, format string, args ...any) {
+	r.Issues = append(r.Issues, Diagnostic{level, fmt.Sprintf(format, args...)})
+}
+
+func Preflight(pts []points.Point, target TargetPlatform) []Diagnostic {
+	_, r := prepare(pts, target)
+	return r.Issues
+}
+func unique(name string, off uint16, seen map[string]bool) string {
+	base := name + "_" + strconv.Itoa(int(off))
+	if seen[name] {
+		name = base
+	}
+	for i := 2; seen[name]; i++ {
+		name = base + "_" + strconv.Itoa(i)
+	}
+	seen[name] = true
+	return name
+}
+
+func prepare(pts []points.Point, target TargetPlatform) ([]points.Point, Result) {
+	var r Result
+	if target != Telegraf && target != ViSCADA && target != NodeRED {
+		r.issue("ERROR", "未知目标平台")
+	}
+	if len(pts) == 0 {
+		r.issue("ERROR", "点表为空，请先导入点表。")
+	}
+	table := make(points.Table)
+	for _, p := range pts {
+		if p.Area.Prefix() == "" || math.IsInf(p.Scale, 0) || math.IsNaN(p.Scale) {
+			r.issue("ERROR", "%s 数据区或倍率无效", p.Name)
+			continue
+		}
+		switch p.Type {
+		case modbus.TypeBool, modbus.TypeInt16, modbus.TypeUint16, modbus.TypeInt32, modbus.TypeUint32, modbus.TypeInt64, modbus.TypeUint64, modbus.TypeFloat32, modbus.TypeFloat64, points.TypeString:
+		default:
+			r.issue("ERROR", "%s 不支持的数据类型 %s", p.Name, p.Type)
+			continue
+		}
+		if target == ViSCADA && (formula(p.Name) || formula(p.Unit)) {
+			r.issue("ERROR", "%s 点名或单位可能被表格软件作为公式执行，请调整。", p.Ref())
+			continue
+		}
+		if target == Telegraf && strings.Contains(p.Name, "${") {
+			r.issue("ERROR", "%s 点名包含环境变量占位符。", p.Ref())
+			continue
+		}
+		if err := p.Normalize(); err != nil {
+			r.issue("ERROR", "%s %v", p.Name, err)
+			continue
+		}
+		if err := table.Add(p); err != nil {
+			r.issue("ERROR", "%v", err)
+		}
+	}
+	out := table.List()
+	seen := map[string]bool{}
+	for i, p := range out {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = fmt.Sprintf("point_%s_%d", p.Area.Prefix(), p.Offset)
+		}
+		name = unique(name, p.Offset, seen)
+		if name != p.Name {
+			r.issue("WARN", "%s 空白或重复名称调整为 %s", p.Ref(), name)
+		}
+		out[i].Name = name
+		if p.Bit != nil && target == Telegraf {
+			r.issue("WARN", "%s 合并到 UINT16，位映射见注释。", p.Ref())
+		}
+		if p.Type == points.TypeString {
+			r.issue("WARN", "%s 字符串占 %d 个寄存器，字节序 %s，核对填充与编码。", p.Ref(), p.Regs(), p.Order)
+		}
+		if target == Telegraf && p.Type == modbus.TypeBool && p.Bit == nil && p.Area >= modbus.AreaInputRegisters {
+			r.issue("WARN", "%s 寄存器 BOOL 按 UINT16 导出。", p.Ref())
+		}
+		if target == Telegraf && p.Area <= modbus.AreaDiscreteInputs && p.Scale != 1 {
+			r.issue("ERROR", "%s 位区不支持非单位倍率", p.Ref())
+		}
+		if target == Telegraf && scaledInteger(p) {
+			r.issue("WARN", "%s %s 按定点数导出，防止缩放后的小数被截断。", p.Ref(), p.Type)
+		}
+		if target == NodeRED && (p.Type == modbus.TypeInt64 || p.Type == modbus.TypeUint64) {
+			r.issue("WARN", "%s 超出 JS 安全整数范围时输出精确十进制字符串。", p.Ref())
+		}
+	}
+	return out, r
+}
+
+type block struct {
+	area       modbus.Area
+	start, end int
+	fields     []points.Point
+}
+
+func split(pts []points.Point) []block {
+	var blocks []block
+	for _, p := range pts {
+		start, end := int(p.Offset), int(p.Offset)+p.Regs()
+		n := len(blocks)
+		if n == 0 || blocks[n-1].area != p.Area || start > blocks[n-1].end || end-blocks[n-1].start > 120 {
+			blocks = append(blocks, block{area: p.Area, start: start})
+		}
+		b := &blocks[len(blocks)-1]
+		b.end = max(b.end, end)
+		b.fields = append(b.fields, p)
+	}
+	return blocks
+}
+
+func Generate(pts []points.Point, target TargetPlatform, c ExportProfile) Result {
+	fields, r := prepare(pts, target)
+	if r.Blocked() {
+		return r
+	}
+	blocks := split(fields)
+	r.Blocks = len(blocks)
+	if target == ViSCADA {
+		r.Data = viscada(fields)
+		return r
+	}
+	if target == Telegraf && (strings.Contains(c.Address, "${") || strings.Contains(c.DeviceName, "${")) {
+		r.issue("ERROR", "设备名称或地址含环境变量占位符。")
+	}
+	if c.DeviceName == "" {
+		c.DeviceName = "modbus_device"
+	}
+	if c.Mode == "" {
+		c.Mode = "tcp"
+	}
+	if c.BaudRate == 0 {
+		c.BaudRate = 9600
+	}
+	if c.FrameFormat == "" {
+		c.FrameFormat = "8N1"
+	}
+	if c.PollInterval == "" {
+		c.PollInterval = "10s"
+	}
+	if c.SlaveID == 0 {
+		c.SlaveID = 1
+	}
+	if c.SlaveID > 247 {
+		r.issue("ERROR", "站号应为 1–247")
+	}
+	interval, err := time.ParseDuration(c.PollInterval)
+	if err != nil || interval < time.Millisecond {
+		r.issue("ERROR", "轮询周期应至少为 1ms，例如 10s")
+	}
+	if target == NodeRED && interval.Milliseconds() > 2147483647 {
+		r.issue("ERROR", "轮询周期超过 Node-RED 定时器范围")
+	}
+	switch c.Mode {
+	case "tcp":
+		host, port, err := net.SplitHostPort(c.Address)
+		n, e := strconv.ParseUint(port, 10, 16)
+		if err != nil || host == "" || e != nil || n == 0 || strings.ContainsAny(host, " /?#@\r\n\t") {
+			r.issue("ERROR", "请填写 TCP 主机和端口，例如 192.168.1.10:502")
+		}
+	case "rtu":
+		f := c.FrameFormat
+		if strings.TrimSpace(c.Address) == "" || strings.ContainsAny(c.Address, "\r\n") || c.BaudRate < 1 || len(f) != 3 || f[0] != '8' || !strings.Contains("NEO", f[1:2]) || !strings.Contains("12", f[2:]) {
+			r.issue("ERROR", "请核对串口、波特率和帧格式，例如 8N1")
+		}
+	default:
+		r.issue("ERROR", "仅支持 Modbus TCP 或串口 RTU，请确认连接模式。")
+	}
+	if r.Blocked() {
+		return r
+	}
+	if target == Telegraf {
+		r.Data = toml(blocks, c)
+	} else {
+		r.Data = flow(blocks, c, interval)
+	}
+	return r
+}
+
+func number(n float64) string { return strconv.FormatFloat(n, 'g', -1, 64) }
+func jsonText(v any) string   { data, _ := json.Marshal(v); return string(data) }
+func scaledInteger(p points.Point) bool {
+	return p.Area >= modbus.AreaInputRegisters && p.Scale != 1 && (strings.HasPrefix(string(p.Type), "INT") || strings.HasPrefix(string(p.Type), "UINT"))
+}
+func tomlScale(n float64) string {
+	s := number(n)
+	if !strings.ContainsAny(s, "eE.") {
+		s += ".0"
+	}
+	return s
+}
+func toml(blocks []block, c ExportProfile) []byte {
+	var b strings.Builder
+	groups := []string{"", "coils", "discrete_inputs", "input_registers", "holding_registers"}
+	for _, part := range blocks {
+		fmt.Fprintf(&b, "[[inputs.modbus]]\n  name = %s\n  slave_id = %d\n  interval = %s\n  configuration_type = \"register\"\n", jsonText(c.DeviceName), c.SlaveID, jsonText(c.PollInterval))
+		if c.Mode == "tcp" {
+			fmt.Fprintf(&b, "  controller = %s\n", jsonText("tcp://"+c.Address))
+		} else {
+			addr := c.Address
+			if !strings.HasPrefix(strings.ToUpper(addr), "COM") {
+				addr = "file://" + addr
+			}
+			fmt.Fprintf(&b, "  controller = %s\n  baud_rate = %d\n  data_bits = 8\n  parity = %q\n  stop_bits = %s\n", jsonText(addr), c.BaudRate, c.FrameFormat[1:2], c.FrameFormat[2:])
+		}
+		fmt.Fprintf(&b, "  %s = [\n", groups[part.area])
+		lastBit := -1
+		for _, p := range part.fields {
+			if p.Bit != nil {
+				fmt.Fprintf(&b, "    # %d#%d -> %s\n", p.Offset, *p.Bit, jsonText(p.Name))
+				if lastBit == int(p.Offset) {
+					continue
+				}
+				lastBit = int(p.Offset)
+				p.Type = modbus.TypeUint16
+			}
+			if p.Area <= modbus.AreaDiscreteInputs {
+				fmt.Fprintf(&b, "    { name = %s, address = [%d] },\n", jsonText(p.Name), p.Offset)
+				continue
+			}
+			kind := string(p.Type)
+			if p.Type.Float() {
+				kind += "-IEEE"
+			}
+			if p.Type == modbus.TypeBool {
+				kind = "UINT16"
+			}
+			order := p.Order
+			if scaledInteger(p) {
+				if strings.HasPrefix(kind, "U") {
+					kind = "UFIXED"
+				} else {
+					kind = "FIXED"
+				}
+			}
+			fmt.Fprintf(&b, "    { name = %s, byte_order = %q, data_type = %q", jsonText(p.Name), order, kind)
+			if p.Type != points.TypeString {
+				fmt.Fprintf(&b, ", scale = %s", tomlScale(p.Scale))
+			}
+			addresses := make([]int, p.Regs())
+			for i := range addresses {
+				addresses[i] = int(p.Offset) + i
+			}
+			fmt.Fprintf(&b, ", address = %s },\n", jsonText(addresses))
+		}
+		b.WriteString("  ]\n\n")
+	}
+	return []byte(b.String())
+}
+
+func formula(s string) bool {
+	s = strings.TrimSpace(s)
+	return len(s) > 0 && strings.ContainsAny(s[:1], "=+-@")
+}
+
+func identifier(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || r >= '0' && r <= '9' {
+			if b.Len() == 0 && r >= '0' && r <= '9' {
+				b.WriteByte('_')
+			}
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+func viscada(fields []points.Point) []byte {
+	var b strings.Builder
+	b.WriteString("\uFEFF")
+	w := csv.NewWriter(&b)
+	w.UseCRLF = true
+	w.Write(strings.Split("点位名称,标识符,数据区,协议地址(0-based),Modicon地址,数据类型,字节序,位号,缩放系数,单位,读写权限,下限,上限,枚举映射", ","))
+	seen := map[string]bool{}
+	limit := func(v *float64) string {
+		if v == nil {
+			return ""
+		}
+		return number(*v)
+	}
+	for _, p := range fields {
+		id := identifier(p.Name)
+		if strings.Trim(id, "_") == "" {
+			id = fmt.Sprintf("point_%s_%d", p.Area.Prefix(), p.Offset)
+		}
+		id = unique(id, p.Offset, seen)
+		var enums []string
+		for _, k := range slices.Sorted(maps.Keys(p.Enum)) {
+			enums = append(enums, fmt.Sprintf("%d:%s", k, p.Enum[k]))
+		}
+		bit := ""
+		if p.Bit != nil {
+			bit = strconv.Itoa(*p.Bit)
+		}
+		access := "RO"
+		if p.RW {
+			access = "RW"
+		}
+		kind := string(p.Type)
+		if p.Type == points.TypeString {
+			kind += fmt.Sprintf("[%d]", p.Len)
+		}
+		w.Write([]string{p.Name, id, p.Area.Prefix(), strconv.Itoa(int(p.Offset)), modbus.Reference(p.Area, p.Offset), kind, string(p.Order), bit, number(p.Scale), p.Unit, access, limit(p.Min), limit(p.Max), strings.Join(enums, ";")})
+	}
+	w.Flush()
+	return []byte(b.String())
+}
+
+// The getter's first output is an array of words (or coil states).
+// Descriptors are JSON literals, never executable user-supplied code.
+const decoder = `
+const input = msg.payload, out = Object.create(null);
+if (!Array.isArray(input) || input.length < size) {node.error("Incomplete Modbus read",msg);return null;}
+function scaledInteger(v,scale) {
+  if (v <= BigInt(Number.MAX_SAFE_INTEGER) && v >= BigInt(Number.MIN_SAFE_INTEGER)) return Number(v)*Number(scale);
+  const [base,exp="0"]=scale.split("e");
+  const decimals=(base.split(".")[1]||"").length-Number(exp);
+  const n=v*BigInt(base.replace(".",""));
+  const sign=n<0n?"-":"";
+  const digits=(n<0n?-n:n).toString().padStart(decimals+1,"0");
+  return sign+(decimals>0?digits.slice(0,-decimals)+"."+digits.slice(-decimals):digits+"0".repeat(-decimals));
+}
+for(const f of fields) {
+  const words=input.slice(f.start,f.start+f.width);
+  if(f.bit!=null){out[f.name]=!!((words[0]>>>f.bit)&1);continue;}
+  if(f.coil){out[f.name]=f.type==="BOOL"?!!words[0]:Number(words[0])*Number(f.scale);continue;}
+  const raw=Buffer.alloc(2*f.width);
+  words.forEach((v,i)=>raw.writeUInt16BE(v,2*i));
+  if(f.type==="STRING"){
+    if(f.order==="BA")raw.swap16();
+    out[f.name]=raw.subarray(0,f.len).toString("utf8").replace(/\x00+$/g,"");continue;
+  }
+  const b=Buffer.from(Array.from(f.order,ch=>raw[ch.charCodeAt(0)-65]));
+  const readers={BOOL:"readUInt16BE",UINT16:"readUInt16BE",INT16:"readInt16BE",UINT32:"readUInt32BE",INT32:"readInt32BE",FLOAT32:"readFloatBE",FLOAT64:"readDoubleBE",UINT64:"readBigUInt64BE",INT64:"readBigInt64BE"};
+  const v=b[readers[f.type]](0);
+  out[f.name]=typeof v==="bigint"?scaledInteger(v,f.scale):f.type==="BOOL"?!!v:v*Number(f.scale);
+}
+msg.payload=out;
+return msg;`
+
+type node map[string]any
+
+func flow(blocks []block, c ExportProfile, interval time.Duration) []byte {
+	seed := jsonText(c)
+	id := func(role string, i int) string {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d", seed, role, i)))
+		return fmt.Sprintf("%x", sum[:8])
+	}
+	tab, client := id("tab", 0), id("client", 0)
+	cfg := node{"id": client, "type": "modbus-client", "name": c.DeviceName, "clienttype": "tcp", "unit_id": c.SlaveID, "bufferCommands": true, "commandDelay": 1, "clientTimeout": 1000, "reconnectOnTimeout": true, "reconnectTimeout": 2000, "tcpType": "DEFAULT"}
+	if c.Mode == "rtu" {
+		cfg["clienttype"] = "serial"
+		cfg["serialPort"] = c.Address
+		cfg["serialType"] = "RTU-BUFFERD"
+		cfg["serialBaudrate"] = c.BaudRate
+		cfg["serialDatabits"] = 8
+		cfg["serialStopbits"] = int(c.FrameFormat[2] - '0')
+		cfg["serialParity"] = map[byte]string{'N': "none", 'E': "even", 'O': "odd"}[c.FrameFormat[1]]
+	} else {
+		host, port, _ := net.SplitHostPort(c.Address)
+		n, _ := strconv.Atoi(port)
+		cfg["tcpHost"], cfg["tcpPort"] = host, n
+	}
+	nodes := []node{{"id": tab, "type": "tab", "label": c.DeviceName, "disabled": false}, cfg}
+	for i, b := range blocks {
+		var fields []node
+		for _, p := range b.fields {
+			fields = append(fields, node{"name": p.Name, "type": p.Type, "order": p.Order, "scale": number(p.Scale), "bit": p.Bit, "len": p.Len, "coil": p.Area <= modbus.AreaDiscreteInputs, "start": int(p.Offset) - b.start, "width": p.Regs()})
+		}
+		fc := []int{0, 1, 2, 4, 3}[b.area]
+		y := 80 + i*80
+		label := fmt.Sprintf("FC%02d · %d–%d", fc, b.start, b.end-1)
+		payload := node{"fc": fc, "unitid": c.SlaveID, "address": b.start, "quantity": b.end - b.start}
+		script := fmt.Sprintf("const size=%d, fields=%s;\n", b.end-b.start, jsonText(fields)) + decoder
+		nodes = append(nodes,
+			node{"id": id("poll", i), "type": "inject", "z": tab, "name": label, "props": []node{{"p": "payload"}}, "payload": jsonText(payload), "payloadType": "json", "repeat": strconv.FormatFloat(interval.Seconds(), 'f', -1, 64), "once": false, "x": 130, "y": y, "wires": [][]string{{id("read", i)}}},
+			node{"id": id("read", i), "type": "modbus-flex-getter", "z": tab, "server": client, "showErrors": true, "x": 370, "y": y, "wires": [][]string{{id("decode", i)}, {}}},
+			node{"id": id("decode", i), "type": "function", "z": tab, "name": "解码 " + label, "func": script, "outputs": 1, "x": 630, "y": y, "wires": [][]string{{id("debug", i)}}},
+			node{"id": id("debug", i), "type": "debug", "z": tab, "active": true, "tosidebar": true, "complete": "payload", "targetType": "msg", "x": 860, "y": y, "wires": [][]string{}},
+		)
+	}
+	data, _ := json.MarshalIndent(nodes, "", "  ")
+	return data
+}
