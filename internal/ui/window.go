@@ -118,7 +118,25 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 	ws.detailsItem = fyne.NewMenuItem("通信报文与解析面板", func() { ws.setDetailsShown(!ws.detailsSplit.Visible()) })
 	ws.detailsItem.Checked = ws.detailsSplit.Visible()
 	ws.detailsItem.Shortcut = &desktop.CustomShortcut{KeyName: fyne.KeyJ, Modifier: fyne.KeyModifierShortcutDefault}
-	items := []*fyne.MenuItem{ws.detailsItem, fyne.NewMenuItemSeparator(), closeToTray, fyne.NewMenuItemSeparator(),
+	presetItem := func(label string, preset LayoutPreset, key fyne.KeyName) *fyne.MenuItem {
+		it := fyne.NewMenuItem(label, func() {
+			if ws.presets != nil {
+				ws.presets.Apply(preset)
+			}
+		})
+		it.Checked = ws.presets != nil && ws.presets.Current() == preset
+		it.Shortcut = &desktop.CustomShortcut{KeyName: key, Modifier: fyne.KeyModifierShortcutDefault}
+		return it
+	}
+	items := []*fyne.MenuItem{
+		ws.detailsItem,
+		fyne.NewMenuItemSeparator(),
+		presetItem("巡检布局（主表最大化）", LayoutPresetInspect, fyne.Key1),
+		presetItem("排障布局（诊断台 · 规则）", LayoutPresetTroubleshoot, fyne.Key2),
+		presetItem("对比布局（诊断台 · 快照）", LayoutPresetCompare, fyne.Key3),
+		fyne.NewMenuItemSeparator(),
+		closeToTray,
+		fyne.NewMenuItemSeparator(),
 		fyne.NewMenuItem("恢复默认窗口大小与布局", func() {
 			workW, workH := platform.WorkArea()
 			ws.win.Resize(fitWorkspaceSize(defaultWorkspaceSize, workW, workH, ws.win.Canvas().Scale()))
@@ -127,8 +145,10 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 			ws.setDetailsShown(true)
 			ws.mainSplit.SetOffset(defaultReadShare)
 			ws.detailsSplit.SetOffset(0.58)
+			ws.syncDiagnosticPanelActive()
 			ws.win.CenterOnScreen()
-		})}
+		}),
+	}
 	items = append([]*fyne.MenuItem{ws.desktopTextSizeMenu(), ws.packetTextSizeMenu(), fyne.NewMenuItemSeparator()}, items...)
 	if runtime.GOOS == "windows" {
 		items = append([]*fyne.MenuItem{ws.windowsAppearanceMenu()}, items...)
@@ -199,6 +219,7 @@ func (ws *Workspace) refreshAppearance() {
 	if ws.closed { return }
 	ws.setMenu()
 	if ws.bar != nil { refreshConnectionParameterThemes(ws.bar) }
+	if ws.highlight != nil { ws.highlight.SetDarkTheme(isDarkTheme(ws.app)) }
 	ws.refreshAll()
 	ws.traffic.list.Refresh()
 	ws.controlTraffic.list.Refresh()
@@ -230,11 +251,14 @@ func (ws *Workspace) setDetailsShown(on bool) {
 	}
 	ws.refreshDetailsToggle()
 	ws.mainSplit.Refresh()
+	ws.syncDiagnosticPanelActive()
 	if on {
 		if p := ws.activeTraffic(); p != nil {
 			p.flush()
 		} else if ws.tabs != nil && ws.tabs.Selected() == ws.probeTab && ws.probePanel != nil {
 			ws.probePanel.onSelected()
+		} else if ws.tabs != nil && ws.tabs.Selected() == ws.diagTab {
+			ws.syncDiagnosticWorkbenchSelection(ws.current())
 		}
 	}
 	ws.app.Preferences().SetBool(prefShowDetails, on)
