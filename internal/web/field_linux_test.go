@@ -36,12 +36,27 @@ func TestFieldBrowser(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write([]byte(strings.Replace(string(page), "</body>", fieldBrowserScript+"</body>", 1)))
 	})
+	// Chrome dumps the page on load. Keep one image pending until the
+	// asynchronous API requests and Blob reads finish in real time.
+	gate, release := context.WithCancel(context.Background())
+	mux.HandleFunc("GET /wait-for-field", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-gate.Done():
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /field-finished", func(w http.ResponseWriter, _ *http.Request) {
+		release()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
+	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, chrome, "--headless", "--disable-gpu", "--no-first-run",
-		"--user-data-dir="+t.TempDir(), "--virtual-time-budget=15000", "--dump-dom", server.URL+"/test").CombinedOutput()
+		"--user-data-dir="+t.TempDir(), "--dump-dom", server.URL+"/test").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "<body>field-ok</body>") {
 		t.Fatalf("browser: %v: %s", err, out[max(0, len(out)-1600):])
 	}
@@ -50,11 +65,11 @@ func TestFieldBrowser(t *testing.T) {
 	}
 }
 
-const fieldBrowserScript = `<script>
-window.addEventListener('load', async () => {
+const fieldBrowserScript = `<img hidden src="/wait-for-field" alt=""><script>
+document.addEventListener('DOMContentLoaded', async () => {
   const assert = (ok, what) => { if (!ok) throw Error(what) }
   const wait = async (test, what) => {
-    for (let i=0;i<150;i++) {
+    for (let i=0;i<500;i++) {
       if (test()) return
       await new Promise(resolve => setTimeout(resolve, 10))
     }
@@ -118,5 +133,6 @@ window.addEventListener('load', async () => {
     assert($('export-actions').hidden && !$('export-preview').textContent, 'invalid export')
     document.body.textContent='field-ok'
   } catch (e) { document.body.textContent='field-error '+e.stack }
+  finally { fetch('/field-finished') }
 })
 </script>`
