@@ -116,6 +116,12 @@ Windows 同一版本提供标准版和兼容版。每个 macOS、Linux Web 发�
 | 打包编译 | `build/`：macOS、Windows、Linux Web 版打包脚本，发版工具和图标生成器；`.github/workflows/`：持续集成 |
 | 各版本构建文件 | `dist/vX.Y.Z/`：该版本安装包、差异说明、SHA-256 和发布记录。仅提交各版源说明，构建产物在发布页下载 |
 
-## 许可证
+## 开源协议与署名说明
 
-[MIT](LICENSE)
+本项目采用 [MIT License](LICENSE) 开源，版权归 **xiaolengWangWang** 所有。
+
+你可以自由使用、修改或分发本项目，但请务必：
+
+1. 保留 `LICENSE` 文件及原版权声明（`Copyright (c) 2026 xiaolengWangWang`）；
+2. 在衍生项目、二次开发或改名发布时，请在 README 或软件“关于”页面注明原项目出处：
+   `基于 [modbus-ai-studio](https://github.com/xiaolengWangWang/modbus-ai-studio) 修改`
