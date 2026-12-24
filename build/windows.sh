@@ -68,19 +68,28 @@ build() {
 	# 链接后重写资源，确保最终 exe 使用项目的清单、图标和版本信息。
 	run_winres patch --no-backup --in assets/icon/windows/winres.json \
 		--product-version "$VERSION" --file-version "$VERSION" "$2/ModbusAIStudio.exe"
-	# 说明文件用 UTF-8 BOM + CRLF，记事本打开不乱码
-	printf '\357\273\277' >"$2/README.txt"
-	sed -e "s/{{VERSION}}/$VERSION/g" -e 's/$/\r/' platform/windows/README.txt >>"$2/README.txt"
+	# 说明文件用 UTF-8 BOM + CRLF，记事本打开不乱码；同时在末尾附完整 MIT 许可原文，兼容旧版更新器白名单。
 	# Check the exact packaged bytes before uploading: encrypted/invalid templates
 	# must never produce an unreadable installer README.
-	python3 - "$2/README.txt" "$VERSION" <<'PY'
+	python3 - platform/windows/README.txt LICENSE "$2/README.txt" "$VERSION" <<'PY'
 import pathlib
 import sys
 
-text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig")
-assert "E-Safe" not in text and "\0" not in text
-assert sys.argv[2] in text and "50 MB" in text
-assert "{{VERSION}}" not in text
+readme = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig")
+license_text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8-sig")
+version = sys.argv[4]
+
+readme = readme.replace("\r\n", "\n").replace("\r", "\n").replace("{{VERSION}}", version).rstrip("\n")
+license_text = license_text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+combined = readme + "\n\n---\n\n" + license_text + "\n"
+
+assert "E-Safe" not in combined and "\0" not in combined
+assert version in combined and "50 MB" in combined
+assert "{{VERSION}}" not in combined
+assert "Permission is hereby granted" in combined and "THE SOFTWARE IS PROVIDED" in combined
+
+raw = b"\xef\xbb\xbf" + combined.replace("\n", "\r\n").encode("utf-8")
+pathlib.Path(sys.argv[3]).write_bytes(raw)
 PY
 	(cd "$DIST" && zip -9qr "$(basename "$2").zip" "$(basename "$2")")
 	echo "  $2.zip"

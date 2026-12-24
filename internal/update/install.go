@@ -51,9 +51,9 @@ func installZip(pkg, dir string) (string, error) {
 	const maxUncompressed=512<<20
 	var total uint64
 	var root string
-	allowed:=map[string]bool{mainExe:true,"modbus-cli.exe":true,"README.txt":true,"VERSION.txt":true,"opengl32.dll":true,"libgallium_wgl.dll":true,"Mesa-LICENSE.txt":true}
+	allowed:=map[string]bool{mainExe:true,"modbus-cli.exe":true,"README.txt":true,"VERSION.txt":true,"LICENSE":true,"opengl32.dll":true,"libgallium_wgl.dll":true,"Mesa-LICENSE.txt":true}
 	seen:=map[string]bool{}
-	if len(z.File)>8{return "",errors.New("安装包文件数量超出限制")}
+	if len(z.File)>16{return "",errors.New("安装包文件数量超出限制")}
 	for _,f:=range z.File{
 		if strings.ContainsAny(f.Name, "\\:\x00") { return "", errors.New("安装包包含不安全路径") }
 		if f.FileInfo().IsDir(){
@@ -139,7 +139,7 @@ func extract(f *zip.File, dst string) error {
 // cleanupDir removes only known package backups with an existing regular target.
 func cleanupDir(dir string) {
  release,err:=acquireInstallLock(dir);if err!=nil{return};defer release()
- for _, name := range []string{mainExe,"modbus-cli.exe","README.txt","VERSION.txt","opengl32.dll","libgallium_wgl.dll","Mesa-LICENSE.txt"} {
+ for _, name := range []string{mainExe,"modbus-cli.exe","README.txt","VERSION.txt","LICENSE","opengl32.dll","libgallium_wgl.dll","Mesa-LICENSE.txt"} {
   target := filepath.Join(dir,name)
   info, err := os.Lstat(target)
   if err != nil || !info.Mode().IsRegular() { continue }

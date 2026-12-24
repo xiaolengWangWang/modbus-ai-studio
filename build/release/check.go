@@ -614,7 +614,7 @@ func windowsFiles(pkg string) []string {
 
 var mesaFiles = []string{"opengl32.dll", "libgallium_wgl.dll", "Mesa-LICENSE.txt"}
 
-// unpackWindows 把 Windows zip 解压到 dir。包里只能有顶层目录下的 windowsFiles，路径用 /（自动更新按这个解压），
+// unpackWindows 把 Windows zip 解压到 dir。包里只能有顶层目录下的 windowsFiles（可选独立 LICENSE），路径用 /（自动更新按这个解压），
 // README 要能在记事本里正常显示。
 func unpackWindows(pkg, version, dir string) error {
 	zr, err := zip.OpenReader(pkg)
@@ -628,6 +628,8 @@ func unpackWindows(pkg, version, dir string) error {
 	for _, f := range files {
 		want[top+f] = false
 	}
+	optional := map[string]bool{top + "LICENSE": true}
+	seenOptional := map[string]bool{}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -635,10 +637,16 @@ func unpackWindows(pkg, version, dir string) error {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
-		if _, ok := want[f.Name]; !ok {
-			return fmt.Errorf("多了 %s，包里只该有 %s", f.Name, strings.Join(files, "、"))
+		if _, ok := want[f.Name]; ok {
+			want[f.Name] = true
+		} else if optional[f.Name] {
+			if seenOptional[f.Name] {
+				return fmt.Errorf("重复的 %s", f.Name)
+			}
+			seenOptional[f.Name] = true
+		} else {
+			return fmt.Errorf("多了 %s，包里只该有 %s（可选 LICENSE）", f.Name, strings.Join(files, "、"))
 		}
-		want[f.Name] = true
 		if path.Base(f.Name) == "README.txt" {
 			rc, err := f.Open()
 			if err != nil {
