@@ -37,6 +37,7 @@ for arch in amd64 arm64; do
 	echo "编译 $name ($arch)…"
 	GOARCH=$arch CC="clang -arch $([ $arch = amd64 ] && echo x86_64 || echo arm64)" \
 		go build -trimpath -tags no_emoji -ldflags "-s -w -X main.version=$VERSION" -o "$app/Contents/MacOS/modbus-ai" ./cmd/modbus-ai
+	cp LICENSE "$app/Contents/Resources/LICENSE"
 	cp "$DIST/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 	sed "s/{{VERSION}}/$VERSION/g" platform/macos/Info.plist >"$app/Contents/Info.plist"
 	codesign --force --deep --sign - "$app"

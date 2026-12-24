@@ -1,6 +1,6 @@
 #!/bin/sh
 # 编译命令行工具 modbus-cli：Windows x64、macOS Intel / Apple Silicon、Linux x64 / ARM64 各打一个包，解压即用。
-# 不需要 cgo，五个包都在一台机器上交叉编译。包里的 README.txt 是 modbus-cli manual 的输出，和程序里的说明一字不差。
+# 不需要 cgo，五个包都在一台机器上交叉编译。包里的 README.txt 是 modbus-cli manual 的输出，末尾附 MIT 许可证。
 # 文件名是小写的 modbus-cli-x.y.z-<系统>-<架构>：桌面版检查更新按“-Windows-x64.zip”这类结尾找安装包，
 # CLI 的包不能和它同结尾，否则已经装好的旧版本会把 CLI 的包当成更新下载。
 # 用法：build/cli.sh（版本号取自 cmd/modbus-ai/main.go，也可用 VERSION=x.y.z 指定）
@@ -19,6 +19,8 @@ sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256
 
 MANUAL="$DIST/modbus-cli-$VERSION-manual.txt"
 go run -ldflags "$LDFLAGS" ./cmd/modbus-cli manual >"$MANUAL"
+printf '\n' >>"$MANUAL"
+cat LICENSE >>"$MANUAL"
 if grep -q E-Safe "$MANUAL" || ! grep -q "modbus-cli $VERSION" "$MANUAL"; then
 	echo "$MANUAL 不是明文说明（被加密软件加密了？），停止打包"; exit 1
 fi
