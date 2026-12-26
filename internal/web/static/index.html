@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 <script src="field.js" defer></script>
+<script src="regsearch.js" defer></script>
 </head>
 <body>
 
@@ -76,6 +77,7 @@
       <button id="field-open" class="ghost diagnostic" aria-haspopup="dialog">体检与导出</button>
       <button id="probe-status" class="probe-status" hidden></button>
       <button id="scan" class="ghost diagnostic" title="找出总线上在应答的站号（Slave ID）">搜索站号</button>
+      <button id="regsearch-open" class="ghost diagnostic" title="两阶段只读发现：先搜站号，再按分段或全量搜索寄存器并筛选可用/非0">搜索寄存器</button>
       <button id="tables-layout" aria-controls="tables" aria-pressed="false" title="在宽屏上切换读取窗口的排列方式" hidden>单列显示</button>
     </div>
     <div id="tables-browser" class="tables-browser" hidden>
@@ -388,6 +390,71 @@
       </div>
     </section>
     <div role="status" id="field-message"></div>
+  </div>
+</dialog>
+
+<dialog id="regsearch-dialog" aria-labelledby="regsearch-title">
+  <div class="field-box">
+    <div class="field-bar">
+      <h3 id="regsearch-title">搜索站号与寄存器（只读）</h3>
+      <button id="regsearch-close" class="ghost">关闭</button>
+    </div>
+    <form id="regsearch-form">
+      <div class="fields">
+        <label><input id="rs-auto-slave" type="checkbox" checked> 先搜索站号（阶段 1）</label>
+        <label>起始站号 <input id="rs-from" type="number" min="1" max="255" value="1"></label>
+        <label>结束站号 <input id="rs-to" type="number" min="1" max="255" value="32"></label>
+        <label>指定站号（跳过阶段1） <input id="rs-slaves" value="1" placeholder="如 1,2,5"></label>
+        <label>范围模式
+          <select id="rs-mode">
+            <option value="segmented">分段搜索</option>
+            <option value="full">全量搜索（0–65535）</option>
+          </select>
+        </label>
+        <label>分段范围 <input id="rs-range" value="0:2000" placeholder="40001:200,41001:100"></label>
+        <label>全量策略
+          <select id="rs-strategy">
+            <option value="fast">快速跃迁（推荐）</option>
+            <option value="exact">精确全量（不漏点）</option>
+          </select>
+        </label>
+        <label>数据区/功能码 <input id="rs-areas" value="3,4" placeholder="1/2/3/4 或 4x,3x"></label>
+        <label>目标数值（可选） <input id="rs-value" placeholder="如 23.5"></label>
+        <label>容差 <input id="rs-tol" type="number" step="any" min="0" value="0.05"></label>
+        <label><input id="rs-scales" type="checkbox"> 尝试常用倍率</label>
+        <label>ASCII 文本（可选） <input id="rs-needle" placeholder="如 SN123"></label>
+      </div>
+      <div class="field-bar">
+        <button id="rs-start" type="submit" class="primary">开始搜索</button>
+        <button id="rs-stop" type="button" hidden>停止</button>
+        <select id="rs-delta" aria-label="二次筛选条件">
+          <option value="changed">变化了</option>
+          <option value="inc">增大</option>
+          <option value="dec">减小</option>
+          <option value="unchanged">保持不变</option>
+          <option value="eq">等于目标值</option>
+        </select>
+        <button id="rs-refine" type="button" disabled>二次筛选</button>
+      </div>
+    </form>
+    <p id="rs-status" class="muted">仅执行只读 FC01–04 扫描；搜索完成后可本地零发包筛选“可用 / 非 0”。</p>
+    <div id="rs-error" class="error" role="alert"></div>
+    <div class="field-bar">
+      <label>结果筛选
+        <select id="rs-filter">
+          <option value="nonzero" selected>可用且非 0</option>
+          <option value="usable">全部可用</option>
+          <option value="zero">仅全 0</option>
+          <option value="changed">仅变化中</option>
+          <option value="error">仅异常段</option>
+          <option value="all">全部</option>
+        </select>
+      </label>
+      <input id="rs-text" type="search" placeholder="按地址、值、Hex、站号筛选…" aria-label="筛选搜索结果">
+      <button id="rs-csv" type="button" disabled>导出点表草稿 CSV</button>
+      <button id="rs-json" type="button" disabled>下载快照 JSON</button>
+    </div>
+    <div id="rs-results" class="field-scroll"></div>
   </div>
 </dialog>
 </body>

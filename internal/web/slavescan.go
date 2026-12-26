@@ -82,8 +82,8 @@ func (s *Server) scanning() bool {
 	return s.scan.view.Running
 }
 
-// busy 表示正在检测寄存器或搜索站号，这时不能再开始另一个。
-func (s *Server) busy() bool { return s.probing() || s.scanning() }
+// busy 表示正在检测寄存器、搜索站号或搜索寄存器，这时不能再开始另一个。
+func (s *Server) busy() bool { return s.probing() || s.scanning() || s.regSearching() }
 
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var in scanRequest

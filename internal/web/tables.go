@@ -273,7 +273,7 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	s.dev.mu.Lock()
 	c, owner, session := s.dev.client, s.dev.ctx, s.dev.session
 	s.dev.mu.Unlock()
-	probing, scanning := s.probing(), s.scanning()
+	probing, scanning := s.probing(), s.scanning() || s.regSearching()
 	if paused || probing || scanning || c == nil {
 		status := "offline" // 连接的原因在顶部状态和日志里
 		switch {
@@ -507,8 +507,9 @@ type stateView struct {
 	Tables  []tableView `json:"tables"`
 	Logs    []logView   `json:"logs"`
 	Record  recordView  `json:"record"`
-	Probe   *probeBrief `json:"probe,omitempty"` // 最近一次检测寄存器的进度或结论
-	Scan    *scanView   `json:"scan,omitempty"`  // 最近一次搜索站号的进度或结果
+	Probe     *probeBrief     `json:"probe,omitempty"`     // 最近一次检测寄存器的进度或结论
+	Scan      *scanView       `json:"scan,omitempty"`      // 最近一次搜索站号的进度或结果
+	RegSearch *regSearchBrief `json:"regSearch,omitempty"` // 最近一次搜索寄存器的进度或结果
 }
 
 func (s *Server) state() stateView {
@@ -523,7 +524,7 @@ func (s *Server) state() stateView {
 		v.Record = recordView{Enabled: true, File: baseName(r.Path()), Dropped: r.Dropped.Load()}
 	}
 	s.mu.Lock()
-	j, sj := s.probe, s.scan
+	j, sj, rj := s.probe, s.scan, s.regSearch
 	s.mu.Unlock()
 	if j != nil {
 		b := j.brief()
@@ -532,6 +533,10 @@ func (s *Server) state() stateView {
 	if sj != nil {
 		sv := sj.snapshot()
 		v.Scan = &sv
+	}
+	if rj != nil {
+		rb := rj.snapshotBrief()
+		v.RegSearch = &rb
 	}
 	return v
 }

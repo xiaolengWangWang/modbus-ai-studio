@@ -288,7 +288,16 @@ func (ws *Workspace) showSlaveScanResultWithSummary(hits []slavescan.Hit, err er
 			}
 			ws.saveDiagnosticFile("scan.json", data)
 		})
-		resultView = container.NewBorder(nil, save, nil, nil, scroll)
+		searchRegs := widget.NewButton("用已发现站号搜索寄存器…", func() {
+			ids := make([]byte, 0, len(hits))
+			for _, hit := range hits {
+				if hit.ID >= 1 && hit.ID <= 255 {
+					ids = append(ids, byte(hit.ID))
+				}
+			}
+			ws.openRegSearchDialog(ids...)
+		})
+		resultView = container.NewBorder(nil, container.NewHBox(save, searchRegs), nil, nil, scroll)
 	}
 	var others []string // 和读取窗口现在用的不同的站号
 	if len(ws.windows) > 0 {

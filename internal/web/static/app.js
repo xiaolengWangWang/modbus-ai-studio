@@ -147,6 +147,7 @@ function render(st) {
   renderLogs(st.logs || []);
   renderProbe(st.probe);
   renderScan(st.scan);
+  if (typeof window.onRegSearchState === 'function') window.onRegSearchState(st.regSearch);
 }
 
 const CONN_TEXT = { connected: '已连接', connecting: '连接中…', reconnecting: '连接断开，正在重连', disconnected: '未连接', probing: '检测寄存器中，常规连接暂时让给检测' };
