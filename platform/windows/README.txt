@@ -54,8 +54,9 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
-### 3.1.1 安全加固与可靠性修复
+### 3.2.0 搜索站号与寄存器及安全可靠性加固
 
+- 新功能（搜索站号与寄存器）：支持两阶段只读发现（先搜索在线站号，再对勾选站号执行分段或全量 0–65535 寄存器搜索；支持 0x01 剪枝、0x02 精确二分/快速跃迁、连续超时熔断、断点续扫、二次筛选 Refine）；搜索后提供零发包的“可用且非 0 / 全部可用 / 仅全 0 / 仅变化中 / 仅异常段”本地筛选，并支持一键新建读取窗口与导出点表草稿 CSV（桌面端、Linux Web、modbus-cli discover 三端同步）。
 - 自动更新加固：优先使用 GitHub 源，校验 HTTPS 下载域名白名单（含 `foruda.gitee.com` 回退镜像）与重定向并拒绝带 userinfo 的地址；安装前校验 SHA-256，缓存目录与临时文件权限收紧；兼容版仅允许匹配的 Mesa 文件；macOS 清理旧备份与安装共享锁。
 - 安全与可靠性修复：完善控制区防写、回读部分失败与恢复裁决记录、CLI 参数边界与文件大小上限、AI 密钥换行拦截与脱敏、Web Host/Origin/可信代理/下载限流/测点防重叠/会话隔离/断线停扫、点表归一化/合并/有限值/跨度别名校验、EVR1 与双轨排序/早停、诊断单行转义与坏质量跳过规则、导出精度与节点 ID 防冲突、Recorder.Prune 事务与 smartPoll 一致性。
 - 清理与文档：全部 GitHub Actions 固定为 40 位 commit SHA；构建脚本版本号正则收紧；移除未接入的旧版 recorder/v16 死代码与过期资料，同步更新 SQLite 存储、常见问题与发版文档。
