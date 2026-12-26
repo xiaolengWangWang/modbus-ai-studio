@@ -230,6 +230,9 @@ func validateControl(ctx context.Context, c *modbus.Client, t Target, regs []uin
 	if c == nil {
 		return errors.New("设备未连接")
 	}
+	if !t.Area.Writable() {
+		return fmt.Errorf("只读数据区 %s 禁止控制写入或恢复", t.Area.Prefix())
+	}
 	if t.Slave == 0 && c.Mode() != modbus.ModeTCP {
 		return errors.New("广播地址 0 无法读取原值及回读验证，禁止验证写入或恢复")
 	}

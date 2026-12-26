@@ -359,6 +359,7 @@ func (d *device) disconnect() {
 
 func (d *device) disconnectLocked() {
 	d.s.stopProbe()
+	d.s.stopScan()
 	d.mu.Lock()
 	client, cancel, session, state := d.client, d.cancel, d.session, d.state
 	d.health = nil

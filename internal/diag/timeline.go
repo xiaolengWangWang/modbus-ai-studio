@@ -193,6 +193,9 @@ func DecodeTCPFrame(linkType int, raw []byte) (TCPMeta, bool) {
 		if ipData[9] != 6 { // IPPROTO_TCP
 			return TCPMeta{}, false
 		}
+		if binary.BigEndian.Uint16(ipData[6:8])&0x1FFF != 0 { // skip non-first IPv4 fragments
+			return TCPMeta{}, false
+		}
 		totalLen := int(binary.BigEndian.Uint16(ipData[2:4]))
 		if totalLen >= ihl && totalLen <= len(ipData) {
 			tcpData = ipData[ihl:totalLen]
@@ -428,9 +431,16 @@ func BuildDualTrackTimeline(in TimelineInput) DualTrackTimeline {
 		return false
 	})
 
-	if len(out.Events) > 0 {
-		out.From = out.Events[0].Timestamp
-		out.To = out.Events[len(out.Events)-1].Timestamp
+	for _, ev := range out.Events {
+		if ev.Timestamp.IsZero() {
+			continue
+		}
+		if out.From.IsZero() || ev.Timestamp.Before(out.From) {
+			out.From = ev.Timestamp
+		}
+		if out.To.IsZero() || ev.Timestamp.After(out.To) {
+			out.To = ev.Timestamp
+		}
 	}
 
 	classifyDualTrack(&out)
@@ -469,6 +479,11 @@ func classifyDualTrack(tl *DualTrackTimeline) {
 		tl.VerdictTitle = "仅应用层数据（缺少 PCAPNG 网络抓包）"
 		tl.VerdictDetail = fmt.Sprintf("检测到 %d 次应用层异常，但当前会话未采集到网络层 PCAPNG 帧，无法区分网络丢包与从站超时。", tl.AppErrorCount)
 		tl.Evidence = append(tl.Evidence, "网络层帧数: 0")
+	case tl.AppErrorCount > 0:
+		tl.Verdict = VerdictInsufficientNetwork
+		tl.VerdictTitle = "应用层异常原因待进一步核对"
+		tl.VerdictDetail = fmt.Sprintf("检测到 %d 次应用层异常，但当前网络层未见对应的 TCP 重传、RST/FIN、协议异常或纯超时特征，请核对 CRC/连接状态及抓包范围。", tl.AppErrorCount)
+		tl.Evidence = append(tl.Evidence, fmt.Sprintf("应用层异常: %d，网络层帧数: %d", tl.AppErrorCount, tl.NetworkCount))
 	default:
 		tl.Verdict = VerdictHealthy
 		tl.VerdictTitle = "双轨通信正常"

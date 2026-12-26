@@ -243,6 +243,16 @@ func modeName(m modbus.Mode) string {
 	return string(m)
 }
 
+func slaveID(allowZero bool) byte {
+	if *slave > 255 {
+		fail("Slave ID 应为 0–255")
+	}
+	if !allowZero && *slave == 0 {
+		fail("Slave ID 应为 1–255")
+	}
+	return byte(*slave)
+}
+
 // connect 按选项连接。retries 是读请求超时后的重试次数，扫描从站、检测寄存器时不重试；observe 另外接收收发的报文。
 func connect(ctx context.Context, retries int, observe ...func(modbus.Packet)) *modbus.Client {
 	m := mode()

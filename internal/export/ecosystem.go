@@ -69,6 +69,19 @@ func unique(name string, off uint16, seen map[string]bool) string {
 	return name
 }
 
+func hasTelegrafEnvVar(s string) bool {
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] != '$' {
+			continue
+		}
+		c := s[i+1]
+		if c == '{' || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
 func prepare(pts []points.Point, target TargetPlatform) ([]points.Point, Result) {
 	var r Result
 	if target != Telegraf && target != ViSCADA && target != NodeRED {
@@ -101,7 +114,7 @@ func prepare(pts []points.Point, target TargetPlatform) ([]points.Point, Result)
 				r.issue("WARN", "%s CSV 中可能触发公式的文本将加前置单引号，导入时请核对。", p.Ref())
 			}
 		}
-		if target == Telegraf && strings.Contains(p.Name, "${") {
+		if target == Telegraf && hasTelegrafEnvVar(p.Name) {
 			r.issue("ERROR", "%s 点名包含环境变量占位符。", p.Ref())
 			continue
 		}
@@ -186,7 +199,7 @@ func Generate(pts []points.Point, target TargetPlatform, c ExportProfile) Result
 		r.Data = viscada(fields, record)
 		return r
 	}
-	if target == Telegraf && (strings.Contains(c.Address, "${") || strings.Contains(c.DeviceName, "${")) {
+	if target == Telegraf && (hasTelegrafEnvVar(c.Address) || hasTelegrafEnvVar(c.DeviceName)) {
 		r.issue("ERROR", "设备名称或地址含环境变量占位符。")
 	}
 	if c.DeviceName == "" {
@@ -416,20 +429,45 @@ const decoder = `
 const input = msg.payload, out = Object.create(null);
 if (!Array.isArray(input) || input.length < size) {node.error("Incomplete Modbus read",msg);return null;}
 function scaledInteger(v,scale) {
-  if (v <= BigInt(Number.MAX_SAFE_INTEGER) && v >= BigInt(Number.MIN_SAFE_INTEGER)) return Number(v)*Number(scale);
-  const [base,exp="0"]=scale.split("e");
-  const decimals=(base.split(".")[1]||"").length-Number(exp);
-  const n=v*BigInt(base.replace(".",""));
-  const sign=n<0n?"-":"";
-  const digits=(n<0n?-n:n).toString().padStart(decimals+1,"0");
-  return sign+(decimals>0?digits.slice(0,-decimals)+"."+digits.slice(-decimals):digits+"0".repeat(-decimals));
+  const s = String(scale);
+  if (s === "1" || s === "1.0") {
+    if (v <= BigInt(Number.MAX_SAFE_INTEGER) && v >= BigInt(Number.MIN_SAFE_INTEGER)) return Number(v);
+    return v.toString();
+  }
+  const m = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m) return Number(v)*Number(scale);
+  const scaleNeg = m[1] === "-";
+  const frac = m[3] || "";
+  const decimals = frac.length - Number(m[4] || "0");
+  let n = v * BigInt(m[2] + frac);
+  if (n === 0n) return 0;
+  if (scaleNeg) n = -n;
+  const sign = n < 0n ? "-" : "";
+  const mag = n < 0n ? -n : n;
+  const text = decimals > 0
+    ? (() => {
+        const d = mag.toString().padStart(decimals + 1, "0");
+        const intPart = d.slice(0, -decimals);
+        const fracPart = d.slice(-decimals).replace(/0+$/, "");
+        return fracPart ? intPart + "." + fracPart : intPart;
+      })()
+    : mag.toString() + "0".repeat(-decimals);
+  if (!text.includes(".")) {
+    const bi = BigInt(sign + text);
+    if (bi <= BigInt(Number.MAX_SAFE_INTEGER) && bi >= BigInt(Number.MIN_SAFE_INTEGER)) return Number(bi);
+  }
+  return sign + text;
 }
 for(const f of fields) {
   const words=input.slice(f.start,f.start+f.width);
   if(f.bit!=null){out[f.name]=!!((words[0]>>>f.bit)&1);continue;}
   if(f.coil){out[f.name]=f.type==="BOOL"?!!words[0]:Number(words[0])*Number(f.scale);continue;}
   const raw=Buffer.alloc(2*f.width);
-  words.forEach((v,i)=>raw.writeUInt16BE(v,2*i));
+  for(let i=0;i<words.length;i++){
+    const w=words[i];
+    if(!Number.isInteger(w)||w<0||w>65535){node.error("Invalid Modbus register word",msg);return null;}
+    raw.writeUInt16BE(w,2*i);
+  }
   if(f.type==="STRING"){
     if(f.order==="BA")raw.swap16();
     out[f.name]=raw.subarray(0,f.len).toString("utf8").replace(/\x00+$/g,"");continue;

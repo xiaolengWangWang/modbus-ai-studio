@@ -45,3 +45,18 @@ func TestClassifyInt64OrderMismatch(t *testing.T) {
 		t.Fatalf("得到 %s（%s）", res, hint)
 	}
 }
+
+func TestValidateControlRejectsReadOnlyAreas(t *testing.T) {
+	c := &modbus.Client{}
+	for _, area := range []modbus.Area{modbus.AreaDiscreteInputs, modbus.AreaInputRegisters} {
+		tg := Target{Slave: 1, Area: area, Address: 0, Type: modbus.TypeUint16}
+		if err := validateControl(t.Context(), c, tg, []uint16{1}, false); err == nil {
+			t.Fatalf("read-only area %s must be rejected", area.Prefix())
+		}
+	}
+	// AreaNone stays accepted for legacy callers defaulting to holding registers.
+	tg := Target{Slave: 1, Area: modbus.AreaNone, Address: 0, Type: modbus.TypeUint16}
+	if err := validateControl(t.Context(), c, tg, []uint16{1}, false); err != nil {
+		t.Fatalf("AreaNone unexpectedly rejected: %v", err)
+	}
+}

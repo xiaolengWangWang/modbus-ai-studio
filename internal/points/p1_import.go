@@ -266,8 +266,10 @@ func pointIdentityKey(p ImportPointDraft) string {
 	return fmt.Sprintf("addr:%d:%s:%s", p.SlaveID, strings.ToLower(strings.TrimSpace(p.Region)), strings.TrimSpace(p.Address))
 }
 
-// ApplyImportStrategy builds a new point slice according to the chosen import strategy
-// without mutating existing or incoming slices.
+// ApplyImportStrategy builds a new point draft slice according to the chosen
+// import strategy without mutating existing or incoming slices.
+// Note: this operates on draft previews (Append concatenates rows; Replace
+// merges by identity key). For workspace Table commits, use MergeTableWithStrategy.
 func ApplyImportStrategy(existing []ImportPointDraft, incoming []ImportPointDraft, strategy ImportStrategy) (ImportApplyResult, error) {
 	switch strategy {
 	case ImportStrategyNewWindow:
@@ -297,12 +299,16 @@ func ApplyImportStrategy(existing []ImportPointDraft, incoming []ImportPointDraf
 		for i, p := range out {
 			indexByKey[pointIdentityKey(p)] = i
 		}
+		replacedExisting := make(map[int]struct{})
 		var added, replaced int
 		for _, inc := range incoming {
 			key := pointIdentityKey(inc)
 			if idx, ok := indexByKey[key]; ok {
 				out[idx] = inc
 				replaced++
+				if idx < len(existing) {
+					replacedExisting[idx] = struct{}{}
+				}
 			} else {
 				indexByKey[key] = len(out)
 				out = append(out, inc)
@@ -313,7 +319,7 @@ func ApplyImportStrategy(existing []ImportPointDraft, incoming []ImportPointDraf
 			Points:   out,
 			Added:    added,
 			Replaced: replaced,
-			Kept:     len(existing) - replaced,
+			Kept:     len(existing) - len(replacedExisting),
 		}, nil
 
 	default:
@@ -330,14 +336,20 @@ type TableMergeStats struct {
 }
 
 // MergeTableWithStrategy builds a new point Table according to the chosen ImportStrategy
-// without mutating the existing Table.
+// without mutating the existing Table, validating bounds, multi-register overlaps,
+// and bit-vs-register exclusivity via Table.Add.
 //   - ImportStrategyReplace: replaces the entire table with incoming points (default desktop behavior).
 //   - ImportStrategyAppend: keeps all existing points and merges incoming points (same key updates in place).
 //   - ImportStrategyNewWindow: returns a fresh table with only incoming points and sets CreateNewWindow=true.
 func MergeTableWithStrategy(existing Table, incoming []Point, strategy ImportStrategy) (Table, TableMergeStats, error) {
 	switch strategy {
 	case ImportStrategyReplace:
-		out := NewTable(incoming)
+		out := make(Table, len(incoming))
+		for _, p := range incoming {
+			if err := out.Add(p); err != nil {
+				return nil, TableMergeStats{}, err
+			}
+		}
 		replaced := 0
 		for k := range out {
 			if _, ok := existing[k]; ok {
@@ -359,7 +371,12 @@ func MergeTableWithStrategy(existing Table, incoming []Point, strategy ImportStr
 		var added, replaced int
 		for _, p := range incoming {
 			k := p.Key()
-			out[k] = p
+			if _, existed := out[k]; existed {
+				delete(out, k)
+			}
+			if err := out.Add(p); err != nil {
+				return nil, TableMergeStats{}, err
+			}
 			if _, dup := seenIncoming[k]; dup {
 				continue
 			}
@@ -377,7 +394,12 @@ func MergeTableWithStrategy(existing Table, incoming []Point, strategy ImportStr
 		}, nil
 
 	case ImportStrategyNewWindow:
-		out := NewTable(incoming)
+		out := make(Table, len(incoming))
+		for _, p := range incoming {
+			if err := out.Add(p); err != nil {
+				return nil, TableMergeStats{}, err
+			}
+		}
 		return out, TableMergeStats{
 			Added:           len(out),
 			Kept:            len(existing),

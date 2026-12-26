@@ -200,4 +200,18 @@ func TestMergeTableWithStrategy(t *testing.T) {
 	if _, _, err := MergeTableWithStrategy(existing, incoming, ImportStrategy("unknown")); err == nil {
 		t.Fatal("expected error for unsupported strategy")
 	}
+	// Overlap and bit-vs-register collisions must fail without mutating existing.
+	if _, _, err := MergeTableWithStrategy(existing, []Point{{Area: modbus.AreaHoldingRegisters, Offset: 1, Type: modbus.TypeUint16, Name: "重叠"}}, ImportStrategyAppend); err == nil {
+		t.Fatal("expected overlap error on append")
+	}
+	bit := 3
+	if _, _, err := MergeTableWithStrategy(existing, []Point{{Area: modbus.AreaHoldingRegisters, Offset: 0, Type: modbus.TypeBool, Bit: &bit, Name: "位冲突"}}, ImportStrategyAppend); err == nil {
+		t.Fatal("expected bit-vs-register conflict error on append")
+	}
+	if _, _, err := MergeTableWithStrategy(existing, []Point{
+		{Area: modbus.AreaHoldingRegisters, Offset: 0, Type: modbus.TypeFloat32, Name: "A"},
+		{Area: modbus.AreaHoldingRegisters, Offset: 1, Type: modbus.TypeUint16, Name: "B"},
+	}, ImportStrategyReplace); err == nil {
+		t.Fatal("expected overlap error on replace")
+	}
 }

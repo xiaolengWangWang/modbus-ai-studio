@@ -162,7 +162,9 @@ func parseSharedStrings(ctx context.Context, b []byte) ([]string, error) {
 				inSI = false
 				out = append(out, text.String())
 			case "rPh":
-				phonetic--
+				if phonetic > 0 {
+					phonetic--
+				}
 			case "t":
 				inT = false
 			}
@@ -203,9 +205,13 @@ func parseSheet(ctx context.Context, b []byte, shared []string, firstRowOnly boo
 			}
 			v = shared[i]
 		case "", "n":
-			// 有的导出工具把整数存成 40021.0，地址、长度按整数解析会出错；按 Excel 显示的样子写回
+			// 有的导出工具把整数存成 40021.0，地址、长度按整数解析会出错；常规范围按普通十进制写回，极端指数保留科学计数法防止内存放大
 			if f, err := strconv.ParseFloat(v, 64); err == nil {
-				v = strconv.FormatFloat(f, 'f', -1, 64)
+				if f >= 1e20 || f <= -1e20 || (f != 0 && f > -1e-10 && f < 1e-10) {
+					v = strconv.FormatFloat(f, 'g', -1, 64)
+				} else {
+					v = strconv.FormatFloat(f, 'f', -1, 64)
+				}
 			}
 		}
 		// Excel 会为末列或整张表的空白区域写格式，不能因此填充巨大的空数组。

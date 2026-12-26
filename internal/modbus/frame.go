@@ -192,8 +192,13 @@ func (r *frameReader) take(n int) []byte {
 }
 
 // drain 取走缓冲区里的全部字节，并继续读，直到连续 gap 时间没有新字节或到达 until。
+// 保留字节上限为 64 KiB，超出部分继续从线路丢弃但不无限扩充内存。
 func (r *frameReader) drain(gap time.Duration, until time.Time) []byte {
+	const maxDrainBytes = 64 << 10
 	out := r.buf
+	if len(out) > maxDrainBytes {
+		out = out[:maxDrainBytes]
+	}
 	r.buf = nil
 	for {
 		if r.ctx != nil && r.ctx.Err() != nil {
@@ -214,7 +219,9 @@ func (r *frameReader) drain(gap time.Duration, until time.Time) []byte {
 		}
 		k, err := r.t.Read(r.tmp[:])
 		r.last = time.Now()
-		out = append(out, r.tmp[:k]...)
+		if keep := min(k, maxDrainBytes-len(out)); keep > 0 {
+			out = append(out, r.tmp[:keep]...)
+		}
 		if err != nil {
 			return out
 		}

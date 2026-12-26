@@ -121,3 +121,49 @@ func TestContextAroundPacketAndRequest(t *testing.T) {
 		t.Fatal("expected error for missing packet ID")
 	}
 }
+
+func TestContextAroundRequestControlTableAnchor(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "context-control.db")
+	rec, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	baseTime := time.Date(2026, 12, 18, 13, 0, 0, 0, time.UTC)
+	s1, err := rec.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
+	if err != nil {
+		t.Fatalf("StartSession s1 failed: %v", err)
+	}
+	if err := rec.Record(s1, modbus.Packet{
+		Time: baseTime, RequestID: 1, Dir: modbus.DirTX, Mode: modbus.ModeTCP,
+		Slave: 1, TxID: 1, Function: 3, Address: 0, Count: 1,
+		Raw: []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x03, 0x00, 0x00, 0x00, 0x01}, Status: modbus.StatusSent,
+	}); err != nil {
+		t.Fatalf("Record normal packet failed: %v", err)
+	}
+	s2, err := rec.StartSession(modbus.ModeTCP, "127.0.0.1:502", 1)
+	if err != nil {
+		t.Fatalf("StartSession s2 failed: %v", err)
+	}
+	if err := rec.Record(s2, modbus.Packet{
+		Time: baseTime.Add(time.Second), RequestID: 55, Dir: modbus.DirTX, Mode: modbus.ModeTCP,
+		Slave: 1, TxID: 2, Function: 6, Address: 0, Count: 1, ControlCommand: true,
+		Raw: []byte{0x00, 0x02, 0x00, 0x00, 0x00, 0x06, 0x01, 0x06, 0x00, 0x00, 0x00, 0x01}, Status: modbus.StatusSent,
+	}); err != nil {
+		t.Fatalf("Record control packet failed: %v", err)
+	}
+	if err := rec.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	rec, err = Open(dbPath)
+	if err != nil {
+		t.Fatalf("re-Open failed: %v", err)
+	}
+	defer rec.Close()
+	frames, err := rec.ContextAroundRequest(s2, 55, 5)
+	if err != nil {
+		t.Fatalf("ContextAroundRequest control failed: %v", err)
+	}
+	if len(frames) != 1 || frames[0].SessionID != s2 || frames[0].Packet.RequestID != 55 {
+		t.Fatalf("wrong control anchor context: %+v", frames)
+	}
+}

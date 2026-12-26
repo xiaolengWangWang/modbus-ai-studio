@@ -201,13 +201,17 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		j.run.Points = append(j.run.Points, sg.Points...)
 	}
 	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		cancel()
+		release()
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	s.probeID++
 	j.id = s.probeID
 	s.probe = j
-	s.mu.Unlock()
 	s.probeLog.Store(j.run.Log)
-	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "PROBE", Detail: j.brief().Title + "：开始，读取表暂停"})
-	s.changed()
 	s.wg.Go(func() {
 		defer cancel()
 		s.runProbe(ctx, j, client, pts, segs)
@@ -223,6 +227,9 @@ func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 		s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "PROBE", Detail: detail})
 		s.changed()
 	})
+	s.mu.Unlock()
+	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "PROBE", Detail: j.brief().Title + "：开始，读取表暂停"})
+	s.changed()
 	writeJSON(w, http.StatusAccepted, j.brief())
 }
 

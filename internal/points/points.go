@@ -548,8 +548,18 @@ func parseAttrRows(ctx context.Context, rows [][]string, sourceLine func(int) in
 			continue
 		}
 		line := sourceLine(n + 1)
-		where := fmt.Sprintf("第 %d 行 %s", line, name)
-		skip := func(why string) { imp.Skipped = append(imp.Skipped, where+"："+why) }
+		diagName := name
+		if rs := []rune(diagName); len(rs) > 128 {
+			diagName = string(rs[:128]) + "…"
+		}
+		where := fmt.Sprintf("第 %d 行 %s", line, diagName)
+		skip := func(why string) {
+			if len(imp.Skipped) < 200 {
+				imp.Skipped = append(imp.Skipped, where+"："+why)
+			} else if len(imp.Skipped) == 200 {
+				imp.Skipped = append(imp.Skipped, "更多跳过行已省略（最多显示 200 条）")
+			}
+		}
 		if intText(get("模式")) == "1" {
 			skip("虚拟点位，没有 Modbus 地址")
 			continue

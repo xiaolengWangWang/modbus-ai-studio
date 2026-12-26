@@ -115,16 +115,16 @@ func FormatStandardTemplateCSV(drafts []ImportPointDraft) ([]byte, error) {
 				note = "自动生成，建议核对类型/字节序与单位"
 			}
 			row := []string{
-				d.Name,
+				escapeCSVFormula(d.Name),
 				slaveStr,
-				d.Region,
-				d.Address,
-				d.DataType,
-				d.Endian,
+				escapeCSVFormula(d.Region),
+				escapeCSVFormula(d.Address),
+				escapeCSVFormula(d.DataType),
+				escapeCSVFormula(d.Endian),
 				scaleStr,
-				d.Unit,
-				d.Access,
-				note,
+				escapeCSVFormula(d.Unit),
+				escapeCSVFormula(d.Access),
+				escapeCSVFormula(note),
 			}
 			if err := w.Write(row); err != nil {
 				return nil, err

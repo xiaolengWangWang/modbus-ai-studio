@@ -112,6 +112,14 @@ func runRead(ctx context.Context, addr, count string) {
 		fail("数量应为正整数")
 	}
 	bits := area == modbus.AreaCoils || area == modbus.AreaDiscreteInputs
+	maxN := 125
+	if bits {
+		maxN = 2000
+	}
+	if n > maxN || int(off)+n > 65536 {
+		fail("数量超出范围（最多 %d，且起始地址 + 数量不能超过 65536）", maxN)
+	}
+	id := slaveID(true)
 	var dt modbus.DataType
 	var bo modbus.ByteOrder
 	if !bits {
@@ -122,7 +130,7 @@ func runRead(ctx context.Context, addr, count string) {
 	defer c.Close()
 	fc := area.ReadFunction()
 	start := time.Now()
-	rq := modbus.Request{Slave: byte(*slave), Function: fc, Address: off, Quantity: uint16(n)}
+	rq := modbus.Request{Slave: id, Function: fc, Address: off, Quantity: uint16(n)}
 	resp, err := c.Do(ctx, rq)
 	if err != nil {
 		explain(rq, err)
@@ -223,8 +231,9 @@ func runWrite(ctx context.Context, addr, text string) {
 	if !area.Writable() {
 		fail("%s 区只读，不能写入", area.Prefix())
 	}
+	id := slaveID(mode() == modbus.ModeTCP)
 	res := writeResult{Address: modbus.Reference(area, off)}
-	req := modbus.Request{Slave: byte(*slave), Address: off}
+	req := modbus.Request{Slave: id, Address: off}
 	var show func(regs []uint16) string
 	if area == modbus.AreaCoils {
 		on, ok := map[string]bool{"1": true, "0": false, "true": true, "false": false, "on": true, "off": false}[strings.ToLower(strings.TrimSpace(text))]
@@ -348,10 +357,11 @@ func runDetect(ctx context.Context) {
 	dial := func(ctx context.Context) (modbus.Transport, error) {
 		return cliCapture().DialTCP(ctx, *target, dialTimeout())
 	}
-	opts := detect.Options{Timeout: *timeout, Slaves: []byte{byte(*slave)}} // 先试 -slave，再试常见的 1、255
-	for _, id := range []byte{1, 255} {
-		if id != byte(*slave) {
-			opts.Slaves = append(opts.Slaves, id)
+	id := slaveID(false)
+	opts := detect.Options{Timeout: *timeout, Slaves: []byte{id}} // 先试 -slave，再试常见的 1、255
+	for _, s := range []byte{1, 255} {
+		if s != id {
+			opts.Slaves = append(opts.Slaves, s)
 		}
 	}
 	if *trace {
@@ -501,12 +511,13 @@ func runRaw(ctx context.Context, text string) {
 	if err != nil || len(pdu) == 0 {
 		fail("raw 后面写请求 PDU 的十六进制（功能码 + 数据），例如 raw 03 00 00 00 0A")
 	}
+	id := slaveID(true)
 	c := connect(ctx, 0)
 	defer c.Close()
-	resp, err := c.DoRaw(ctx, byte(*slave), pdu)
+	resp, err := c.DoRaw(ctx, id, pdu)
 	res := rawResult{OK: err == nil, Slave: *slave, Request: hexs(pdu), Response: hexs(resp)}
 	if err != nil && resp == nil {
-		explain(modbus.Request{Slave: byte(*slave), Function: modbus.FunctionCode(pdu[0])}, err)
+		explain(modbus.Request{Slave: id, Function: modbus.FunctionCode(pdu[0])}, err)
 	}
 	if err != nil {
 		res.Error = err.Error()

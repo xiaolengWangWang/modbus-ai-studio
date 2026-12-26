@@ -118,7 +118,8 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "正在检测寄存器或搜索站号，等它结束或先停止")
 		return
 	}
-	if s.dev.current() == nil {
+	client := s.dev.current()
+	if client == nil {
 		writeError(w, http.StatusConflict, "先连接设备，再搜索站号")
 		return
 	}
@@ -129,19 +130,22 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		j.view.Probes = append(j.view.Probes, p.String())
 	}
 	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		cancel()
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
+		return
+	}
 	s.scanID++
 	j.view.ID = s.scanID
 	s.scan = j
-	s.mu.Unlock()
-	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "SCAN", Detail: fmt.Sprintf("Slave %d–%d：开始，读取表暂停", in.From, in.To)})
-	s.changed()
 	s.wg.Go(func() {
 		defer cancel()
 		s.pollGate.Lock()
 		j.mu.Lock()
 		j.started, j.waiting = time.Now(), false // 预计时间从真正开始发请求算
 		j.mu.Unlock()
-		hits, err := slavescan.Scan(ctx, sharedClient{s.dev}, in.From, in.To, timeout, probes, func(id int, hits []slavescan.Hit) {
+		hits, err := slavescan.Scan(ctx, client, in.From, in.To, timeout, probes, func(id int, hits []slavescan.Hit) {
 			j.mu.Lock()
 			j.view.Done, j.view.Found = id-in.From+1, hitViews(hits)
 			j.mu.Unlock()
@@ -160,6 +164,9 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "SCAN", Detail: detail})
 		s.changed()
 	})
+	s.mu.Unlock()
+	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "SCAN", Detail: fmt.Sprintf("Slave %d–%d：开始，读取表暂停", in.From, in.To)})
+	s.changed()
 	writeJSON(w, http.StatusAccepted, j.snapshot())
 }
 
@@ -190,12 +197,16 @@ func scanSummary(v scanView) string {
 	return fmt.Sprintf("Slave %d–%d：%s", v.From, v.To, found)
 }
 
-func (s *Server) handleScanStop(w http.ResponseWriter, r *http.Request) {
+func (s *Server) stopScan() {
 	s.mu.Lock()
 	j := s.scan
 	s.mu.Unlock()
 	if j != nil {
 		j.cancel()
 	}
+}
+
+func (s *Server) handleScanStop(w http.ResponseWriter, r *http.Request) {
+	s.stopScan()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

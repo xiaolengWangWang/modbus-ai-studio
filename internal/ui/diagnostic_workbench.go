@@ -175,10 +175,7 @@ func (ws *Workspace) diagnosticPacketProvider() diag.PacketContextProvider {
 			radius = 5
 		}
 		if rec := currentRecorder(); rec != nil {
-			pkts, err := rec.ContextAroundPacket(packetID, radius)
-			if err != nil || len(pkts) == 0 {
-				pkts, err = rec.ContextAroundRequest(ws.recID.Load(), uint64(packetID), radius)
-			}
+			pkts, err := rec.ContextAroundRequest(ws.recID.Load(), uint64(packetID), radius)
 			if err == nil && len(pkts) > 0 {
 				frames := make([]diag.PacketFrame, 0, len(pkts))
 				for _, cp := range pkts {

@@ -40,8 +40,6 @@ type importView struct {
 // handleImportPoints 解析点表文件（CSV / xlsx，本程序的点表或平台导出的设备属性表），按地址把相近的点合成读取表，
 // 替换现有的读取表。解析最多一分钟，浏览器断开时停止。
 func (s *Server) handleImportPoints(w http.ResponseWriter, r *http.Request) {
-	s.tableMut.Lock()
-	defer s.tableMut.Unlock()
 	if s.ctx.Err() != nil {
 		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
 		return
@@ -68,6 +66,12 @@ func (s *Server) handleImportPoints(w http.ResponseWriter, r *http.Request) {
 	imp, err := points.Parse(ctx, in.Name, in.Data, nil)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "导入点表失败："+err.Error())
+		return
+	}
+	s.tableMut.Lock()
+	defer s.tableMut.Unlock()
+	if s.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
 		return
 	}
 	slave := in.Slave

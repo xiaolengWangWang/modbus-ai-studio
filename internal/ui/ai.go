@@ -184,6 +184,12 @@ func (t *aiTool) build() fyne.CanvasObject {
 	t.modelPicker.Hide()
 	t.save = widget.NewButton("保存设置", t.saveSettings)
 	t.forget = widget.NewButton("删除已保存密钥", func() {
+		if appStore != nil {
+			if err := ai.SaveStoredKey(appStore, ""); err != nil {
+				dialog.ShowError(err, t.win)
+				return
+			}
+		}
 		if t.keyPath != "" {
 			if err := ai.DeleteKey(t.keyPath); err != nil {
 				dialog.ShowError(err, t.win)

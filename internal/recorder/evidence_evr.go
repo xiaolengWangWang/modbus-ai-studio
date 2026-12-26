@@ -15,7 +15,9 @@ import (
  "path/filepath"
  "time"
 
- "github.com/google/uuid"
+	"github.com/google/uuid"
+
+	"modbus-ai-studio/internal/modbus"
 )
 
 const evrMaxPayload=64<<20
@@ -165,14 +167,15 @@ func ExportEVR1(ctx context.Context,source,destination string)(EVRScanResult,err
  if err:=writeEvidenceBytes(f,evrHeader(volume,file,time.Now().UnixMilli()));err!=nil{return result,err}
  var seq uint64;size:=int64(72)
  for _,table:=range []string{"packets","control_packets"}{
-  rows,err:=tx.QueryContext(ctx,"SELECT id,time,direction,raw,raw_codec FROM "+table+" ORDER BY id")
+  rows,err:=tx.QueryContext(ctx,"SELECT id,time,direction,protocol,slave,tx_id,function,address,count,raw,raw_codec FROM "+table+" ORDER BY id")
   if err!=nil{return result,err}
   for rows.Next(){
    if err:=ctx.Err();err!=nil{rows.Close();return result,err}
-   var id,us int64;var direction string;var raw []byte;var codec int
-   if err:=rows.Scan(&id,&us,&direction,&raw,&codec);err!=nil{rows.Close();return result,err}
-   if raw==nil{continue}
-   raw,err=decodeData(raw,codec);if err!=nil{rows.Close();return result,err}
+   var id,us int64;var direction string;var p modbus.Packet;var fn byte;var codec int
+   if err:=rows.Scan(&id,&us,&direction,&p.Mode,&p.Slave,&p.TxID,&fn,&p.Address,&p.Count,&p.Raw,&codec);err!=nil{rows.Close();return result,err}
+   if p.Raw==nil&&codec!=codecAddressCount{continue}
+   p.Function=modbus.FunctionCode(fn)
+   raw,err:=decodePacket(p,codec);if err!=nil{rows.Close();return result,err}
    dir:=byte(0);switch string(direction){case "TX":dir=1;case "RX":dir=2;default:rows.Close();return result,errors.New("unsupported packet direction")}
    if size+int64(len(raw))+100>evrMaxFile{rows.Close();return result,errors.New("EVR export size limit exceeded")}
    seq++;size+=int64(len(raw))+100

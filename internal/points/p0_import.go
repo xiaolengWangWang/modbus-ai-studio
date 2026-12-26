@@ -263,6 +263,46 @@ func DetectRegisterSpanOverlaps(items []RegisterSpanItem) []ImportRowDiagnostic 
 	return diags
 }
 
+func isPlainDecimal(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[0] == '+' || s[0] == '-' {
+		i = 1
+		if i == len(s) {
+			return false
+		}
+	}
+	digits, dot := false, false
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits = true
+		} else if c == '.' && !dot {
+			dot = true
+		} else {
+			return false
+		}
+	}
+	return digits
+}
+
+// escapeCSVFormula neutralizes spreadsheet formula prefixes while keeping plain decimals numeric.
+func escapeCSVFormula(s string) string {
+	if s == "" {
+		return s
+	}
+	if s[0] == '\t' || s[0] == '\r' {
+		return "'" + s
+	}
+	t := strings.TrimSpace(s)
+	if t != "" && strings.ContainsAny(t[:1], "=+-@") && !isPlainDecimal(t) {
+		return "'" + s
+	}
+	return s
+}
+
 // FormatImportDiagnosticsCSV exports line-level diagnostics as UTF-8 BOM CSV
 // so it opens cleanly in Excel on Windows.
 func FormatImportDiagnosticsCSV(diags []ImportRowDiagnostic) ([]byte, error) {
@@ -276,11 +316,11 @@ func FormatImportDiagnosticsCSV(diags []ImportRowDiagnostic) ([]byte, error) {
 	for _, d := range diags {
 		row := []string{
 			fmt.Sprintf("%d", d.Line),
-			d.Name,
-			d.Address,
-			d.Severity,
-			d.Field,
-			d.Message,
+			escapeCSVFormula(d.Name),
+			escapeCSVFormula(d.Address),
+			escapeCSVFormula(d.Severity),
+			escapeCSVFormula(d.Field),
+			escapeCSVFormula(d.Message),
 		}
 		if err := w.Write(row); err != nil {
 			return nil, err

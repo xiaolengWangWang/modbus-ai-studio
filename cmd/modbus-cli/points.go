@@ -305,7 +305,8 @@ func runSet(ctx context.Context, name, text string) {
 	case p.Area != modbus.AreaCoils && p.Area != modbus.AreaHoldingRegisters:
 		fail("“%s”在 %s 区，只读", p.Name, p.Area.Prefix())
 	}
-	tg := control.Target{Slave: byte(*slave), Area: p.Area, Address: p.Offset, Type: p.Type, ReadOrder: p.Order, Scaling: p.Scaling(), Bit: p.Bit}
+	id := slaveID(mode() == modbus.ModeTCP)
+	tg := control.Target{Slave: id, Area: p.Area, Address: p.Offset, Type: p.Type, ReadOrder: p.Order, Scaling: p.Scaling(), Bit: p.Bit}
 	text = strings.TrimSpace(text)
 	var regs []uint16
 	var value float64

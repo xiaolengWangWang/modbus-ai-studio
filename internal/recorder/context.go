@@ -50,7 +50,7 @@ func (r *Recorder) ContextAroundPacket(packetID int64, radius int) ([]ContextPac
 	if db == nil {
 		return nil, errors.New("recorder database is closed")
 	}
-	return r.contextAroundPacketLocked(db, packetID, radius)
+	return r.contextAroundPacketLocked(db, packetID, -1, radius)
 }
 
 // ContextAroundRequest locates the recorded packet matching requestID (scoped
@@ -77,16 +77,17 @@ func (r *Recorder) ContextAroundRequest(sessionID int64, requestID uint64, radiu
 		return nil, err
 	}
 	var packetID int64
+	var isControl int
 	if sessionID > 0 {
 		err = db.QueryRow(
-			"SELECT id FROM "+source+" WHERE session_id = ? AND request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
+			"SELECT id, is_control FROM "+source+" WHERE session_id = ? AND request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
 			sessionID, int64(requestID),
-		).Scan(&packetID)
+		).Scan(&packetID, &isControl)
 	} else {
 		err = db.QueryRow(
-			"SELECT id FROM "+source+" WHERE request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
+			"SELECT id, is_control FROM "+source+" WHERE request_id = ? ORDER BY is_control ASC, time DESC, id DESC LIMIT 1",
 			int64(requestID),
-		).Scan(&packetID)
+		).Scan(&packetID, &isControl)
 	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -94,20 +95,28 @@ func (r *Recorder) ContextAroundRequest(sessionID int64, requestID uint64, radiu
 		}
 		return nil, err
 	}
-	return r.contextAroundPacketLocked(db, packetID, radius)
+	return r.contextAroundPacketLocked(db, packetID, isControl, radius)
 }
 
-func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, radius int) ([]ContextPacket, error) {
+func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, anchorIsControl int, radius int) ([]ContextPacket, error) {
 	source, err := packetSource(db)
 	if err != nil {
 		return nil, err
 	}
 
 	var sessionID, anchorTime int64
-	err = db.QueryRow(
-		"SELECT session_id, time FROM "+source+" WHERE id = ? ORDER BY is_control ASC LIMIT 1",
-		packetID,
-	).Scan(&sessionID, &anchorTime)
+	var isControl int
+	if anchorIsControl >= 0 {
+		err = db.QueryRow(
+			"SELECT session_id, time, is_control FROM "+source+" WHERE id = ? AND is_control = ? LIMIT 1",
+			packetID, anchorIsControl,
+		).Scan(&sessionID, &anchorTime, &isControl)
+	} else {
+		err = db.QueryRow(
+			"SELECT session_id, time, is_control FROM "+source+" WHERE id = ? ORDER BY is_control ASC LIMIT 1",
+			packetID,
+		).Scan(&sessionID, &anchorTime, &isControl)
+	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("packet %d not found", packetID)
@@ -130,9 +139,9 @@ func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, radius 
 
 	beforeRows, err := db.Query(
 		"SELECT "+selectCols+" FROM "+source+
-			" WHERE session_id = ? AND (time < ? OR (time = ? AND id <= ?))"+
+			" WHERE session_id = ? AND (time < ? OR (time = ? AND (id < ? OR (id = ? AND is_control <= ?))))"+
 			" ORDER BY time DESC, id DESC, is_control DESC LIMIT ?",
-		sessionID, anchorTime, anchorTime, packetID, radius+1,
+		sessionID, anchorTime, anchorTime, packetID, packetID, isControl, radius+1,
 	)
 	if err != nil {
 		return nil, err
@@ -148,9 +157,9 @@ func (r *Recorder) contextAroundPacketLocked(db *sql.DB, packetID int64, radius 
 
 	afterRows, err := db.Query(
 		"SELECT "+selectCols+" FROM "+source+
-			" WHERE session_id = ? AND (time > ? OR (time = ? AND id > ?))"+
+			" WHERE session_id = ? AND (time > ? OR (time = ? AND (id > ? OR (id = ? AND is_control > ?))))"+
 			" ORDER BY time ASC, id ASC, is_control ASC LIMIT ?",
-		sessionID, anchorTime, anchorTime, packetID, radius,
+		sessionID, anchorTime, anchorTime, packetID, packetID, isControl, radius,
 	)
 	if err != nil {
 		return nil, err
