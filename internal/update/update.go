@@ -615,6 +615,22 @@ func appBundle(exe string) (string, bool) {
 	return app, true
 }
 
+// cleanupAppBundle removes app.old only when the install lock is free and app is a valid directory.
+func cleanupAppBundle(app string) {
+	release, err := acquireInstallLock(filepath.Dir(app))
+	if err != nil {
+		return
+	}
+	defer release()
+	if info, err := os.Lstat(app); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	old := app + oldSuffix
+	if info, err := os.Lstat(old); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		_ = os.RemoveAll(old)
+	}
+}
+
 // Cleanup 删除上次更新留下的旧文件（Windows 的 *.old、macOS 的 .app.old）。启动时调用，失败不影响运行。
 func Cleanup() {
 	exe, err := os.Executable()
@@ -629,7 +645,7 @@ func Cleanup() {
 		cleanupDir(filepath.Dir(exe))
 	case "darwin":
 		if app, ok := appBundle(exe); ok {
-			os.RemoveAll(app + oldSuffix)
+			cleanupAppBundle(app)
 		}
 	}
 }

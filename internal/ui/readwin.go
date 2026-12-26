@@ -193,6 +193,9 @@ func (w *readWindow) title() string { return w.inner.Title }
 // setDef 应用新的读取定义并清空数据，调用方负责停止和重新开始轮询。
 func (w *readWindow) setDef(d readDef) {
 	w.def = d
+	if d.bits() || d.Qty < 2 {
+		w.smartPoll = false
+	}
 	w.cols = d.columns(w.ws.points)
 	w.rows = min(d.Rows, d.Qty)
 	w.groups = (d.Qty + w.rows - 1) / w.rows

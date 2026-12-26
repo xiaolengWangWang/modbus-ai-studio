@@ -19,20 +19,27 @@ import (
 
 func (ws *Workspace) configureSmartPoll() {
 	w := ws.current()
-	if w == nil || w.def.bits() || w.def.Qty < 2 {
+	if w == nil || (!w.smartPoll && (w.def.bits() || w.def.Qty < 2)) {
 		dialog.ShowInformation("智能轮询", "请选择含多个寄存器的读取窗口。", ws.win)
 		return
 	}
+	enable := !w.smartPoll
 	action := "开启"
-	if w.smartPoll {
+	if !enable {
 		action = "关闭"
 	}
 	dialog.ShowConfirm("智能轮询", action+"当前窗口的智能轮询？仅在读取收到非法地址 02 时尝试按点位分段，两段读数可能有时间差。此选项不会写入工作区。", func(ok bool) {
-		if !ok || ws.closed || !slices.Contains(ws.windows, w) || w.def.bits() || w.def.Qty < 2 {
+		if !ok || ws.closed || !slices.Contains(ws.windows, w) {
+			return
+		}
+		if enable && (w.def.bits() || w.def.Qty < 2) {
+			return
+		}
+		if w.smartPoll == enable {
 			return
 		}
 		w.halt()
-		w.smartPoll = !w.smartPoll
+		w.smartPoll = enable
 		w.start()
 	}, ws.win)
 }

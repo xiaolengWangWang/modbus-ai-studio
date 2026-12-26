@@ -57,13 +57,17 @@ func installDMG(pkg, app string) error {
 	exec.Command("xattr", "-dr", "com.apple.quarantine", staged).Run()
 
 	old := app + oldSuffix
+	lockPath := filepath.Join(filepath.Dir(app), installLockName)
 	if _, err := os.Lstat(old); err == nil {
 		if _, appErr := os.Lstat(app); os.IsNotExist(appErr) {
 			needsRecovery = true
 			os.RemoveAll(staged)
-			return fmt.Errorf("检测到待恢复备份 %s 且原程序 %s 不存在，请先手动恢复", old, app)
+			return fmt.Errorf("检测到待恢复备份 %s 且原程序 %s 不存在，请先手动恢复并删除锁目录 %s", old, app, lockPath)
 		}
-		os.RemoveAll(old)
+		if err := os.RemoveAll(old); err != nil {
+			os.RemoveAll(staged)
+			return fmt.Errorf("不能删除旧备份 %s：%w", old, err)
+		}
 	}
 	if err := os.Rename(app, old); err != nil {
 		os.RemoveAll(staged)
@@ -73,7 +77,7 @@ func installDMG(pkg, app string) error {
 		os.RemoveAll(staged)
 		if rerr := os.Rename(old, app); rerr != nil {
 			needsRecovery = true
-			return fmt.Errorf("不能替换 %s：%v（回滚失败，请从 %s 手动恢复：%v）", app, err, old, rerr)
+			return fmt.Errorf("不能替换 %s：%v（回滚失败，请从 %s 手动恢复后删除锁目录 %s：%v）", app, err, old, lockPath, rerr)
 		}
 		return fmt.Errorf("不能替换 %s：%w", app, err)
 	}
