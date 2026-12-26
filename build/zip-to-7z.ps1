@@ -5,7 +5,7 @@
   Requires Windows tar.exe (libarchive with 7zip and LZMA2 support). The original
   ZIP remains the automatic-update asset. Run only on trusted release ZIPs.
 .EXAMPLE
-  ./build/zip-to-7z.ps1 -ZipPath ./dist/v2.3.3/ModbusAIStudio-2.3.3-Windows-x64.zip
+  ./build/zip-to-7z.ps1 -ZipPath ./dist/v3.1.0/ModbusAIStudio-3.1.0-Windows-x64.zip
 #>
 param(
     [Parameter(Mandatory = $true)][string]$ZipPath,

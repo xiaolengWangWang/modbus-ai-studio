@@ -2,7 +2,7 @@
 
 ## 从源码编译
 
-需要 Go 1.26 以上和 C 编译器（Fyne 桌面图形界面需要 cgo；SQLite 数据库驱动已统一为纯 Go，无需 cgo）：
+需要 Go 1.26.12 或更高版本（见 [go.mod](../go.mod)）和 C 编译器（Fyne 桌面图形界面需要 cgo；SQLite 数据库驱动已统一为纯 Go，无需 cgo）：
 
 | 系统 | 准备 |
 | --- | --- |
@@ -43,12 +43,12 @@ go build -o bin/ ./cmd/...    # 得到 modbus-ai（桌面应用）、modbus-cli�
 |  | `tests/` | 基于模拟器的集成测试 |
 | 平台代码 | `platform/` | 各操作系统专用的 Go 代码：`windows.go`（按进程号追加启动日志、获取屏幕可用区域、显卡不支持 OpenGL 时弹窗引导下载兼容版、兼容版把数据放到程序目录、有 Mesa 时用 llvmpipe），`env.go`（改过的环境变量给子进程时换回原值），`font_windows.go`（中文字体按微软雅黑 UI、微软雅黑、等线、黑体、宋体依次找），`other.go`（macOS、Linux）；`window.go` 按可用区域和 DPI 缩放限制窗口尺寸 |
 |  | `platform/macos/` | `Info.plist` 模板 |
-|  | `platform/windows/` | Windows 绿色版说明模板 `README.txt`，打包时替换版本号、加 UTF-8 BOM 和 CRLF |
+|  | `platform/windows/` | Windows 绿色版说明模板 `README.txt`，打包时替换版本号、附加 MIT 许可全文，使用 UTF-8 BOM 和 CRLF |
 | 文档 | `README.md`、`docs/` | 首页；`guide.md` 使用说明、`points.md` 点表格式、`faq.md` 常见问题、`development.md` 开发与发布 |
 | 打包编译 | `build/` | `macos.sh`（.app 和 DMG）、`windows.sh`（交叉编译绿色版 zip）、`linux-web.sh`（Linux Web 版 x64 / ARM64 的 tar.gz）、`cli.sh`（modbus-cli 五个平台的包）、`smoke.sh`（在本机架构上运行打好的包）、`release/`（本机发版工具，见 [打包与发版](#打包与发版)）、`icon/`（图标生成器） |
 |  | `.github/workflows/` | `test.yml` 在发布的每种架构上跑 vet 和测试；`package.yml` 打 Windows 标准版与兼容版、macOS 两个包、Linux Web 两个包和 modbus-cli 五个包，再在五种架构上各运行一次（GitHub 规定的位置） |
 
-桌面版没有 Linux 安装包：同一份代码可以在 Linux 上编译运行（见 [从源码编译](#从源码编译)），持续集成里每次都测；Linux 网关和服务器上用 Web 版。编译输出在 `dist/`、`bin/`，不进仓库。
+桌面版没有 Linux 安装包：同一份代码可以在 Linux 上编译运行（见 [从源码编译](#从源码编译)），持续集成里每次都测；Linux 网关和服务器上用 Web 版。编译输出在 `dist/`、`bin/`。主分支的 `dist/` 只跟踪当前版本的发布摘要，历史版本可在 [GitHub Releases](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) 查阅。
 
 寄存器检测集中在 `internal/ui/`：`registerprobe.go` 管理参数表单、进度和轮询暂停恢复；`registerprobe_connection.go` 管理独立检测连接、断线重连与请求重试；`registerprobe_scan.go` 执行批量检测、异常地址定位和超时复核；`registerprobe_result.go` 展示统计、具体地址并处理复制和应用范围。`registerprobe_test.go` 和 `robustness_test.go` 覆盖协议、点表分段、断线重连与检测状态恢复；`import_load_test.go` 覆盖 1000 点 CSV / XLSX 的后台导入与建窗数量。`scan.go` 负责从站、串口参数扫描和通信诊断计数器。
 
@@ -137,23 +137,40 @@ python3 scripts/check_docs.py
 
 `build/macos.sh` 在 macOS 上打 Intel 和 Apple Silicon 两个 .app 和 DMG（ad-hoc 签名，最低 macOS 12）；`build/windows.sh` 在 Linux / macOS 上用 mingw-w64 交叉编译 Windows x64 绿色版，打两个 zip（静态链接，只依赖系统 DLL）：普通版；兼容版 `-Windows-x64-Compat.zip` 用 [go-legacy-win7](https://github.com/thongtech/go-legacy-win7) 工具链加 `-tags compat` 编译（能在 Win7 / 8 / 8.1 上运行），exe 旁边带 [mesa-dist-win](https://github.com/pal1000/mesa-dist-win) 的 `opengl32.dll`、`libgallium_wgl.dll`（llvmpipe 软件渲染，不依赖显卡）和 `Mesa-LICENSE.txt`，数据放在程序目录的 `data` 文件夹。两者的版本和 SHA-256 写在脚本开头，下载后缓存在 `~/.cache/modbus-ai-studio`，解开 Mesa 的 .7z 要 `7z`；`build/linux-web.sh` 用 `CGO_ENABLED=0` 编 Linux Web 版 x64、ARM64 和 LoongArch64，各打一个 tar.gz（`modbus-web` 加 `README.txt`，打包时写上可执行位）；`build/cli.sh` 用 `CGO_ENABLED=0` 交叉编译 modbus-cli 的 Windows x64、macOS Intel / Apple Silicon、Linux x64 / ARM64，各打一个包（程序加 `README.txt`，说明是 `modbus-cli manual` 的输出）。Actions 分别使用 Ubuntu 和 macOS runner，Web 版、modbus-cli 和 Windows 版都在 Ubuntu 上打。
 
-打完包，`package` 工作流的 `smoke` 任务在 Windows x64、macOS Intel、macOS Apple Silicon、Linux x64、Linux ARM64 五种机器上各运行一次 `build/smoke.sh`：解开本机架构的 modbus-cli 包，对内置模拟器写入、回读；Linux 上启动 Web 版并打开页面；Windows、macOS 上确认桌面版程序是本机架构、`-version` 能运行（runner 没有显卡，不开窗口）；Windows 兼容版用软件渲染，真的启动一次，等 `data\ModbusAIStudio\app.log` 写出窗口已显示、用的是 Mesa llvmpipe。任何一种机器没通过，`package` 就算失败，发版停在 prepare。
+打完包，`package` 工作流的 `smoke` 任务在 Windows x64、macOS Intel、macOS Apple Silicon、Linux x64、Linux ARM64 五种机器上各运行一次 `build/smoke.sh`：解开本机架构的 modbus-cli 包，对内置模拟器写入、回读；Linux 上启动 Web 版并打开页面；Windows、macOS 上确认桌面版程序是本机架构、`-version` 能运行（runner 没有显卡，不开窗口）；Windows 兼容版用软件渲染，真的启动一次，从 `data\ModbusAIStudio\app.sqlite3` 的运行日志检查窗口启动情况。任何一种机器没通过，`package` 就算失败，发版停在 prepare。
 
-Windows 启动阶段耗时和字体预扫描结果追加写入 `%AppData%\ModbusAIStudio\app.log`（兼容版在程序目录的 `data\ModbusAIStudio\app.log`：`platform.Setup` 把本进程的 `APPDATA`、`LOCALAPPDATA` 改到 `data`、`data\cache`，打开浏览器、资源管理器和更新后的新版本时用 `platform.ChildEnv` 换回原值；exe 旁边有 `opengl32.dll` 时设 `GALLIUM_DRIVER=llvmpipe`，否则新版 Mesa 先试 d3d12 驱动，缺 `dxil.dll` 时直接退出），每行带进程号，多个实例不会相互覆盖日志；图标资源可用 `go-winres extract` 检查 `GLFW_ICON` 和高 DPI 清单。主窗口默认 1040 × 680 逻辑尺寸，并按屏幕可用区域和 DPI 缩放适配；关闭按钮默认隐藏到托盘，采集继续，托盘菜单退出时关闭本实例全部连接并写完数据库缓冲。界面测试覆盖后台轮询、独立窗口关闭和退出清理，Windows 本机已验证两个进程同时运行及隐藏后保留进程。150% 缩放、16 像素图标和启动速度仍需在不同设备上验证；遇到问题时请附 `app.log`。
+Windows 标准版将启动日志保存到 `%AppData%\ModbusAIStudio\app.sqlite3`，兼容版优先使用程序目录的 `data\ModbusAIStudio\app.sqlite3`。排查启动和字体加载问题时，在“调试 → 保存的结果…”中导出相关运行日志。主窗口默认尺寸为 1152 × 648，按屏幕可用区域和 DPI 缩放。
 
 ### GitHub 全平台发布
 
-1. 以 `cmd/modbus-ai/main.go` 的 `version` 为版本来源。同步修改 Windows 包内说明、README、使用说明和平台差异文档。把 `dist/vX.Y.Z/release-X.Y.Z-summary.md` 纳入提交，首行为 `# Modbus AI Studio X.Y.Z`，校验值由发版工具生成。运行 `python3 scripts/check_docs.py`。
+1. 以 `cmd/modbus-ai/main.go` 的 `version` 为版本来源。同步修改 Windows 包内说明、README、使用说明和平台差异文档。用 `git add -f dist/vX.Y.Z/release-X.Y.Z-summary.md` 加入当前版本摘要，同时移除上一版在主分支中的摘要，首行为 `# Modbus AI Studio X.Y.Z`，校验值由发版工具生成。运行 `python3 scripts/check_docs.py`。
 2. 按 [cloud-release 工作流](../.github/workflows/cloud-release.yml) 核对触发方式。普通 main 推送执行准备。发行提交含 `[publish-github-only]` 标记或在 main 手动选择 `publish=true` 时，工作流将在准备完成后公开发布到 GitHub。仅验证时请勿使用该标记或打开发布开关。
 3. 核对同一提交的源码、UI、依赖和各项吞吐验收。准备阶段调用 `go run ./build/release prepare`，检查测试、触发或复用全平台打包，核验安装包结构、版本和摘要，生成带 SHA-256 的说明及制品清单。LoongArch64 的 Web 包另用 QEMU 冒烟测试。
-4. 从 Windows 两个 ZIP 中分别检查 `ModbusAIStudio.exe`。v2.9.0 的主程序目标均为 ≤ 31,457,280 字节。脚本对普通版强制限值，兼容版需另核对打印出的字节数。此限制不按含 Mesa 的 ZIP 总大小计算。
+4. 核对两个 Windows ZIP 内的 `ModbusAIStudio.exe`。[`scripts/check_release.py`](../scripts/check_release.py) 对标准版主程序强制执行 31,457,280 字节上限。兼容版只记录实际大小。检查对象是 EXE 文件，Mesa 库不计入。
 5. 发布后确认标签指向目标提交，Release 已公开、非预发布，并逐一核对 12 个安装包和 5 个平台差异文件的名称与摘要。GitHub 发布不意味着 Gitee 镜像已同步。
 
-安装包文件名不要改：程序检查更新时同时查 Gitee 和 GitHub，按结尾（`-Windows-x64.zip`、`-macOS-Intel.dmg`、`-macOS-AppleSilicon.dmg`）找本机的安装包；兼容版（`-tags compat`）只认 `-Windows-x64-Compat.zip`，免得更新成 Win7 上起不来的普通版，普通版按结尾也不会取到兼容版。Web 版的包（`ModbusAIStudio-Web-x.y.z-Linux-x64.tar.gz`、`-Linux-arm64.tar.gz`）只随发布上传，检查更新不认它们，Web 版没有自动更新，换新版本时替换程序后重启。modbus-cli 的包用小写的 `modbus-cli-x.y.z-windows-x64.zip` 这类名字，结尾和安装包不同：旧版本的检查更新只看结尾，同结尾就会把 CLI 的包当成更新下载；1.4.0 起检查更新还要求文件名以 `ModbusAIStudio-` 加版本号开头。
+若版本标签已指向其他提交，准备流程会跳过该版本。已发布的标签不能用于另一份代码，请为下一次发布更新版本号。真实设备的持续采集、断电恢复和持久性验证可单独安排，发布说明中应区分自动化测试和已实际完成的现场验证。
+
+安装包文件名不要改：程序检查更新时同时查 Gitee 和 GitHub，按结尾（`-Windows-x64.zip`、`-macOS-Intel.dmg`、`-macOS-AppleSilicon.dmg`）找本机的安装包；兼容版（`-tags compat`）只认 `-Windows-x64-Compat.zip`，免得更新成 Win7 上起不来的普通版，普通版按结尾也不会取到兼容版。Web 版的包（`ModbusAIStudio-Web-x.y.z-Linux-x64.tar.gz`、`-Linux-arm64.tar.gz`）只随发布上传，检查更新不认它们，Web 版没有自动更新，换新版本时替换程序后重启。modbus-cli 的包用小写的 `modbus-cli-x.y.z-windows-x64.zip` 这类名字，结尾和安装包不同。桌面更新器仅匹配以 `ModbusAIStudio-` 和对应版本号开头的安装包。
 
 macOS 与 Linux Web 的差异源文件在 `docs/platform-parity/`。每次优化对应平台时，核对 Windows 标准版与兼容版的功能，更新目标平台状态、缺失原因、`补齐` / `暂缓` / `不适用` 决定及验证依据。构建时为五个非 Windows 桌面及 Web 包各生成一份 `<包名>-differences.md`；发版工具检查明文、版本、包名、处理决定和 SHA-256，并随包一起发布。共用功能改在核心代码；已发布固定版本的缺陷改在对应维护分支。
 
 云端 GitHub 发布使用工作流提供的令牌。独立运行本地双平台发布工具时，还需另行配置镜像凭据。不要把令牌、配置文件或未脱敏的现场报文提交到仓库。
+
+### Windows 安装包核对
+
+标准版和兼容版使用同一份 [Windows 说明模板](../platform/windows/README.txt)。构建时 [windows.sh](../build/windows.sh) 替换版本占位符，并在文件末尾附加完整的 [MIT 许可证](../LICENSE)。兼容版另保留 `Mesa-LICENSE.txt`。
+
+为兼容 Windows 3.0.x 更新器，3.1.0 的 ZIP 将 MIT 全文放入 `README.txt`。3.1.0 更新器也能接受独立的 `LICENSE` 文件。跨版本升级时的处理办法见[本版说明](../dist/v3.1.0/release-3.1.0-summary.md)。
+
+在 Windows 上运行安装包和更新器的回归测试。
+
+```powershell
+python scripts/check_docs.py
+go test ./build/release ./internal/update -run 'Test(CheckReadme|UnpackWindows|InstallZip)' -count=1
+```
+
+需要手动分发 7z 时，参见 [Windows ZIP 转 7z](../build/zip-to-7z.md)。自动更新仍使用 ZIP。
 
 ## Linux Web 版
 
@@ -177,13 +194,3 @@ CI 在桌面平台验证 Fyne 原生界面，在 `CGO_ENABLED=0` 下验证 Web�
 - 超时后等待保护间隔并清空接收缓冲，期间收到的字节记为 `LATE_RESPONSE`，不会错配到下一条请求。
 - 读请求超时或 CRC 错误后重试（默认 1 次），写请求不重试。
 - 每条收发都通过 `Observer` 输出，状态值与 SQLite `packets.status` 一致。
-
-## 进度
-
-| 里程碑 | 内容 | 状态 |
-| --- | --- | --- |
-| M1 | 协议核心 + 模拟器 + 自动化测试（无 GUI）；0.5.0 补上 Modbus ASCII 和 07/08/11/12/17/20–24/43 功能码，0.9.0 补上 64 位数据类型 | 已完成 |
-| M2 | Fyne 桌面界面（连接栏、Modbus Poll 式读取窗口、通信报文、写入验证、多开）；待在 VM / 远程桌面 / 工控机上验证 | 进行中 |
-| M3 | 调试页 + 报文监控 + Session（调试页、报文监控、工作区文件、SQLite 报文记录与历史查看） | 已完成 |
-| M4 | 控制验证 + 诊断 + 安全层（写入验证、自动诊断、只读模式） | 已完成 |
-| M5 | CSV 点表 + 打包发布（CSV 点表导入、macOS DMG、Windows x64 绿色版、GitHub Releases） | 已完成 |

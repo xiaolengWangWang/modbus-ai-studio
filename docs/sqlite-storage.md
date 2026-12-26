@@ -1,6 +1,6 @@
 # SQLite3 数据文件与表结构
 
-程序直接读写标准 SQLite3 文件，SQLite 引擎随 Go 程序使用，不构建或附带 `sqlite3.exe` 等命令行工具。桌面版文件名为 `packets.sqlite3`、`packets-000001.sqlite3`；按天记录（Web 版）时为 `packets-YYYYMMDD-001.sqlite3`。1.5.0 及以前桌面版用 `packets.db`、`packets-000001.db`，升级后照样列出、接着写，和新的编号文件排在一起；扩展名不同，文件格式相同。
+程序直接读写标准 SQLite3 文件，SQLite 引擎随 Go 程序使用，不构建或附带 `sqlite3.exe` 等命令行工具。桌面版文件名为 `packets.sqlite3`、`packets-000001.sqlite3`；按天记录（Web 版）时为 `packets-YYYYMMDD-001.sqlite3`。已有的桌面版报文库可能使用 `packets.db`、`packets-000001.db`，升级后照样列出、接着写，和新的编号文件排在一起；扩展名不同，文件格式相同。
 
 桌面版另有 `app.sqlite3`，保存应用设置、运行日志、工作区快照、寄存器检测和 AI 诊断结果，与报文轮转库分开；50 MB 限制只适用于报文库。旧 `app.log` 首次导入后保留原件。Windows 标准版位于 `%AppData%\ModbusAIStudio`，兼容版优先使用程序目录的 `data\ModbusAIStudio`，不可写时回退至用户配置目录。Windows 保存的 AI 密钥使用当前用户 DPAPI 加密；复制到其他用户或计算机后可能需要重新输入。
 
@@ -20,7 +20,7 @@
 | `capture_blocks` | 每次传输实际读写的字节、网卡捕获的包和采集状态，按连接分块无损保存 | 按会话、连接代次和块内顺序读取 |
 | `packets` | 采集请求、接收和失败结果；旧版本的历史记录仍在原表 | `id` 为文件内整数主键；`session_id` 引用 `sessions.id`，删除会话时级联删除 |
 | `events` | 连接、故障、恢复及诊断日志 | `id` 为文件内整数主键；`session_id` 同样引用会话 |
-| `anomalies` | 异常收发的原始报文，每行带同一请求的发送帧（1.4.0 起） | `id` 为文件内整数主键；`session_id` 同样引用会话 |
+| `anomalies` | 异常收发的原始报文，每行带同一请求的发送帧 | `id` 为文件内整数主键；`session_id` 同样引用会话 |
 
 跨文件继续写入的会话会复制其元数据到新文件。`packets.id`、`events.id`、`anomalies.id` 仅在各自文件内唯一；跨文件定位记录时需要同时保存文件路径。外键在写入连接上启用。
 
@@ -51,7 +51,7 @@
 | `address`、`count` | INTEGER NOT NULL | 请求起始地址（协议零基偏移）、数量 |
 | `raw` | BLOB，可为 NULL | 原始报文字节，或其 zlib 压缩结果；超时等无报文时为 NULL |
 | `raw_codec` | INTEGER NOT NULL，默认 0 | 0 原文，1 zlib，2 从行字段重建整帧，3 保存功能码后的数据并重建协议封装 |
-| `status` | TEXT NOT NULL | `SENT`、`SUCCESS`、`TIMEOUT`、`EXCEPTION`、`NONSTANDARD`、`CRC_ERROR`、`CONNECTION_ERROR`、`PARSE_ERROR`、`CANCELLED`、`LATE_RESPONSE`、`UNEXPECTED`。`NONSTANDARD`（1.4.0 起）是事务号、Unit ID 与请求一致，但既不是正常响应也不是标准异常的帧，例如功能码 89 原样回显读请求的地址和数量 |
+| `status` | TEXT NOT NULL | `SENT`、`SUCCESS`、`TIMEOUT`、`EXCEPTION`、`NONSTANDARD`、`CRC_ERROR`、`CONNECTION_ERROR`、`PARSE_ERROR`、`CANCELLED`、`LATE_RESPONSE`、`UNEXPECTED`。`NONSTANDARD`是事务号、Unit ID 与请求一致，但既不是正常响应也不是标准异常的帧，例如功能码 89 原样回显读请求的地址和数量 |
 | `rtt_us` | INTEGER NOT NULL | 响应耗时，微秒；发送行通常为 0 |
 | `error` | TEXT，可为 NULL | 错误文字 |
 
@@ -93,7 +93,7 @@
 | `tx_raw` | BLOB，可为 NULL | 同一请求发出的原始请求帧；晚到帧（`LATE_RESPONSE`）不一定属于当时的请求，不配对，为 NULL；发送失败时为发送的帧 |
 | `rx_raw` | BLOB，可为 NULL | 异常那一行收到的原始字节；超时为 NULL |
 
-Modbus 帧不超过 260 字节，这张表的报文不压缩，管理工具可以直接查看。1.4.0 之前的文件没有这张表：按路径只读查看时当作没有异常记录，不修改文件；作为当前写入文件打开时自动建表，表里只有之后的异常。
+Modbus 帧不超过 260 字节，这张表的报文不压缩，管理工具可以直接查看。如果已有报文库缺少这张表，按路径只读查看时当作没有异常记录，不修改文件；作为当前写入文件打开时自动建表，表里只有之后的异常。
 
 ```sql
 SELECT time, status, hex(tx_raw), hex(rx_raw), error
@@ -176,8 +176,8 @@ go test -run '^$' -bench 'BenchmarkSessionsLargeArchive|BenchmarkInsertBatchSame
 
 CI 在桌面原生构建及 `CGO_ENABLED=0` 环境中验证同一套 `modernc.org/sqlite` 驱动；所有平台写入标准 SQLite3 文件。
 
-## 连接池与启动检查（v2.8.0 开发中）
+## 连接池与启动检查
 
 应用数据库（appstore）使用独立写读连接池：写池最多 1 个连接；读池只读打开，最大连接数为 min(4, CPU 数)，最大空闲连接数为 min(2, 最大连接数)，空闲连接 5 分钟回收。Get/List 通过只读池查询，Put/Append/PutIfAbsent/ImportLegacyLog 通过单写池提交。启动时对两池执行有 5 秒超时的 PingContext；写池验证 journal_mode=wal、foreign_keys=1、busy_timeout 不低于 5000 ms，读池验证 query_only=1。
 
-报文记录器写连接启动时同样执行 PingContext，并验证 WAL、外键和 busy_timeout；验证失败会关闭连接并终止打开数据库。报文记录器桌面读池按 min(4, CPU 数) 配置，最大空闲连接 min(2, 最大连接数)，空闲 5 分钟回收；Web 读池按 min(8, CPU 数) 配置，最大空闲连接 min(4, 最大连接数)，空闲 3 分钟回收。读池使用 mode=ro 与 query_only=1，打开时 PingContext 验证；读查询使用独立 readMu，避免读操作与写事务互斥；轮转时先打开并验证新读池，再在 readMu 独占区内切换并关闭旧读池。该实现仍需由跨平台 CI 与轮转测试验收。
+报文记录器写连接启动时同样执行 PingContext，并验证 WAL、外键和 busy_timeout；验证失败会关闭连接并终止打开数据库。报文记录器桌面读池按 min(4, CPU 数) 配置，最大空闲连接 min(2, 最大连接数)，空闲 5 分钟回收；Web 读池按 min(8, CPU 数) 配置，最大空闲连接 min(4, 最大连接数)，空闲 3 分钟回收。读池使用 mode=ro 与 query_only=1，打开时 PingContext 验证；读查询使用独立 readMu，避免读操作与写事务互斥；轮转时先打开并验证新读池，再在 readMu 独占区内切换并关闭旧读池。
