@@ -32,8 +32,9 @@ echo "== 冒烟测试 $VERSION · $SYS $ARCH"
 PIDS=
 cleanup() {
 	for p in $PIDS; do kill "$p" 2>/dev/null || true; done
+	wait 2>/dev/null || true
 	[ "$SYS" = macos ] && hdiutil detach -quiet "$WORK/dmg" 2>/dev/null || true
-	[ -n "$WORK" ] && rm -rf "$WORK"
+	[ -n "$WORK" ] && rm -rf "$WORK" 2>/dev/null || true
 }
 trap cleanup EXIT
 
