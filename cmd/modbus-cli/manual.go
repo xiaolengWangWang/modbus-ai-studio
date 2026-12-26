@@ -7,7 +7,7 @@ import (
 
 const usage = `用法：modbus-cli [选项] <命令> [参数]（选项写在命令前面）
   read <地址> <数量> · write <地址> <值> · detect · scan [起始 结束] [地址] · raw <PDU>
-  probe [auto|single|quick] <地址> <数量> · -points 点表 probe points|each
+  discover [子选项] · probe [auto|single|quick] <地址> <数量> · -points 点表 probe points|each
   -points 点表 points · get [点名…] · set <点名> <值> · manual · version
   health 快照.json… · checklist 快照.json [较早快照.json] · -points 点表 export telegraf|viscada|nodered
   diff 基准.json 对比.json · project [项目.json] · -gateway 网关名 -scan-file 搜索.json -out 项目.json project
@@ -35,6 +35,9 @@ modbus-cli 是命令行的 Modbus 主站，和桌面版用同一套通信核心�
                         搜索应答的站号，默认 1–247：每个站号依次读 <地址>（可不写）、40001、30001、线圈 1，
                         有一次应答就算找到（异常响应也算；网关回的异常 0A、0B 不算）。没指定 -timeout 时每次读取等 200 ms。
                         设备上肯定有的地址写成 <地址>，不回非法地址的设备也能搜到。按 Ctrl+C 停止，保留已找到的站号
+  discover [子选项]     两阶段只读发现：先搜索在线站号（或用 -slaves 跳过），再按分段（-range 40001:200）或全量（-full）
+                        扫描寄存器并筛选可用/非 0 测点。支持 -value/-tol/-try-scales/-hex/-str、-filter all|usable|nonzero|zero|changed|error、
+                        -save/-resume 断点续扫、-refine -delta changed|inc|dec|eq 二次筛选、-view 离线查看及 -csv 导出点表草稿
   raw <PDU 十六进制>     发任意请求 PDU（功能码 + 数据），打印响应 PDU，例如 raw 08 00 00 12 34
   probe [方式] <地址> <数量>
                         检测寄存器：找出这段地址里哪些读得通、哪些是非法地址（异常 02）、哪些不响应，

@@ -1,0 +1,400 @@
+package regsearch
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"modbus-ai-studio/internal/modbus"
+)
+
+type fakeSlave struct {
+	unsupported map[modbus.Area]bool
+	regs        map[modbus.Area]map[uint16]uint16
+	bits        map[modbus.Area]map[uint16]bool
+	timeoutAll  bool
+	timeoutAt   map[uint16]bool
+}
+
+type fakeClient struct {
+	slaves   map[byte]*fakeSlave
+	requests int
+	onReq    func(req modbus.Request)
+}
+
+func (f *fakeClient) Do(ctx context.Context, req modbus.Request) (*modbus.Response, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	f.requests++
+	if f.onReq != nil {
+		f.onReq(req)
+	}
+	sl, ok := f.slaves[req.Slave]
+	if !ok || sl.timeoutAll {
+		return nil, modbus.ErrTimeout
+	}
+	area := modbus.AreaOf(req.Function)
+	if sl.unsupported[area] {
+		return nil, &modbus.ExceptionError{Function: req.Function, Code: modbus.ExceptionIllegalFunction}
+	}
+	for i := 0; i < int(req.Quantity); i++ {
+		off := uint16(int(req.Address) + i)
+		if sl.timeoutAt[off] {
+			return nil, modbus.ErrTimeout
+		}
+	}
+	if isBitArea(area) {
+		m := sl.bits[area]
+		out := make([]bool, req.Quantity)
+		for i := 0; i < int(req.Quantity); i++ {
+			off := uint16(int(req.Address) + i)
+			v, exists := m[off]
+			if !exists {
+				return nil, &modbus.ExceptionError{Function: req.Function, Code: modbus.ExceptionIllegalDataAddress}
+			}
+			out[i] = v
+		}
+		return &modbus.Response{Function: req.Function, Bits: out}, nil
+	}
+	m := sl.regs[area]
+	out := make([]uint16, req.Quantity)
+	for i := 0; i < int(req.Quantity); i++ {
+		off := uint16(int(req.Address) + i)
+		v, exists := m[off]
+		if !exists {
+			return nil, &modbus.ExceptionError{Function: req.Function, Code: modbus.ExceptionIllegalDataAddress}
+		}
+		out[i] = v
+	}
+	return &modbus.Response{Function: req.Function, Registers: out}, nil
+}
+
+func TestDiscoverTwoStageAndFilterUsableNonZero(t *testing.T) {
+	f32CDAB, err := modbus.EncodeRaw(modbus.TypeFloat32, modbus.OrderCDAB, 23.51)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &fakeClient{
+		slaves: map[byte]*fakeSlave{
+			2: {
+				unsupported: map[modbus.Area]bool{modbus.AreaInputRegisters: true},
+				regs: map[modbus.Area]map[uint16]uint16{
+					modbus.AreaHoldingRegisters: {
+						0: 0,
+						1: 0,
+						2: f32CDAB[0],
+						3: f32CDAB[1],
+						4: 0,
+					},
+				},
+			},
+			5: {
+				regs: map[modbus.Area]map[uint16]uint16{
+					modbus.AreaHoldingRegisters: {0: 100, 1: 0},
+					modbus.AreaInputRegisters:   {0: 250},
+				},
+			},
+		},
+	}
+
+	snap, err := Discover(context.Background(), c, DiscoverSpec{
+		AutoScanSlaves: true,
+		FromSlave:      1,
+		ToSlave:        6,
+		SlaveTimeout:   50 * time.Millisecond,
+		Search: SearchSpec{
+			Areas:  []modbus.Area{modbus.AreaHoldingRegisters, modbus.AreaInputRegisters},
+			Mode:   ModeSegmented,
+			Ranges: []AddrRange{{Start: 0, Count: 10}},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Discover failed: %v", err)
+	}
+	if len(snap.SlaveHits) != 2 || snap.SlaveHits[0].Slave != 2 || snap.SlaveHits[1].Slave != 5 {
+		t.Fatalf("unexpected slave hits: %+v", snap.SlaveHits)
+	}
+	if snap.Summary.SlavesScanned != 2 {
+		t.Fatalf("SlavesScanned = %d, want 2", snap.Summary.SlavesScanned)
+	}
+	// Verify FC04 on slave 2 was pruned as unsupported_01.
+	pruned := false
+	for _, sp := range snap.Spans {
+		if sp.Slave == 2 && sp.Area == modbus.AreaInputRegisters && sp.State == SpanUnsupported {
+			pruned = true
+		}
+	}
+	if !pruned {
+		t.Fatalf("expected FC04 on slave 2 to be pruned as unsupported_01: %+v", snap.Spans)
+	}
+
+	// Filter usable vs nonzero vs zero vs error locally (0 extra bus requests).
+	reqBefore := c.requests
+	usable, _ := FilterFromPreset("usable")
+	vUsable := FilterSnapshot(snap, usable)
+	if len(vUsable.Entries) != 8 {
+		t.Fatalf("usable entries = %d, want 8", len(vUsable.Entries))
+	}
+
+	nz, _ := FilterFromPreset("nonzero")
+	vNZ := FilterSnapshot(snap, nz)
+	if len(vNZ.Entries) != 4 {
+		t.Fatalf("nonzero entries = %d, want 4 (%+v)", len(vNZ.Entries), vNZ.Entries)
+	}
+	for _, e := range vNZ.Entries {
+		if e.Status != "ok" || e.Zero || e.Raw == 0 {
+			t.Fatalf("non-zero filter leaked entry: %+v", e)
+		}
+	}
+
+	zf, _ := FilterFromPreset("zero")
+	vZero := FilterSnapshot(snap, zf)
+	if len(vZero.Entries) != 4 {
+		t.Fatalf("zero entries = %d, want 4", len(vZero.Entries))
+	}
+
+	ef, _ := FilterFromPreset("error")
+	vErr := FilterSnapshot(snap, ef)
+	if len(vErr.Spans) == 0 {
+		t.Fatalf("expected non-empty error spans")
+	}
+	if c.requests != reqBefore {
+		t.Fatalf("local filtering sent %d extra bus requests", c.requests-reqBefore)
+	}
+
+	// Match FLOAT32 CDAB 23.51 offline.
+	cands, trunc := MatchEntries(snap.Entries, Query{
+		Kind:      QueryNumber,
+		Target:    23.51,
+		Tolerance: 0.05,
+		Types:     []modbus.DataType{modbus.TypeFloat32},
+	}, 100)
+	if trunc || len(cands) == 0 {
+		t.Fatalf("expected FLOAT32 23.51 candidate, got %+v", cands)
+	}
+	if cands[0].Slave != 2 || cands[0].Offset != 2 || cands[0].Order != modbus.OrderCDAB {
+		t.Fatalf("unexpected top match: %+v", cands[0])
+	}
+}
+
+func TestFullScanFastJumpAndBoundary65535(t *testing.T) {
+	// Place valid data near 0 and at 65534..65535 with a huge empty desert in between.
+	regs := map[uint16]uint16{
+		0:     11,
+		1:     22,
+		65534: 333,
+		65535: 444,
+	}
+	c := &fakeClient{
+		slaves: map[byte]*fakeSlave{
+			1: {regs: map[modbus.Area]map[uint16]uint16{modbus.AreaHoldingRegisters: regs}},
+		},
+	}
+
+	snap, err := Scan(context.Background(), c, SearchSpec{
+		Slaves:   []byte{1},
+		Areas:    []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode:     ModeFull,
+		Strategy: StrategyFast,
+	}, nil)
+	if err != nil {
+		t.Fatalf("full fast scan failed: %v", err)
+	}
+	if snap.Cursor == nil || !snap.Cursor.Complete {
+		t.Fatalf("expected complete cursor, got %+v", snap.Cursor)
+	}
+	// Fast jump must avoid 1000+ requests across a 65k desert.
+	if snap.Summary.Requests > 400 {
+		t.Fatalf("fast jump used too many requests: %d", snap.Summary.Requests)
+	}
+	found := map[uint16]uint16{}
+	for _, e := range snap.Entries {
+		found[e.Offset] = e.Raw
+	}
+	for k, want := range regs {
+		if found[k] != want {
+			t.Fatalf("missing/wrong offset %d: got %d, want %d", k, found[k], want)
+		}
+	}
+}
+
+func TestRefineAndDeltaConvergence(t *testing.T) {
+	hold := map[uint16]uint16{0: 100, 1: 200, 2: 300, 3: 0}
+	c := &fakeClient{
+		slaves: map[byte]*fakeSlave{
+			1: {regs: map[modbus.Area]map[uint16]uint16{modbus.AreaHoldingRegisters: hold}},
+		},
+	}
+
+	snap1, err := Scan(context.Background(), c, SearchSpec{
+		Slaves: []byte{1},
+		Areas:  []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode:   ModeSegmented,
+		Ranges: []AddrRange{{Start: 0, Count: 4}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate field change: offset 1 increases, offset 2 decreases, offset 0 stays static.
+	hold[1] = 250
+	hold[2] = 150
+
+	incSnap, err := Refine(context.Background(), c, snap1, RefineSpec{
+		Filter: FilterSpec{Usable: true, NonZero: true},
+		Delta:  DeltaInc,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incSnap.Candidates) != 1 || incSnap.Candidates[0].Offset != 1 || incSnap.Candidates[0].Value != 250 {
+		t.Fatalf("expected only offset 1 to increase to 250, got %+v", incSnap.Candidates)
+	}
+	if !incSnap.Candidates[0].Changed || incSnap.Candidates[0].PrevValueText != "200" {
+		t.Fatalf("expected Changed=true PrevValueText=200, got %+v", incSnap.Candidates[0])
+	}
+}
+
+func TestTimeoutCircuitBreakerAndValidation(t *testing.T) {
+	// Reject broadcast slave 0 and NaN target.
+	if _, err := Scan(context.Background(), &fakeClient{}, SearchSpec{Slaves: []byte{0}}, nil); err == nil {
+		t.Fatal("expected broadcast slave 0 to be rejected")
+	}
+	if _, err := Scan(context.Background(), &fakeClient{}, SearchSpec{
+		Slaves: []byte{1},
+		Query:  Query{Kind: QueryNumber, Target: math.NaN()},
+	}, nil); err == nil {
+		t.Fatal("expected NaN target to be rejected")
+	}
+
+	// Consecutive timeouts skip unresponsive slave.
+	c := &fakeClient{slaves: map[byte]*fakeSlave{1: {timeoutAll: true}}}
+	snap, err := Scan(context.Background(), c, SearchSpec{
+		Slaves:                 []byte{1},
+		Areas:                  []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode:                   ModeSegmented,
+		Ranges:                 []AddrRange{{Start: 0, Count: 2000}},
+		MaxConsecutiveTimeouts: 3,
+	}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(snap.Summary.SkippedSlaves) != 1 || snap.Summary.SkippedSlaves[0] != 1 {
+		t.Fatalf("expected slave 1 skipped, got %+v", snap.Summary.SkippedSlaves)
+	}
+	if snap.Summary.Requests != 3 {
+		t.Fatalf("expected circuit breaker at 3 requests, got %d", snap.Summary.Requests)
+	}
+}
+
+func TestResumeMergeSnapshotAndCSVExport(t *testing.T) {
+	hold := map[uint16]uint16{}
+	for i := uint16(0); i < 300; i++ {
+		hold[i] = i + 1
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &fakeClient{
+		slaves: map[byte]*fakeSlave{
+			1: {regs: map[modbus.Area]map[uint16]uint16{modbus.AreaHoldingRegisters: hold}},
+		},
+	}
+	c.onReq = func(req modbus.Request) {
+		if c.requests == 2 {
+			cancel()
+		}
+	}
+
+	partial, err := Scan(ctx, c, SearchSpec{
+		Slaves: []byte{1},
+		Areas:  []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode:   ModeSegmented,
+		Ranges: []AddrRange{{Start: 0, Count: 300}},
+	}, nil)
+	if err != nil || !partial.Summary.Canceled || partial.Cursor == nil || partial.Cursor.Complete {
+		t.Fatalf("expected canceled partial snapshot with resume cursor, got err=%v summary=%+v cursor=%+v", err, partial.Summary, partial.Cursor)
+	}
+
+	c.onReq = nil
+	resumedSpec := partial.Spec
+	resumedSpec.Resume = partial.Cursor
+	rest, err := Scan(context.Background(), c, resumedSpec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := MergeSnapshots(partial, rest)
+	if merged.Summary.ReadableEntries != 300 {
+		t.Fatalf("merged readable entries = %d, want 300", merged.Summary.ReadableEntries)
+	}
+
+	// Snapshot round-trip and CSV export with formula neutralization.
+	snapPath := filepath.Join(t.TempDir(), "snap.json")
+	if err := SaveSnapshot(snapPath, merged); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadSnapshot(snapPath)
+	if err != nil || loaded.Summary.ReadableEntries != 300 {
+		t.Fatalf("LoadSnapshot failed: err=%v loaded=%+v", err, loaded.Summary)
+	}
+
+	// Verify directory path is rejected as non-regular file.
+	if _, err := LoadSnapshot(t.TempDir()); err == nil {
+		t.Fatal("expected directory load to fail")
+	}
+
+	// Verify CSV formula neutralization on STRING candidate starting with '='.
+	formulaView := FilterView{
+		Candidates: []Candidate{{
+			Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x", Offset: 0, Ref: "40001",
+			Type: modbus.DataType("STRING"), Order: modbus.OrderAB, Scale: 1, ValueText: "=CMD|'/C calc'", Hex: "3D43",
+		}},
+	}
+	csvBytes, err := ExportDraftCSV(formulaView)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(csvBytes, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("missing UTF-8 BOM")
+	}
+	rows, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(csvBytes, []byte{0xEF, 0xBB, 0xBF}))).ReadAll()
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("unexpected csv rows: err=%v rows=%v", err, rows)
+	}
+	if !strings.HasPrefix(rows[1][12], "'=") {
+		t.Fatalf("expected formula value escaped, got %q", rows[1][12])
+	}
+
+	// Clean up unused os import check via Stat.
+	if _, err := os.Stat(snapPath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStringAndScaleMatching(t *testing.T) {
+	// "AB12" in AB order = 0x4142, 0x3132; scaled int 235 * 0.1 = 23.5 at offset 10.
+	entries := []RegisterEntry{
+		{Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x", Offset: 0, Ref: "40001", Status: "ok", Raw: 0x4142},
+		{Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x", Offset: 1, Ref: "40002", Status: "ok", Raw: 0x3132},
+		{Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x", Offset: 10, Ref: "40011", Status: "ok", Raw: 235},
+	}
+	strCands, _ := MatchEntries(entries, Query{Kind: QueryString, Needle: "ab12"}, 50)
+	if len(strCands) == 0 || strCands[0].Order != modbus.OrderAB || strCands[0].Offset != 0 {
+		t.Fatalf("expected STRING AB match at offset 0, got %+v", strCands)
+	}
+	scCands, _ := MatchEntries(entries, Query{
+		Kind:            QueryNumber,
+		Target:          23.5,
+		Tolerance:       0.01,
+		TryCommonScales: true,
+		Types:           []modbus.DataType{modbus.TypeUint16},
+	}, 50)
+	if len(scCands) == 0 || scCands[0].Offset != 10 || scCands[0].Scale != 0.1 {
+		t.Fatalf("expected scaled UINT16 match (scale 0.1) at offset 10, got %+v", scCands)
+	}
+}

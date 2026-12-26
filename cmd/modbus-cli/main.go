@@ -201,6 +201,8 @@ func runCLI() (status int) {
 		runSet(ctx, rest[0], rest[1])
 	case cmd == "probe":
 		runProbe(ctx, rest)
+	case cmd == "discover":
+		runDiscover(ctx, rest)
 	default:
 		badUsage()
 	}
