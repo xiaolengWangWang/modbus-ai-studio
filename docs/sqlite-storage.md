@@ -1,6 +1,6 @@
 # SQLite3 数据文件与表结构
 
-程序直接读写标准 SQLite3 文件，SQLite 引擎随 Go 程序使用，不构建或附带 `sqlite3.exe` 等命令行工具。桌面版文件名为 `packets.sqlite3`、`packets-000001.sqlite3`；按天记录（Web 版）时为 `packets-YYYYMMDD-001.sqlite3`。已有的桌面版报文库可能使用 `packets.db`、`packets-000001.db`，升级后照样列出、接着写，和新的编号文件排在一起；扩展名不同，文件格式相同。
+程序直接读写标准 SQLite3 文件，SQLite 引擎随 Go 程序使用，不构建或附带 `sqlite3.exe` 等命令行工具。桌面版默认在数据目录的 `records-v1.6.0` 子目录下写入 `packets.sqlite3`、`packets-000001.sqlite3`；按天记录（Web 版）时在 `records-v1.6.0` 下写入 `packets-YYYYMMDD-001.sqlite3`。同一记录目录中已有的 `.db` 报文库（如 `packets.db`、`packets-000001.db`）升级后照样列出、接着写；此前版本留在上一级目录中的旧文件保留不删，可在“历史报文…”点“打开文件…”只读查看。
 
 桌面版另有 `app.sqlite3`，保存应用设置、运行日志、工作区快照、寄存器检测和 AI 诊断结果，与报文轮转库分开；50 MB 限制只适用于报文库。旧 `app.log` 首次导入后保留原件。Windows 标准版位于 `%AppData%\ModbusAIStudio`，兼容版优先使用程序目录的 `data\ModbusAIStudio`，不可写时回退至用户配置目录。Windows 保存的 AI 密钥使用当前用户 DPAPI 加密；复制到其他用户或计算机后可能需要重新输入。
 

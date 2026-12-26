@@ -24,7 +24,7 @@ type HighlightPalette struct {
 }
 
 // DefaultHighlightPalette returns a high-contrast soft palette calibrated for industrial GUIs.
-// Alpha values stay within v2.8.12 bounds (<= 28% light, <= 35% dark) for legibility.
+// Alpha values stay within readable contrast bounds (<= 28% light, <= 35% dark) for legibility.
 func DefaultHighlightPalette(darkTheme bool) HighlightPalette {
 	if darkTheme {
 		return HighlightPalette{

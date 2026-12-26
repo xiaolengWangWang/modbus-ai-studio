@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,6 +22,17 @@ import (
 	"modbus-ai-studio/internal/modbus"
 	"modbus-ai-studio/internal/trend"
 )
+
+func (ws *Workspace) trendExportName(at time.Time, format string) string {
+	prefix := "trend-v2.7.0-" // Keep the existing filename on other desktop platforms.
+	if runtime.GOOS == "windows" {
+		prefix = "trend-"
+		if v := strings.TrimPrefix(strings.TrimSpace(ws.Version), "v"); v != "" {
+			prefix += "v" + v + "-"
+		}
+	}
+	return prefix + at.Format("20060102-150405") + "." + format
+}
 
 type trendPoint struct {
 	index int
@@ -242,7 +254,7 @@ func (ws *Workspace) openTrendViewer(snapshot func() trend.Document, revision fu
 			if wc==nil { return }
 			ws.fileTask(win,"保存趋势","正在写入趋势文件…",func(ctx context.Context)(func(),error){ return nil,writeAll(ctx,wc,data) })
 		},win)
-		save.SetFileName("trend-v2.7.0-"+time.Now().Format("20060102-150405")+"."+format)
+		save.SetFileName(ws.trendExportName(time.Now(), format))
 		save.Show()
 	}
 	header:=container.NewVBox(info,container.NewGridWithColumns(2,from,to),container.NewHBox(widget.NewButton("查询 / 刷新",func(){refresh(true)}),widget.NewButton("CSV",func(){export("csv")}),widget.NewButton("Excel",func(){export("xlsx")}),widget.NewButton("JSON",func(){export("json")})))

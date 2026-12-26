@@ -44,9 +44,9 @@ go build -o bin/ ./cmd/...    # 得到 modbus-ai（桌面应用）、modbus-cli�
 | 平台代码 | `platform/` | 各操作系统专用的 Go 代码：`windows.go`（按进程号追加启动日志、获取屏幕可用区域、显卡不支持 OpenGL 时弹窗引导下载兼容版、兼容版把数据放到程序目录、有 Mesa 时用 llvmpipe），`env.go`（改过的环境变量给子进程时换回原值），`font_windows.go`（中文字体按微软雅黑 UI、微软雅黑、等线、黑体、宋体依次找），`other.go`（macOS、Linux）；`window.go` 按可用区域和 DPI 缩放限制窗口尺寸 |
 |  | `platform/macos/` | `Info.plist` 模板 |
 |  | `platform/windows/` | Windows 绿色版说明模板 `README.txt`，打包时替换版本号、附加 MIT 许可全文，使用 UTF-8 BOM 和 CRLF |
-| 文档 | `README.md`、`docs/` | 首页；`guide.md` 使用说明、`points.md` 点表格式、`faq.md` 常见问题、`development.md` 开发与发布 |
-| 打包编译 | `build/` | `macos.sh`（.app 和 DMG）、`windows.sh`（交叉编译绿色版 zip）、`linux-web.sh`（Linux Web 版 x64 / ARM64 的 tar.gz）、`cli.sh`（modbus-cli 五个平台的包）、`smoke.sh`（在本机架构上运行打好的包）、`release/`（本机发版工具，见 [打包与发版](#打包与发版)）、`icon/`（图标生成器） |
-|  | `.github/workflows/` | `test.yml` 在发布的每种架构上跑 vet 和测试；`package.yml` 打 Windows 标准版与兼容版、macOS 两个包、Linux Web 两个包和 modbus-cli 五个包，再在五种架构上各运行一次（GitHub 规定的位置） |
+| 文档 | `README.md`、`docs/` | 首页；`guide.md` 使用说明、`points.md` 点表格式、`faq.md` 常见问题、`development.md` 开发与发布、`sqlite-storage.md` 数据文件说明、`platform-parity/` 平台差异文档 |
+| 打包编译 | `build/` | `macos.sh`（.app 和 DMG）、`windows.sh`（交叉编译绿色版 zip）、`linux-web.sh`（Linux Web 版 x64 / ARM64 / LoongArch64 的 tar.gz）、`cli.sh`（modbus-cli 五个平台的包）、`smoke.sh`（在本机架构上运行打好的包）、`release/`（本机发版工具，见 [打包与发版](#打包与发版)）、`icon/`（图标生成器） |
+|  | `.github/workflows/` | `test.yml` 在发布的每种架构上跑 vet 和测试；`package.yml` 打 Windows 标准版与兼容版、macOS 两个包、Linux Web 三个包和 modbus-cli 五个包，再在各架构上冒烟验证（GitHub 规定的位置） |
 
 桌面版没有 Linux 安装包：同一份代码可以在 Linux 上编译运行（见 [从源码编译](#从源码编译)），持续集成里每次都测；Linux 网关和服务器上用 Web 版。编译输出在 `dist/`、`bin/`。主分支的 `dist/` 只跟踪当前版本的发布摘要，历史版本可在 [GitHub Releases](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) 查阅。
 
@@ -177,7 +177,7 @@ go test ./build/release ./internal/update -run 'Test(CheckReadme|UnpackWindows|I
 `modbus-web` 在网关或服务器上运行，用浏览器调试设备。连接、读取表、写入回读、协议识别和报文监视都在服务端执行，页面只负责显示和操作，多个浏览器看到的是同一份状态；状态变化和新报文通过 Server-Sent Events 推给页面，页面重连时带上最后一条报文的序号，服务端补发中间漏掉的。页面、样式和脚本在 `internal/web/static/`，用 `embed` 编进程序，不依赖外部资源。
 
 - 安全：访问口令首次启动时随机生成，存在数据目录的 `web-password`；同一来源 5 分钟内输错 5 次暂时拒绝；写操作只接受 JSON 且 Origin 必须是本站，页面带 CSP。跨网访问用 `-cert` / `-key` 开 HTTPS。
-- 记录：收发报文按天写入数据目录的 `records/packets-YYYYMMDD-NNN.sqlite3`，表结构与桌面版相同，页面上可下载，桌面版历史报文用“打开文件…”只读查看（文件名不是桌面版的编号格式，不出现在它的文件列表里）。
+- 记录：收发报文按天写入数据目录的 `records-v1.6.0/packets-YYYYMMDD-NNN.sqlite3`，表结构与桌面版相同，页面上可下载，桌面版历史报文用“打开文件…”只读查看（文件名不是桌面版的编号格式，不出现在它的文件列表里）。
 - 编译：Linux Web 版不需要 cgo；应用库与报文库统一使用纯 Go 的 `modernc.org/sqlite`，驱动实现分别位于 `internal/appstore/driver.go` 和 `internal/recorder/driver.go`。
 - 断线原因判断与桌面版共用 `internal/transport/netcause.go`。
 

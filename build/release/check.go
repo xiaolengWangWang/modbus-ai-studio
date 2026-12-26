@@ -624,12 +624,11 @@ func unpackWindows(pkg, version, dir string) error {
 	defer zr.Close()
 	top := strings.TrimSuffix(filepath.Base(pkg), ".zip") + "/"
 	files := windowsFiles(pkg)
-	want := map[string]bool{}
-	for _, f := range files {
-		want[top+f] = false
+	// LICENSE is optional. All other entries are required exactly once.
+	seen := map[string]bool{top + "LICENSE": false}
+	for _, name := range files {
+		seen[top+name] = false
 	}
-	optional := map[string]bool{top + "LICENSE": true}
-	seenOptional := map[string]bool{}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -637,16 +636,14 @@ func unpackWindows(pkg, version, dir string) error {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
 		}
-		if _, ok := want[f.Name]; ok {
-			want[f.Name] = true
-		} else if optional[f.Name] {
-			if seenOptional[f.Name] {
-				return fmt.Errorf("重复的 %s", f.Name)
-			}
-			seenOptional[f.Name] = true
-		} else {
+		duplicate, allowed := seen[f.Name]
+		if !allowed {
 			return fmt.Errorf("多了 %s，包里只该有 %s（可选 LICENSE）", f.Name, strings.Join(files, "、"))
 		}
+		if duplicate {
+			return fmt.Errorf("重复的 %s", f.Name)
+		}
+		seen[f.Name] = true
 		if path.Base(f.Name) == "README.txt" {
 			rc, err := f.Open()
 			if err != nil {
@@ -665,9 +662,9 @@ func unpackWindows(pkg, version, dir string) error {
 			return err
 		}
 	}
-	for name, ok := range want {
-		if !ok {
-			return fmt.Errorf("缺少 %s", name)
+	for _, name := range files {
+		if !seen[top+name] {
+			return fmt.Errorf("缺少 %s", top+name)
 		}
 	}
 	return nil

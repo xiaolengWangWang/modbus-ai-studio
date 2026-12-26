@@ -202,9 +202,9 @@ type Recorder struct {
 	sent         txFrames              // 最近的请求帧，异常行写入 anomalies 时配对
 }
 
-// DefaultPath 返回本机数据库位置：macOS 为 ~/Library/Application Support/ModbusAIStudio/packets.sqlite3，
-// Windows 为 %AppData%\ModbusAIStudio\packets.sqlite3。写满后使用同目录下的编号文件。
-// 1.5.0 及以前是 packets.db：已有的照样接着写（见 legacyExt）。
+// DefaultPath 返回本机数据库位置：macOS 为 ~/Library/Application Support/ModbusAIStudio/records-v1.6.0/packets.sqlite3，
+// Windows 为 %AppData%\ModbusAIStudio\records-v1.6.0\packets.sqlite3。写满后使用同目录下的编号文件。
+// 此前版本的报文库（如 1.5.0 及以前的 packets.db 或旧根目录文件）保留不删，见 legacyExt。
 func DefaultPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {

@@ -187,8 +187,9 @@ func (ws *Workspace) desktopTextSizeMenu() *fyne.MenuItem {
 
 func (ws *Workspace) windowsAppearanceMenu() *fyne.MenuItem {
 	selected := platform.WindowsAppearance(ws.app)
-	items := make([]*fyne.MenuItem, 0, len(platform.WindowsAppearanceOptions()))
-	for _, option := range platform.WindowsAppearanceOptions() {
+	options := platform.WindowsAppearanceOptions()
+	items := make([]*fyne.MenuItem, 0, len(options))
+	for _, option := range options {
 		item := fyne.NewMenuItem(option.Label, func() {
 			if platform.WindowsAppearance(ws.app) == option.ID {
 				return

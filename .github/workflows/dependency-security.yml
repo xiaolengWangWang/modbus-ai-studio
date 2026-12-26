@@ -1,7 +1,7 @@
 name: Dependency security assessment
 on:
   push:
-    branches: ['fix/v2.8.1-stability', main]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:

@@ -16,7 +16,7 @@ import (
 )
 
 // WorkbenchSubView identifies one of the three sub-views inside the single
-// non-modal DiagnosticWorkbenchPanel defined in design v2.8.12.
+// non-modal DiagnosticWorkbenchPanel.
 type WorkbenchSubView string
 
 const (
@@ -96,7 +96,7 @@ type DiagnosticWorkbenchPanel struct {
 	onCopy      func(formattedContext string)
 }
 
-// NewDiagnosticWorkbenchPanel constructs the streamlined v2.8.12 diagnostic workbench panel.
+// NewDiagnosticWorkbenchPanel constructs the diagnostic workbench panel.
 func NewDiagnosticWorkbenchPanel(
 	store *diag.SnapshotStore,
 	onCapture func(label string) diag.PointSnapshot,

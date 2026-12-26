@@ -160,13 +160,14 @@ var appearancePalettes = map[string]appearancePalette{
 
 func (t windowsAppearanceTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
 	mode := t.mode
-	if mode == "system" || !validWindowsAppearance(mode) {
+	p, ok := appearancePalettes[mode]
+	if !ok { // Follow the system for "system" and unknown saved preferences.
 		mode = "dark"
 		if variant == theme.VariantLight {
 			mode = "light"
 		}
+		p = appearancePalettes[mode]
 	}
-	p := appearancePalettes[mode]
 	switch name {
 	case theme.ColorNameBackground:
 		return appearanceRGB(p.background)

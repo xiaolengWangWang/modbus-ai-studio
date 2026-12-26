@@ -8,7 +8,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-// LayoutPreset identifies one of the three workspace layout modes defined in v2.8.12.
+// LayoutPreset identifies one of the three workspace layout modes.
 type LayoutPreset string
 
 const (

@@ -419,22 +419,49 @@ func TestCheckReadme(t *testing.T) {
 	}
 }
 
-func writeZip(t *testing.T, path string, files map[string]string) {
+func writeZip(t *testing.T, path string, files map[string]string, repeat ...string) {
 	t.Helper()
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
-	for name, body := range files {
+	add := func(name string) {
+		t.Helper()
 		f, err := w.Create(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		io.WriteString(f, body)
+		if _, err := io.WriteString(f, files[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name := range files {
+		add(name)
+	}
+	for _, name := range repeat {
+		add(name)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUnpackWindowsRejectsDuplicateFiles(t *testing.T) {
+	const top = "ModbusAIStudio-1.2.3-Windows-x64/"
+	files := map[string]string{
+		top + "ModbusAIStudio.exe": "MZ",
+		top + "README.txt":         goodReadme,
+		top + "LICENSE":            "MIT",
+	}
+	for name := range files {
+		t.Run(strings.TrimPrefix(name, top), func(t *testing.T) {
+			pkg := filepath.Join(t.TempDir(), strings.TrimSuffix(top, "/")+".zip")
+			writeZip(t, pkg, files, name)
+			if err := unpackWindows(pkg, "1.2.3", t.TempDir()); err == nil || !strings.Contains(err.Error(), "重复的 "+name) {
+				t.Fatalf("expected duplicate entry %s to be rejected, got %v", name, err)
+			}
+		})
 	}
 }
 

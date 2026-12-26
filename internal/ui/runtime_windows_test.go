@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
@@ -84,4 +85,18 @@ func TestToolWindowRemembersItsOwnSize(t *testing.T) {
 			t.Fatalf("reopened tool size = %v, want %v", w.Canvas().Size(), size)
 		}
 	})
+}
+
+func TestWindowsTrendExportName(t *testing.T) {
+	at := time.Date(2026, time.December, 26, 9, 5, 3, 0, time.UTC)
+	for _, tc := range []struct{ version, format, want string }{
+		{"3.1.0", "csv", "trend-v3.1.0-20261226-090503.csv"},
+		{"v4.2.1", "xlsx", "trend-v4.2.1-20261226-090503.xlsx"},
+		{"", "json", "trend-20261226-090503.json"},
+	} {
+		ws := &Workspace{Version: tc.version}
+		if got := ws.trendExportName(at, tc.format); got != tc.want {
+			t.Errorf("trend export for %q = %q, want %q", tc.version, got, tc.want)
+		}
+	}
 }

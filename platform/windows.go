@@ -21,8 +21,8 @@ import (
 //   - 兼容版：程序目录能写时，数据和日志放在 exe 旁边的 data 文件夹（绿色便携，%AppData% 不能写也能用）；
 //   - exe 旁边有 Mesa 的 opengl32.dll 时（兼容版自带，也可能是用户自己放的）固定用 llvmpipe 软件渲染：
 //     新版 Mesa 默认先试 d3d12 驱动，缺 dxil.dll 时程序直接退出；
-//   - Windows 版没有控制台窗口，日志写到 %AppData%\ModbusAIStudio\app.log（兼容版在 data\ModbusAIStudio\app.log）。
-//     界面因为 OpenGL 起不来时 Fyne 只写一行日志就退出，用户看到的是“双击没反应”，所以截住这行日志，先弹窗说明怎么处理。
+//   - Windows 版将启动日志写入应用数据库 app.sqlite3。
+//     在应用打开数据库前先安装 OpenGL 错误提示，数据库就绪后由 SetLogOutput 接管。
 func Setup() {
 	var notes []string // 日志打开前的情况，打开后再写进去
 	exeDir := ""
@@ -42,15 +42,9 @@ func Setup() {
 		notes = append(notes, "startup render: Mesa "+os.Getenv("GALLIUM_DRIVER"))
 	}
 
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return
+	if dir, err := os.UserConfigDir(); err == nil {
+		logPath = filepath.Join(dir, "ModbusAIStudio", "app.sqlite3")
 	}
-	dir = filepath.Join(dir, "ModbusAIStudio")
-	if os.MkdirAll(dir, 0o755) != nil {
-		return
-	}
-	logPath = filepath.Join(dir, "app.sqlite3")
 	log.SetOutput(glWatch{os.Stderr})
 	log.SetPrefix(fmt.Sprintf("[pid %d] ", os.Getpid()))
 	startupNotes = notes
@@ -68,7 +62,7 @@ func SetLogOutput(w io.Writer) {
 func ShowStorageError(message string) { messageBox(message, windows.MB_OK|windows.MB_ICONERROR) }
 
 var (
-	logPath      = `%AppData%\ModbusAIStudio\app.log` // Setup 打开日志后换成实际路径
+	logPath      = `%AppData%\ModbusAIStudio\app.sqlite3`
 	mesa         bool                                 // 界面用 Mesa 软件渲染
 	startupNotes []string
 )
