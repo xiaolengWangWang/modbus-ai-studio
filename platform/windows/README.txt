@@ -54,6 +54,12 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
+### 3.1.1 安全加固与可靠性修复
+
+- 自动更新加固：优先使用 GitHub 源，校验 HTTPS 下载域名白名单与重定向；安装前校验 SHA-256，缓存目录与临时文件权限收紧；兼容版仅允许匹配的 Mesa 文件。
+- 安全与可靠性修复：完善控制区防写、CLI 参数边界、AI 密钥清理与脱敏、Web CSP 与会话隔离、点表合并与有限值校验、EVR1 解码、分片/时间线解析、CSV 公式转义、导出精度与 Recorder.Prune 事务。
+- 清理与文档：移除未接入的旧版 recorder/v16 死代码与过期资料，同步更新 SQLite 存储、常见问题与发版文档。
+
 ### 3.1.0 Windows 自动更新兼容性
 
 本文件末尾附有完整的 MIT 许可证。3.1.0 更新器也能识别后续安装包中的独立 LICENSE 文件。

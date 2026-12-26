@@ -144,7 +144,7 @@ Windows 标准版将启动日志保存到 `%AppData%\ModbusAIStudio\app.sqlite3`
 ### GitHub 全平台发布
 
 1. 以 `cmd/modbus-ai/main.go` 的 `version` 为版本来源。同步修改 Windows 包内说明、README、使用说明和平台差异文档。用 `git add -f dist/vX.Y.Z/release-X.Y.Z-summary.md` 加入当前版本摘要，同时移除上一版在主分支中的摘要，首行为 `# Modbus AI Studio X.Y.Z`，校验值由发版工具生成。运行 `python3 scripts/check_docs.py`。
-2. 按 [cloud-release 工作流](../.github/workflows/cloud-release.yml) 核对触发方式。普通 main 推送执行准备。发行提交含 `[publish-github-only]` 标记或在 main 手动选择 `publish=true` 时，工作流将在准备完成后公开发布到 GitHub。仅验证时请勿使用该标记或打开发布开关。
+2. 按 [cloud-release 工作流](../.github/workflows/cloud-release.yml) 核对触发方式。普通 main 推送执行准备。仅在 main 手动运行工作流并选择 `publish=true` 时，工作流将在准备完成后公开发布到 GitHub。仅验证时请勿打开发布开关。
 3. 核对同一提交的源码、UI、依赖和各项吞吐验收。准备阶段调用 `go run ./build/release prepare`，检查测试、触发或复用全平台打包，核验安装包结构、版本和摘要，生成带 SHA-256 的说明及制品清单。LoongArch64 的 Web 包另用 QEMU 冒烟测试。
 4. 核对两个 Windows ZIP 内的 `ModbusAIStudio.exe`。[`scripts/check_release.py`](../scripts/check_release.py) 对标准版主程序强制执行 31,457,280 字节上限。兼容版只记录实际大小。检查对象是 EXE 文件，Mesa 库不计入。
 5. 发布后确认标签指向目标提交，Release 已公开、非预发布，并逐一核对 12 个安装包和 5 个平台差异文件的名称与摘要。GitHub 发布不意味着 Gitee 镜像已同步。
@@ -161,7 +161,7 @@ macOS 与 Linux Web 的差异源文件在 `docs/platform-parity/`。每次优化
 
 标准版和兼容版使用同一份 [Windows 说明模板](../platform/windows/README.txt)。构建时 [windows.sh](../build/windows.sh) 替换版本占位符，并在文件末尾附加完整的 [MIT 许可证](../LICENSE)。兼容版另保留 `Mesa-LICENSE.txt`。
 
-为兼容 Windows 3.0.x 更新器，3.1.0 的 ZIP 将 MIT 全文放入 `README.txt`。3.1.0 更新器也能接受独立的 `LICENSE` 文件。跨版本升级时的处理办法见[本版说明](../dist/v3.1.0/release-3.1.0-summary.md)。
+为兼容 Windows 3.0.x 更新器，3.1.0 起 ZIP 将 MIT 全文放入 `README.txt`；3.1.0 及以上更新器也能接受独立的 `LICENSE` 文件。跨版本升级时的处理办法见[本版说明](../dist/v3.1.1/release-3.1.1-summary.md)。
 
 在 Windows 上运行安装包和更新器的回归测试。
 
