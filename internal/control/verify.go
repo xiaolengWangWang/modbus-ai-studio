@@ -440,7 +440,10 @@ func Restore(ctx context.Context, c *modbus.Client, t Target, original []uint16)
 		written[0] = withBit(current[0], b, original[0]>>b&1 != 0)
 	}
 	if err := t.write(ctx, c, written, group); err != nil {
-		if ex, ok := modbus.AsException(err); ok && ex != 0x0B {
+		if ex, ok := modbus.AsException(err); ok && ex != nil &&
+			ex.Code != modbus.ExceptionAcknowledge &&
+			byte(ex.Code) != 0x0B &&
+			!(t.Function == modbus.FuncWriteSingleRegister && len(written) > 1) {
 			result, detail = string(ResultProtocolError), "恢复写入被设备拒绝："+err.Error()
 		} else {
 			result, detail = string(ResultUnknown), "恢复结果未确认："+err.Error()
