@@ -405,8 +405,9 @@ func (ws *Workspace) openDiagnosticWorkbench() {
 	onlyChanges.OnChanged = func(bool) { refresh() }
 	search.OnChanged = func(string) { filter() }
 	capture := func(reset bool) {
-		if session != ws.session || !slices.Contains(ws.windows, w) {
-			dialog.ShowInformation("诊断工作台", "连接或窗口已更换，请重新打开诊断工作台。", ws.win)
+		if session != ws.session || !slices.Contains(ws.windows, w) ||
+			w.def.Slave != d.Slave || w.def.Function != d.Function || w.def.Start != d.Start || w.def.Qty != d.Qty {
+			dialog.ShowInformation("诊断工作台", "连接、窗口或读取范围已更换，请重新打开诊断工作台。", ws.win)
 			return
 		}
 		items, stamp, err := w.diagnosticItems()

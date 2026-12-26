@@ -321,11 +321,13 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 			// The current exchange is not necessarily the owner of a late frame.
 			p.ControlGroup = ""
 			p.ControlCommand = false
+			p.ControlBaseline = false
 			p.RequestID, p.TxID, p.Slave, p.Function, p.Address, p.Count = 0, 0, 0, 0, 0, 0
 			if late, ok := err.(*LateError); ok && c.opts.Mode.mbap() {
 				owner := late.Request
 				p.ControlGroup = owner.ControlGroup
 				p.ControlCommand = owner.ControlCommand
+				p.ControlBaseline = owner.ControlBaseline
 				p.RequestID, p.TxID, p.Slave, p.Function, p.Address, p.Count = owner.RequestID, owner.TxID, owner.Slave, owner.Function, owner.Address, owner.Count
 				if late.Elapsed > 0 && late.Elapsed == late.Max {
 					p.RTT = late.Elapsed

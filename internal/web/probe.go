@@ -501,7 +501,7 @@ func (d *device) timeout() time.Duration {
 	return time.Duration(d.cfg.TimeoutMs) * time.Millisecond
 }
 
-// sharedClient 用常规连接发请求：串口检测、搜索站号都用它。读取表在这期间暂停，不会和它抢连接。
+// sharedClient 用常规连接发请求：串口检测期间读取表暂停，不会和它抢连接。
 type sharedClient struct{ d *device }
 
 func (c sharedClient) Mode() modbus.Mode {

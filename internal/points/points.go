@@ -228,6 +228,14 @@ func ParseType(s string) (modbus.DataType, bool) {
 func (p *Point) Normalize() error {
 	if p.Scale == 0 {
 		p.Scale = 1
+	} else if math.IsNaN(p.Scale) || math.IsInf(p.Scale, 0) {
+		return errors.New("倍率应为有限的非零数字")
+	}
+	if p.Min != nil && (math.IsNaN(*p.Min) || math.IsInf(*p.Min, 0)) {
+		return errors.New("最小值应为有限数字")
+	}
+	if p.Max != nil && (math.IsNaN(*p.Max) || math.IsInf(*p.Max, 0)) {
+		return errors.New("最大值应为有限数字")
 	}
 	if b, ok := p.BitIndex(); ok {
 		switch {
@@ -736,8 +744,8 @@ func parsePoint(get func(string) string, attrTable bool) (Point, error) {
 		return p, fmt.Errorf("%s 不能用字节序 %s", t, p.Order)
 	}
 	if s := get("倍率"); s != "" {
-		if p.Scale, err = strconv.ParseFloat(s, 64); err != nil || p.Scale == 0 {
-			return p, fmt.Errorf("倍率“%s”应为非零数字", s)
+		if p.Scale, err = strconv.ParseFloat(s, 64); err != nil || p.Scale == 0 || math.IsNaN(p.Scale) || math.IsInf(p.Scale, 0) {
+			return p, fmt.Errorf("倍率“%s”应为有限的非零数字", s)
 		}
 	}
 	rw := strings.ToUpper(get("读写"))
@@ -748,8 +756,8 @@ func parsePoint(get func(string) string, attrTable bool) (Point, error) {
 	}{{"最小", &p.Min}, {"最大", &p.Max}} {
 		if s := get(f.name); s != "" {
 			v, err := strconv.ParseFloat(s, 64)
-			if err != nil {
-				return p, fmt.Errorf("%s“%s”不是数字", f.name, s)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				return p, fmt.Errorf("%s“%s”不是有效数字", f.name, s)
 			}
 			*f.dst = &v
 		}

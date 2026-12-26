@@ -238,8 +238,8 @@ func Generate(pts []points.Point, target TargetPlatform, c ExportProfile) Result
 			r.issue("ERROR", "请填写 TCP 主机和端口，例如 192.168.1.10:502")
 		}
 	case "rtu":
-		if strings.ContainsAny(c.Address, "\r\n") {
-			r.issue("ERROR", "串口地址不能包含换行。")
+		if strings.IndexFunc(c.Address, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			r.issue("ERROR", "串口地址不能包含控制字符。")
 		}
 		c.Address = strings.TrimSpace(c.Address)
 		if strings.HasPrefix(strings.ToLower(c.Address), "file://") {
@@ -270,7 +270,10 @@ func Generate(pts []points.Point, target TargetPlatform, c ExportProfile) Result
 }
 
 func number(n float64) string { return strconv.FormatFloat(n, 'g', -1, 64) }
-func jsonText(v any) string   { data, _ := json.Marshal(v); return string(data) }
+func jsonText(v any) string {
+	data, _ := json.Marshal(v)
+	return strings.ReplaceAll(string(data), "\x7f", `\u007f`)
+}
 func scaledInteger(p points.Point) bool {
 	return p.Area >= modbus.AreaInputRegisters && p.Scale != 1 && (strings.HasPrefix(string(p.Type), "INT") || strings.HasPrefix(string(p.Type), "UINT"))
 }

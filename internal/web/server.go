@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -141,7 +142,7 @@ func (s *Server) Handler() http.Handler {
 func secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
@@ -153,7 +154,7 @@ func secure(next http.Handler) http.Handler {
 				}
 			}
 			// 写操作一律用 JSON（没有内容也发 {}）：浏览器跨站提交表单做不到这一点。
-			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 				writeError(w, http.StatusUnsupportedMediaType, "请求格式应为 JSON")
 				return
 			}
@@ -203,13 +204,20 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	}
 	ip, now := clientIP(r), time.Now()
 	a.mu.Lock()
-	recent := a.fails[ip][:0]
-	for _, t := range a.fails[ip] {
-		if now.Sub(t) < failWindow {
-			recent = append(recent, t)
+	for k, ts := range a.fails {
+		kept := ts[:0]
+		for _, t := range ts {
+			if now.Sub(t) < failWindow {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 {
+			delete(a.fails, k)
+		} else {
+			a.fails[k] = kept
 		}
 	}
-	a.fails[ip] = recent
+	recent := a.fails[ip]
 	blocked := len(recent) >= maxFails
 	if blocked {
 		a.mu.Unlock()

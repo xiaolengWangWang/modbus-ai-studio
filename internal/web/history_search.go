@@ -71,6 +71,7 @@ func (s *Server) handleMultiHistorySearch(w http.ResponseWriter,r *http.Request)
   UseSnapshots bool `json:"useSnapshots"`
  }
  if !readJSON(w,r,&req){return}
+ if len(req.Term)>1024{writeError(w,400,"检索关键词过长");return}
  f:=recorder.UnifiedFilter{Direction:req.Direction,ErrorsOnly:req.ErrorsOnly,Limit:100}
  var page recorder.VolumeSearchPage
  var err error

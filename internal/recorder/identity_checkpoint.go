@@ -54,16 +54,3 @@ func checkpointVolume(db *sql.DB) error {
 	}
 	return nil
 }
-
-// PendingCheckpoints reports old volumes requiring review. The map is an
-// in-process diagnostic, not a durable archive manifest.
-func (r *Recorder) PendingCheckpoints() map[string]string {
-	r.dbMu.Lock()
-	defer r.dbMu.Unlock()
-	r.collectRotationCleanup(false)
-	out := make(map[string]string, len(r.pendingCheckpoints))
-	for path, reason := range r.pendingCheckpoints {
-		out[path] = reason
-	}
-	return out
-}

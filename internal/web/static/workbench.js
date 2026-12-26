@@ -28,7 +28,10 @@ const Workbench = (() => {
         (!p.HasNumeric || Number.isFinite(p.NumericValue)) &&
         [k.Name,p.ScaledText,p.Quality,p.Unit,p.DataType,p.Endian].every(v => v == null || typeof v === 'string'),
         '快照中的地址、站号或数值无效');
-      const ref = String(Number(area[0]) * (k.Offset > 9998 ? 100000 : 10000) + 1 + k.Offset);
+      const width = k.Offset > 9998 ? 6 : 5;
+      const ref = area === '0x'
+        ? String(1 + k.Offset).padStart(width, '0')
+        : String(Number(area[0]) * (k.Offset > 9998 ? 100000 : 10000) + 1 + k.Offset);
       let name = (k.Name || '').trim();
       if (name === ref) name = '';
       else if (name.startsWith(ref + ' ')) name = name.slice(ref.length).trim();

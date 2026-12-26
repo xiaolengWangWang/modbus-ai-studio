@@ -1110,32 +1110,54 @@ func (r *Recorder) packets(session int64, limit int, control *bool) ([]modbus.Pa
 func (r *Recorder) Prune(before time.Time) error {
 	r.dbMu.Lock()
 	defer r.dbMu.Unlock()
-	if _, err := r.db.Exec(`DELETE FROM control_exchanges WHERE updated_at < ?`, before.UnixMicro()); err != nil {
+	if err := r.checkOpen(); err != nil {
 		return err
 	}
-	if _, err := r.db.Exec(`DELETE FROM control_packets WHERE time < ?`, before.UnixMicro()); err != nil {
+	tx, err := r.db.Begin()
+	if err != nil {
 		return err
 	}
-	if _, err := r.db.Exec(`DELETE FROM packets WHERE time < ?`, before.UnixMicro()); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM control_exchanges WHERE updated_at < ?`, before.UnixMicro()); err != nil {
 		return err
 	}
-	if _, err := r.db.Exec(`DELETE FROM events WHERE time < ?`, before.UnixMilli()); err != nil {
+	if _, err := tx.Exec(`DELETE FROM control_packets WHERE time < ?`, before.UnixMicro()); err != nil {
 		return err
 	}
-	if _, err := r.db.Exec(`DELETE FROM anomalies WHERE time < ?`, before.UnixMicro()); err != nil {
+	if _, err := tx.Exec(`DELETE FROM packets WHERE time < ?`, before.UnixMicro()); err != nil {
 		return err
 	}
-	if _, err := r.db.Exec(`DELETE FROM capture_blocks WHERE last_ns < ?`, before.UnixNano()); err != nil {
+	if _, err := tx.Exec(`DELETE FROM events WHERE time < ?`, before.UnixMilli()); err != nil {
 		return err
 	}
-	_, err := r.db.Exec(`DELETE FROM sessions WHERE COALESCE(ended_at, started_at) < ?
+	if _, err := tx.Exec(`DELETE FROM anomalies WHERE time < ?`, before.UnixMicro()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM capture_blocks WHERE last_ns < ?`, before.UnixNano()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE COALESCE(ended_at, started_at) < ?
 		AND NOT EXISTS (SELECT 1 FROM packets WHERE session_id = sessions.id)
 		AND NOT EXISTS (SELECT 1 FROM control_packets WHERE session_id=sessions.id)
- AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = sessions.id)
+		AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = sessions.id)
 		AND NOT EXISTS (SELECT 1 FROM anomalies WHERE session_id = sessions.id)
 		AND NOT EXISTS (SELECT 1 FROM control_exchanges WHERE session_id = sessions.id)
-		AND NOT EXISTS (SELECT 1 FROM capture_blocks WHERE session_id = sessions.id)`, before.UnixMilli())
-	return err
+		AND NOT EXISTS (SELECT 1 FROM capture_blocks WHERE session_id = sessions.id)`, before.UnixMilli()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for id := range r.sessions {
+		if _, active := r.running.Load(id); active {
+			continue
+		}
+		var exists int
+		if err := r.db.QueryRow(`SELECT 1 FROM sessions WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			delete(r.sessions, id)
+		}
+	}
+	return nil
 }
 
 // EvidenceRecovery reports startup reconciliation results for optional EVR.

@@ -96,10 +96,11 @@ const systemPrompt = `你是 Modbus 现场诊断助手。只根据用户提供�
 
 func (c *Client) Analyze(ctx context.Context, s Snapshot, question string) (Response, error) {
 	var out Response
-	if strings.TrimSpace(c.Key) == "" {
+	key := strings.TrimSpace(c.Key)
+	if key == "" {
 		return out, errors.New("请先设置 DeepSeek API Key")
 	}
-	if len(c.Key) > 4096 || strings.ContainsAny(c.Key, "\r\n") {
+	if len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
 		return out, errors.New("API Key 格式无效")
 	}
 	if strings.TrimSpace(c.Model) == "" || len(c.Model) > 128 {
@@ -108,11 +109,18 @@ func (c *Client) Analyze(ctx context.Context, s Snapshot, question string) (Resp
 	if len(question) > 4096 {
 		return out, errors.New("提问过长，请限制在 4096 字节以内")
 	}
-	s, err := RedactSnapshot(s, c.Key)
+	var rawSize int
+	for _, e := range s.Evidence {
+		rawSize += len(e.Data)
+		if rawSize > MaxContextBytes*2 {
+			return out, errors.New("证据超过大小限制，请缩小范围后再发送")
+		}
+	}
+	s, err := RedactSnapshot(s, key)
 	if err != nil {
 		return out, err
 	}
-	question = RedactQuestion(question, c.Key)
+	question = RedactQuestion(question, key)
 	if len(question) > 4096 {
 		return out, errors.New("脱敏后的提问超过 4096 字节")
 	}
@@ -138,7 +146,7 @@ func (c *Client) Analyze(ctx context.Context, s Snapshot, question string) (Resp
 		return out, errors.New("AI 服务地址无效")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.Key)
+	req.Header.Set("Authorization", "Bearer "+key)
 	// A redirect must never forward a credential or snapshot to another destination.
 	hc := &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := hc.Do(req)

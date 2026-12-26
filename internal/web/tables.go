@@ -177,7 +177,7 @@ func newTable(cfg TableConfig) (*table, error) {
 	area := modbus.AreaOf(fn)
 	bits := fn == modbus.FuncReadCoils || fn == modbus.FuncReadDiscreteInputs
 	if bits {
-		cfg.Type, cfg.Order = "", ""
+		cfg.Type, cfg.Order, cfg.SmartPoll = "", "", false
 	} else if len(cfg.Points) == 0 {
 		dt, order, err := parseType(cfg.Type, cfg.Order)
 		if err != nil {
@@ -264,7 +264,7 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	paused := t.paused
 	t.mu.Unlock()
 	s.dev.mu.Lock()
-	c, owner := s.dev.client, s.dev.ctx
+	c, owner, session := s.dev.client, s.dev.ctx, s.dev.session
 	s.dev.mu.Unlock()
 	probing, scanning := s.probing(), s.scanning()
 	if paused || probing || scanning || c == nil {
@@ -312,6 +312,12 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	if ctx.Err() != nil || errors.Is(err, modbus.ErrConnection) && s.probing() {
 		return // 检测开始时让出了连接，在途的读取断开，不算读取失败
 	}
+	s.dev.mu.Lock()
+	stale := s.dev.ctx != owner
+	s.dev.mu.Unlock()
+	if stale {
+		return // 读取期间已断开或切换设备，丢弃过期结果，避免污染新会话
+	}
 	if errors.Is(err, modbus.ErrConnection) {
 		s.dev.linkDown(c, err)
 	}
@@ -347,9 +353,6 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	}
 	t.mu.Unlock()
 	if logKind != "" {
-		s.dev.mu.Lock()
-		session := s.dev.session
-		s.dev.mu.Unlock()
 		s.dev.log(session, logKind, logDetail, t.id)
 	}
 	s.changed()

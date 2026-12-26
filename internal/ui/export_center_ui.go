@@ -112,10 +112,10 @@ func (ws *Workspace) exportCenter(save func(string, []byte)) dialog.Dialog {
 		} else {
 			r = ecosystem.Generate(pts, platform, p)
 		}
-		if !csv && (idErr != nil || id == 0) {
+		if !csv && (idErr != nil || id == 0 || id > 247) {
 			r.Issues = append(r.Issues, ecosystem.Diagnostic{Severity: "ERROR", Message: "站号应为 1–247"})
 		}
-		if !csv && serial && (rateErr != nil || rate == 0 || p.FrameFormat == "") {
+		if !csv && serial && (rateErr != nil || rate <= 0 || p.FrameFormat == "") {
 			r.Issues = append(r.Issues, ecosystem.Diagnostic{Severity: "ERROR", Message: "请填写波特率和帧格式"})
 		}
 		issues = nil

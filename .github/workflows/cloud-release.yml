@@ -11,11 +11,6 @@ on:
         type: boolean
         required: true
         default: false
-      windows_debug:
-        description: Publish v2.8.3 as a Windows-only debug build
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: write
@@ -42,7 +37,6 @@ jobs:
         id: release
         env:
           PUBLISH: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-github-only]')) }}
-          WINDOWS_DEBUG: ${{ inputs.windows_debug }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
@@ -55,17 +49,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-          mode=full
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$WINDOWS_DEBUG" == "true" ]]; then
-            if [[ "$version" != "2.8.3" ]]; then
-              echo "::error::The Windows debug release exception is restricted to v2.8.3."
-              exit 1
-            fi
-            mode=windows_debug
-          fi
-          echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          echo "Release mode: $mode"
-          echo "Release mode: $mode" >> "$GITHUB_STEP_SUMMARY"
+          echo "Release mode: full" >> "$GITHUB_STEP_SUMMARY"
           if git show-ref --verify --quiet "refs/tags/v${version}"; then
             tag_commit=$(git rev-parse "refs/tags/v${version}^{commit}")
             if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
@@ -100,17 +84,20 @@ jobs:
         if: ${{ steps.release.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MODBUS_RELEASE_WINDOWS_ONLY: ${{ steps.release.outputs.mode == 'windows_debug' && '1' || '0' }}
         run: go run ./build/release prepare
 
       - name: Check release notes, module changes and Windows executable
         if: steps.release.outputs.skip != 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          V=${{ steps.release.outputs.version }}
+          V="$RELEASE_VERSION"
+          prev_tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | grep -Fxv "v$V" | head -n 1 || true)
+          test -n "$prev_tag"
           python3 scripts/check_docs.py
-          python3 scripts/check_release.py v2.8.9 dist/v$V/ModbusAIStudio-$V-Windows-x64.zip --compat dist/v$V/ModbusAIStudio-$V-Windows-x64-Compat.zip
+          python3 scripts/check_release.py "$prev_tag" "dist/v$V/ModbusAIStudio-$V-Windows-x64.zip" --compat "dist/v$V/ModbusAIStudio-$V-Windows-x64-Compat.zip"
 
       - name: Upload release manifest, checksums and notes
         if: ${{ steps.release.outputs.skip != 'true' }}

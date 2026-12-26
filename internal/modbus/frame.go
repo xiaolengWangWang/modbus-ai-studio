@@ -97,7 +97,11 @@ func RTUResponseLength(head []byte) int {
 		if len(head) < 4 {
 			return 0
 		}
-		return 6 + int(binary.BigEndian.Uint16(head[2:4]))
+		bc := int(binary.BigEndian.Uint16(head[2:4]))
+		if bc > 64 {
+			return -1
+		}
+		return 6 + bc
 	}
 	// FC08 回送的数据长度随请求而定，FC43 没有长度字段：按字符间隔分帧
 	return -1

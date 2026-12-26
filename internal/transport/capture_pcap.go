@@ -90,8 +90,14 @@ func frameEndpoints(frame []byte, link int) (src, dst net.IP, sport, dport int, 
 		if len(ip) < 20 || ip[9] != 6 {
 			return
 		}
+		if binary.BigEndian.Uint16(ip[6:8])&0x1FFF != 0 {
+			return
+		}
 		src, dst = ip[12:16], ip[16:20]
 		tcp = int(ip[0]&0xf) * 4
+		if tcp < 20 {
+			return
+		}
 	case 6:
 		if len(ip) < 40 || ip[6] != 6 {
 			return
