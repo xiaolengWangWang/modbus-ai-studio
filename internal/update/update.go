@@ -73,17 +73,18 @@ type Release struct {
 func (r Release) Version() string { return strings.TrimPrefix(r.Tag, "v") }
 
 var allowedUpdateHosts = map[string]bool{
-	"github.com":                           true,
-	"api.github.com":                       true,
-	"objects.githubusercontent.com":        true,
+	"github.com":                            true,
+	"api.github.com":                        true,
+	"objects.githubusercontent.com":         true,
 	"github-releases.githubusercontent.com": true,
-	"release-assets.githubusercontent.com": true,
-	"gitee.com":                            true,
+	"release-assets.githubusercontent.com":  true,
+	"gitee.com":                             true,
+	"foruda.gitee.com":                      true,
 }
 
 func allowedUpdateURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
 		return errors.New("更新地址无效")
 	}
 	host := strings.ToLower(u.Hostname())

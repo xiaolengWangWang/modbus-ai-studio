@@ -121,6 +121,9 @@ func (c *Client) lateError(raw []byte, from, to time.Time) error {
 		if FunctionCode(raw[7]&0x7F) != owner.tx.Function {
 			return nil
 		}
+		if (c.opts.StrictUnitID || owner.tx.ControlGroup != "") && raw[6] != owner.tx.Slave {
+			return nil
+		}
 	} else if n := len(c.sent); n > 0 && c.sent[n-1].tx.RequestID+1 >= c.reqID {
 		owner = &c.sent[n-1] // 只认上一条（超时后保护间隔内则是本条）：更早的说不清
 	}

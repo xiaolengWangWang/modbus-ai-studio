@@ -172,7 +172,7 @@ func (b DiagnosticBundle) FormatPromptContext() string {
 	var sb strings.Builder
 
 	sb.WriteString("[只读诊断上下文]\n")
-	sb.WriteString(fmt.Sprintf("目标点位: %s\n", formatPointTarget(b.Target)))
+	sb.WriteString(fmt.Sprintf("目标点位: %s\n", singleLine(formatPointTarget(b.Target))))
 	sb.WriteString(fmt.Sprintf("数据类型: %s | 字节序: %s | 倍率: %g | 单位: %s | 质量: %s\n",
 		emptyOr(b.PointMeta.DataType, "-"),
 		emptyOr(b.PointMeta.Endian, "-"),
@@ -191,7 +191,7 @@ func (b DiagnosticBundle) FormatPromptContext() string {
 	} else {
 		for _, f := range b.RuleFindings {
 			sb.WriteString(fmt.Sprintf("- [%s/%s] %s | 证据: %s | 建议: %s\n",
-				strings.ToUpper(string(f.Severity)), f.RuleID, f.Title, f.Evidence, f.Suggestion))
+				strings.ToUpper(string(f.Severity)), singleLine(f.RuleID), singleLine(f.Title), singleLine(f.Evidence), singleLine(f.Suggestion)))
 		}
 	}
 
@@ -201,7 +201,7 @@ func (b DiagnosticBundle) FormatPromptContext() string {
 	} else {
 		for _, ch := range b.RecentChanges {
 			sb.WriteString(fmt.Sprintf("- [%s] %s -> %s (pkt=%d @ %s)\n",
-				ch.Direction.String(), ch.PrevScaled, ch.CurrScaled, ch.PacketID, ch.ChangedAt.Format("15:04:05.000")))
+				ch.Direction.String(), singleLine(ch.PrevScaled), singleLine(ch.CurrScaled), ch.PacketID, ch.ChangedAt.Format("15:04:05.000")))
 		}
 	}
 
@@ -210,12 +210,12 @@ func (b DiagnosticBundle) FormatPromptContext() string {
 		sb.WriteString("- 无可用报文帧\n")
 	} else {
 		for _, fr := range b.ContextFrames {
-			line := fmt.Sprintf("- #%d [%s] %s | %s", fr.ID, fr.Direction, fr.Timestamp.Format("15:04:05.000"), fr.RawHex)
-			if strings.TrimSpace(fr.Summary) != "" {
-				line += " | " + strings.TrimSpace(fr.Summary)
+			line := fmt.Sprintf("- #%d [%s] %s | %s", fr.ID, singleLine(fr.Direction), fr.Timestamp.Format("15:04:05.000"), singleLine(fr.RawHex))
+			if s := singleLine(fr.Summary); s != "" {
+				line += " | " + s
 			}
-			if strings.TrimSpace(fr.ErrText) != "" {
-				line += " | ERR: " + strings.TrimSpace(fr.ErrText)
+			if s := singleLine(fr.ErrText); s != "" {
+				line += " | ERR: " + s
 			}
 			sb.WriteString(line + "\n")
 		}
@@ -234,9 +234,15 @@ func (b DiagnosticBundle) FormatPromptContext() string {
 	return sb.String()
 }
 
+var singleLineReplacer = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+
+func singleLine(s string) string {
+	return singleLineReplacer.Replace(strings.TrimSpace(s))
+}
+
 func emptyOr(s, fallback string) string {
-	if strings.TrimSpace(s) == "" {
+	if s = singleLine(s); s == "" {
 		return fallback
 	}
-	return strings.TrimSpace(s)
+	return s
 }

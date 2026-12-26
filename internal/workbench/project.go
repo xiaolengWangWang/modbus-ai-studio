@@ -168,6 +168,16 @@ func (p Project) Validate() error {
 }
 
 func (p Project) Encode() ([]byte, error) {
+	if len(p.Left) > MaxSnapshot || len(p.Right) > MaxSnapshot {
+		return nil, errors.New("快照超过 16 MiB")
+	}
+	approx := len(p.Name) + len(p.Left) + len(p.Right)
+	for _, d := range p.Devices {
+		approx += len(d.Gateway) + len(d.Alias) + len(d.Model) + len(d.Note) + len(d.Evidence) + 128
+		if approx > MaxProject {
+			return nil, errors.New("项目超过 96 MiB")
+		}
+	}
 	p.Format, p.LeftSHA, p.RightSHA = Format, digest(p.Left), digest(p.Right)
 	if p.Devices == nil {
 		p.Devices = []Device{}
@@ -176,10 +186,13 @@ func (p Project) Encode() ([]byte, error) {
 		return nil, err
 	}
 	b, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
 	if len(b) > MaxProject {
 		return nil, errors.New("项目超过 96 MiB")
 	}
-	return b, err
+	return b, nil
 }
 
 func Open(text string) (Project, error) {

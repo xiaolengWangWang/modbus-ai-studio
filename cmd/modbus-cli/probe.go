@@ -62,6 +62,9 @@ func runProbe(ctx context.Context, args []string) {
 	if *slave > 255 {
 		fail("Slave ID 应为 1–255")
 	}
+	if *slave == 0 {
+		fail("站号 0 是广播地址，不能用于检测")
+	}
 	var pts points.Table
 	if *pointsFile != "" || how.UsesPoints() {
 		_, pts = loadPoints()

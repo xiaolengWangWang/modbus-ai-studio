@@ -197,7 +197,11 @@ func newTable(cfg TableConfig) (*table, error) {
 	if len(cfg.Points) == 0 {
 		return t, nil
 	}
+	if len(cfg.Points) > 2000 {
+		return nil, errors.New("单个读取表最多包含 2000 个测点")
+	}
 	t.cfg.Points = nil
+	seen := make(points.Table, len(cfg.Points))
 	for _, pc := range cfg.Points {
 		p, err := pc.point(area)
 		if err != nil {
@@ -205,6 +209,9 @@ func newTable(cfg TableConfig) (*table, error) {
 		}
 		if p.Offset < start || int(p.Offset)+p.Regs() > int(start)+cfg.Count {
 			return nil, fmt.Errorf("点 %s 不在读取范围内", p.Name)
+		}
+		if err := seen.Add(p); err != nil {
+			return nil, fmt.Errorf("点 %s：%w", pc.Name, err)
 		}
 		p.RW = p.RW && (fn == modbus.FuncReadHoldingRegisters || fn == modbus.FuncReadCoils) && p.Type != points.TypeString
 		t.points = append(t.points, p)

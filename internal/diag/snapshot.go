@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"sort"
@@ -179,18 +180,17 @@ func (s *SnapshotStore) evictIfNeededLocked() {
 	}
 }
 
-// SetBaseline marks an existing snapshot as the active baseline and pins it against eviction.
+// SetBaseline marks an existing snapshot as the active baseline.
+// Eviction already protects s.baselineID without permanently pinning superseded baselines.
 func (s *SnapshotStore) SetBaseline(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	snap, ok := s.snapshots[id]
-	if !ok {
+	if _, ok := s.snapshots[id]; !ok {
 		return fmt.Errorf("未找到快照: %s", id)
 	}
-	snap.Pinned = true
-	s.snapshots[id] = snap
 	s.baselineID = id
+	s.evictIfNeededLocked()
 	return nil
 }
 
@@ -470,8 +470,12 @@ func FormatSnapshotDiffCSV(rows []SnapshotDiffRow, useHex bool) ([]byte, error) 
 			pktID,
 		}
 		for i, field := range record {
+			if len(field) > 0 && (field[0] == '\t' || field[0] == '\r') {
+				record[i] = "'" + field
+				continue
+			}
 			if t := strings.TrimSpace(field); t != "" && strings.ContainsAny(t[:1], "=+-@") {
-				if _, err := strconv.ParseFloat(t, 64); err != nil {
+				if v, err := strconv.ParseFloat(t, 64); err != nil || math.IsInf(v, 0) || math.IsNaN(v) {
 					record[i] = "'" + field
 				}
 			}

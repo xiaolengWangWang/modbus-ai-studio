@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"modbus-ai-studio/internal/diag"
 	ecosystem "modbus-ai-studio/internal/export"
+	"modbus-ai-studio/internal/workbench"
 )
 
 var (
@@ -61,12 +63,24 @@ func saveReadSnapshot(samples []diag.ChecklistSample, events []diag.LinkEvent) {
 }
 
 func loadReadSnapshot(path string) readSnapshot {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		fail("读取快照：%v", err)
 	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		fail("快照必须是普通文件")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, workbench.MaxSnapshot+1))
+	if err != nil {
+		fail("读取快照：%v", err)
+	}
+	if len(data) > workbench.MaxSnapshot {
+		fail("快照超过 16 MiB 上限")
+	}
 	var s readSnapshot
-	if json.Unmarshal(data, &s) != nil || s.Version != 1 || s.Source == "" || s.At.IsZero() || len(s.Samples) == 0 {
+	if json.Unmarshal(data, &s) != nil || s.Version != 1 || s.Source == "" || s.At.IsZero() || len(s.Samples) == 0 || len(s.Samples) > 10000 {
 		fail("快照无效，请使用 get 命令的 -snapshot 文件")
 	}
 	return s

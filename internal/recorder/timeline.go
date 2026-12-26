@@ -14,6 +14,8 @@ import (
 
 const defaultDualTrackLimit = 2000
 
+var errDualTrackLimit = errors.New("dual-track limit reached")
+
 // EVRFrame holds a verified application-layer raw frame loaded from an EVR1 .mbraw file.
 type EVRFrame struct {
 	CaptureUID string
@@ -80,13 +82,13 @@ func (r *Recorder) LoadDualTrackSession(ctx context.Context, path string, sessio
 		}
 		if len(netRecs) >= limit {
 			truncated = true
-			return nil
+			return errDualTrackLimit
 		}
 		rec.Raw = append([]byte(nil), rec.Raw...)
 		netRecs = append(netRecs, rec)
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errDualTrackLimit) {
 		return DualTrackCapture{}, err
 	}
 
@@ -133,7 +135,7 @@ func loadSessionPacketsFile(ctx context.Context, path string, session int64, fro
 	args = append(args, limit+1)
 
 	query := `SELECT time, request_id, direction, protocol, slave, tx_id, function, address, count, raw,
-		status, rtt_us, error, ` + connectionColumn + `, ` + codecColumn + `, is_control FROM ` + source + ` ` + where + ` ORDER BY time ASC, id ASC LIMIT ?`
+		status, rtt_us, error, ` + connectionColumn + `, ` + codecColumn + `, is_control FROM ` + source + ` ` + where + ` ORDER BY time ASC, id ASC, is_control ASC LIMIT ?`
 
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -193,7 +195,7 @@ func LoadDualTrackEvidenceFiles(ctx context.Context, mbrawPath, pcapngPath strin
 		_, scanErr := ScanEVR1(ctx, mbrawPath, func(idx EVRIndex) error {
 			if len(out.EVRFrames) >= limit {
 				out.Truncated = true
-				return nil
+				return errDualTrackLimit
 			}
 			raw := make([]byte, idx.RawLen)
 			if _, err := f.ReadAt(raw, idx.FileOffset); err != nil {
@@ -210,7 +212,7 @@ func LoadDualTrackEvidenceFiles(ctx context.Context, mbrawPath, pcapngPath strin
 			return nil
 		})
 		f.Close()
-		if scanErr != nil {
+		if scanErr != nil && !errors.Is(scanErr, errDualTrackLimit) {
 			return DualTrackCapture{}, fmt.Errorf("scan .mbraw: %w", scanErr)
 		}
 	}
@@ -223,7 +225,7 @@ func LoadDualTrackEvidenceFiles(ctx context.Context, mbrawPath, pcapngPath strin
 		_, scanErr := ScanPCAPNG(ctx, pcapngPath, func(idx PCAPNGIndex) error {
 			if len(out.NetworkRecords) >= limit {
 				out.Truncated = true
-				return nil
+				return errDualTrackLimit
 			}
 			raw := make([]byte, idx.CapturedLen)
 			if _, err := f.ReadAt(raw, idx.PayloadOffset); err != nil {
@@ -240,7 +242,7 @@ func LoadDualTrackEvidenceFiles(ctx context.Context, mbrawPath, pcapngPath strin
 			return nil
 		})
 		f.Close()
-		if scanErr != nil {
+		if scanErr != nil && !errors.Is(scanErr, errDualTrackLimit) {
 			return DualTrackCapture{}, fmt.Errorf("scan .pcapng: %w", scanErr)
 		}
 	}

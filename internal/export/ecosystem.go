@@ -151,7 +151,11 @@ func prepare(pts []points.Point, target TargetPlatform) ([]points.Point, Result)
 			r.issue("ERROR", "%s 位区不支持非单位倍率", p.Ref())
 		}
 		if target == Telegraf && scaledInteger(p) {
-			r.issue("WARN", "%s %s 按定点数导出，防止缩放后的小数被截断。", p.Ref(), p.Type)
+			if p.Type == modbus.TypeInt64 || p.Type == modbus.TypeUint64 {
+				r.issue("WARN", "%s %s 按 float64 定点数导出，超出 ±2^53 时可能丢失低位精度。", p.Ref(), p.Type)
+			} else {
+				r.issue("WARN", "%s %s 按定点数导出，防止缩放后的小数被截断。", p.Ref(), p.Type)
+			}
 		}
 		if target == NodeRED && (p.Type == modbus.TypeInt64 || p.Type == modbus.TypeUint64) {
 			r.issue("WARN", "%s 超出 JS 安全整数范围时输出精确十进制字符串。", p.Ref())
@@ -354,13 +358,56 @@ func toml(blocks []block, c ExportProfile, record func(points.Point, string)) []
 	return []byte(b.String())
 }
 
+func isPlainDecimal(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[0] == '+' || s[0] == '-' {
+		i = 1
+		if i == len(s) {
+			return false
+		}
+	}
+	digits, dot := false, false
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			digits = true
+		} else if c == '.' && !dot {
+			dot = true
+		} else if (c == 'e' || c == 'E') && digits {
+			i++
+			if i < len(s) && (s[i] == '+' || s[i] == '-') {
+				i++
+			}
+			expDigits := false
+			for ; i < len(s); i++ {
+				if s[i] < '0' || s[i] > '9' {
+					return false
+				}
+				expDigits = true
+			}
+			return expDigits
+		} else {
+			return false
+		}
+	}
+	return digits
+}
+
 func formula(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '\t' || s[0] == '\r' {
+		return true
+	}
 	s = strings.TrimSpace(s)
 	if len(s) == 0 || !strings.ContainsAny(s[:1], "=+-@") {
 		return false
 	}
-	_, err := strconv.ParseFloat(s, 64)
-	return err != nil
+	return !isPlainDecimal(s)
 }
 
 func identifier(name string) string {
@@ -486,7 +533,30 @@ return msg;`
 type node map[string]any
 
 func flow(blocks []block, c ExportProfile, interval time.Duration) []byte {
-	seed := jsonText(c)
+	type seedField struct {
+		Ref  string
+		Name string
+		Type modbus.DataType
+		Bit  *int
+	}
+	type seedBlock struct {
+		Area   modbus.Area
+		Start  int
+		End    int
+		Fields []seedField
+	}
+	sb := make([]seedBlock, len(blocks))
+	for i, b := range blocks {
+		fs := make([]seedField, len(b.fields))
+		for j, f := range b.fields {
+			fs[j] = seedField{Ref: f.Ref(), Name: f.Name, Type: f.Type, Bit: f.Bit}
+		}
+		sb[i] = seedBlock{Area: b.area, Start: b.start, End: b.end, Fields: fs}
+	}
+	seed := jsonText(struct {
+		Profile ExportProfile
+		Blocks  []seedBlock
+	}{c, sb})
 	id := func(role string, i int) string {
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d", seed, role, i)))
 		return fmt.Sprintf("%x", sum[:8])

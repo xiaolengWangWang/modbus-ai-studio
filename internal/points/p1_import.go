@@ -346,6 +346,9 @@ func MergeTableWithStrategy(existing Table, incoming []Point, strategy ImportStr
 	case ImportStrategyReplace:
 		out := make(Table, len(incoming))
 		for _, p := range incoming {
+			if err := p.Normalize(); err != nil {
+				return nil, TableMergeStats{}, err
+			}
 			if err := out.Add(p); err != nil {
 				return nil, TableMergeStats{}, err
 			}
@@ -370,6 +373,9 @@ func MergeTableWithStrategy(existing Table, incoming []Point, strategy ImportStr
 		seenIncoming := make(map[Key]struct{}, len(incoming))
 		var added, replaced int
 		for _, p := range incoming {
+			if err := p.Normalize(); err != nil {
+				return nil, TableMergeStats{}, err
+			}
 			k := p.Key()
 			if _, existed := out[k]; existed {
 				delete(out, k)
@@ -396,6 +402,9 @@ func MergeTableWithStrategy(existing Table, incoming []Point, strategy ImportStr
 	case ImportStrategyNewWindow:
 		out := make(Table, len(incoming))
 		for _, p := range incoming {
+			if err := p.Normalize(); err != nil {
+				return nil, TableMergeStats{}, err
+			}
 			if err := out.Add(p); err != nil {
 				return nil, TableMergeStats{}, err
 			}

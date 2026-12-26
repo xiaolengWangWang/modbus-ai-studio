@@ -130,6 +130,10 @@ func EvaluatePointRules(in PointDiagnosticInput) []RuleFinding {
 		}
 	}
 
+	if (in.HasException && in.ExceptionCode != 0) || (q != "" && q != "ok") {
+		return findings
+	}
+
 	// 3. FLOAT32 4-byte order sanity check across ABCD / CDAB / BADC / DCBA
 	dt := strings.ToUpper(strings.TrimSpace(in.DataType))
 	if (dt == "FLOAT32" || dt == "IEEE754_32") && len(in.CurrRawRegs) >= 2 {

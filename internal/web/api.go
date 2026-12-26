@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"modbus-ai-studio/internal/devicecapture"
 	"net"
 	"net/http"
@@ -532,6 +533,23 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "没有这个记录文件")
 		return
 	}
+	if s.downloadSem != nil {
+		select {
+		case s.downloadSem <- struct{}{}:
+			defer func() { <-s.downloadSem }()
+		default:
+			writeError(w, http.StatusTooManyRequests, "正在导出其他记录文件，请稍后再试")
+			return
+		}
+	}
+	srcInfo, err := os.Lstat(files[i])
+	if err != nil || !srcInfo.Mode().IsRegular() {
+		writeError(w, http.StatusNotFound, "记录文件不可用")
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
 	dir, err := os.MkdirTemp("", "modbus-ai-web-")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -543,16 +561,26 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "导出记录失败："+err.Error())
 		return
 	}
+	if r.Context().Err() != nil {
+		return
+	}
 	f, err := os.Open(snap)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil {
-		w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		writeError(w, http.StatusInternalServerError, "导出记录文件无效")
+		return
 	}
+	w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
 	w.Header().Set("Content-Type", "application/vnd.sqlite3")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
-	io.Copy(w, f)
+	cd := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	if cd == "" {
+		cd = "attachment"
+	}
+	w.Header().Set("Content-Disposition", cd)
+	_, _ = io.Copy(w, f)
 }

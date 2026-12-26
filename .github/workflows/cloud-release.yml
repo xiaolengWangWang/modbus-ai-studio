@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout the exact triggering main commit
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -69,7 +69,7 @@ jobs:
 
       - name: Set up Go
         if: ${{ steps.release.outputs.skip != 'true' }}
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
 
@@ -94,7 +94,7 @@ jobs:
 
       - name: Upload release manifest, checksums and notes
         if: ${{ steps.release.outputs.skip != 'true' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: v${{ steps.release.outputs.version }}-release-prepared
           path: |

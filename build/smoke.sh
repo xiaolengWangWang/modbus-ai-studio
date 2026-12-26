@@ -9,7 +9,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-SOURCE_VERSION=$(sed -n 's/^var version = "\([0-9.]*\)".*/\1/p' cmd/modbus-ai/main.go)
+SOURCE_VERSION=$(tr -d '\r' < cmd/modbus-ai/main.go | sed -n 's/^var version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p')
 [ -n "$SOURCE_VERSION" ] || { echo "cmd/modbus-ai/main.go 里没找到版本号"; exit 1; }
 VERSION=${VERSION:-$SOURCE_VERSION}
 [ "$VERSION" = "$SOURCE_VERSION" ] || { echo "VERSION=$VERSION 与源码版本 $SOURCE_VERSION 不一致"; exit 1; }

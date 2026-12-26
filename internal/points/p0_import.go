@@ -181,17 +181,37 @@ func countUnquotedDelimiter(line string, sep rune) int {
 // RegisterSpanForDataType returns the number of 16-bit registers occupied by a Modbus data type.
 func RegisterSpanForDataType(dataType string, byteLen int) uint32 {
 	switch strings.ToUpper(strings.TrimSpace(dataType)) {
-	case "INT32", "UINT32", "FLOAT32", "DWORD", "REAL":
+	case "INT32", "UINT32", "FLOAT32", "DWORD", "REAL", "DINT", "UDINT", "LONG", "ULONG", "FLOAT":
 		return 2
-	case "INT64", "UINT64", "FLOAT64", "LWORD", "LREAL":
+	case "INT64", "UINT64", "FLOAT64", "LWORD", "LREAL", "DOUBLE", "LINT", "ULINT", "QWORD":
 		return 4
 	case "STRING", "ASCII", "UTF8":
 		if byteLen > 0 {
-			return uint32((byteLen + 1) / 2)
+			regs := (uint64(byteLen) + 1) / 2
+			if regs > 65536 {
+				return 65536
+			}
+			return uint32(regs)
 		}
 		return 1
 	default:
 		return 1
+	}
+}
+
+func normalizeSpanRegion(region string) string {
+	r := strings.ToLower(strings.TrimSpace(region))
+	switch r {
+	case "0x", "coil", "coils":
+		return "coil"
+	case "1x", "discrete", "discrete_input", "discrete_inputs", "di":
+		return "discrete"
+	case "3x", "input", "input_register", "input_registers", "ir":
+		return "input"
+	case "4x", "holding", "holding_register", "holding_registers", "hr":
+		return "holding"
+	default:
+		return r
 	}
 }
 
@@ -208,7 +228,7 @@ func DetectRegisterSpanOverlaps(items []RegisterSpanItem) []ImportRowDiagnostic 
 		if sorted[i].Span == 0 {
 			sorted[i].Span = 1
 		}
-		sorted[i].Region = strings.ToLower(strings.TrimSpace(sorted[i].Region))
+		sorted[i].Region = normalizeSpanRegion(sorted[i].Region)
 	}
 
 	sort.Slice(sorted, func(i, j int) bool {
@@ -227,20 +247,20 @@ func DetectRegisterSpanOverlaps(items []RegisterSpanItem) []ImportRowDiagnostic 
 	var diags []ImportRowDiagnostic
 	for i := 0; i < len(sorted); i++ {
 		a := sorted[i]
-		aEnd := a.Start + a.Span
+		aEnd := uint64(a.Start) + uint64(a.Span)
 		for j := i + 1; j < len(sorted); j++ {
 			b := sorted[j]
 			if b.SlaveID != a.SlaveID || b.Region != a.Region {
 				break
 			}
-			if b.Start >= aEnd {
+			if uint64(b.Start) >= aEnd {
 				break
 			}
 			first, second := a, b
 			if first.Line > second.Line {
 				first, second = b, a
 			}
-			secondEnd := second.Start + second.Span
+			secondEnd := uint64(second.Start) + uint64(second.Span)
 			diags = append(diags, ImportRowDiagnostic{
 				Line:        second.Line,
 				Name:        second.Name,
@@ -281,6 +301,19 @@ func isPlainDecimal(s string) bool {
 			digits = true
 		} else if c == '.' && !dot {
 			dot = true
+		} else if (c == 'e' || c == 'E') && digits {
+			i++
+			if i < len(s) && (s[i] == '+' || s[i] == '-') {
+				i++
+			}
+			expDigits := false
+			for ; i < len(s); i++ {
+				if s[i] < '0' || s[i] > '9' {
+					return false
+				}
+				expDigits = true
+			}
+			return expDigits
 		} else {
 			return false
 		}

@@ -655,6 +655,11 @@ function packetStats() {
 function atBottom(box) { return box.scrollHeight - box.scrollTop - box.clientHeight < 40; }
 
 function addPackets(list) {
+  if (list.length && list[list.length - 1].seq < lastSeq) {
+    lastSeq = 0;
+    packets = [];
+    renderPackets();
+  }
   list = list.filter((p) => p.seq > lastSeq);
   if (!list.length) return;
   lastSeq = list[list.length - 1].seq;

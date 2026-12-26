@@ -118,12 +118,12 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "正在检测寄存器或搜索站号，等它结束或先停止")
 		return
 	}
-	client := s.dev.current()
+	client, connCtx := s.dev.currentSession()
 	if client == nil {
 		writeError(w, http.StatusConflict, "先连接设备，再搜索站号")
 		return
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := context.WithCancel(connCtx)
 	j := &scanJob{cancel: cancel, started: time.Now(), waiting: true}
 	j.view = scanView{Running: true, From: in.From, To: in.To, Total: in.To - in.From + 1, Found: []scanHitView{}}
 	for _, p := range probes {
@@ -136,21 +136,34 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "服务正在关闭")
 		return
 	}
+	if connCtx.Err() != nil {
+		s.mu.Unlock()
+		cancel()
+		writeError(w, http.StatusConflict, "连接已断开，请重新连接后再搜索站号")
+		return
+	}
 	s.scanID++
 	j.view.ID = s.scanID
 	s.scan = j
 	s.wg.Go(func() {
 		defer cancel()
-		s.pollGate.Lock()
-		j.mu.Lock()
-		j.started, j.waiting = time.Now(), false // 预计时间从真正开始发请求算
-		j.mu.Unlock()
-		hits, err := slavescan.Scan(ctx, client, in.From, in.To, timeout, probes, func(id int, hits []slavescan.Hit) {
+		var hits []slavescan.Hit
+		var err error
+		if ctx.Err() == nil {
+			s.pollGate.Lock()
 			j.mu.Lock()
-			j.view.Done, j.view.Found = id-in.From+1, hitViews(hits)
+			j.started, j.waiting = time.Now(), false // 预计时间从真正开始发请求算
 			j.mu.Unlock()
-			s.changed()
-		})
+			if ctx.Err() == nil {
+				hits, err = slavescan.Scan(ctx, client, in.From, in.To, timeout, probes, func(id int, hits []slavescan.Hit) {
+					j.mu.Lock()
+					j.view.Done, j.view.Found = id-in.From+1, hitViews(hits)
+					j.mu.Unlock()
+					s.changed()
+				})
+			}
+			s.pollGate.Unlock()
+		}
 		j.mu.Lock()
 		v := &j.view
 		v.Running, v.Found, v.Stopped = false, hitViews(hits), ctx.Err() != nil
@@ -160,7 +173,6 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		}
 		detail := scanSummary(*v)
 		j.mu.Unlock()
-		s.pollGate.Unlock()
 		s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "SCAN", Detail: detail})
 		s.changed()
 	})

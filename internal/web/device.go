@@ -136,6 +136,16 @@ func (d *device) current() *modbus.Client {
 	return d.client
 }
 
+// currentSession atomically returns the active client and connection-scoped context.
+func (d *device) currentSession() (*modbus.Client, context.Context) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.client == nil || d.ctx == nil || d.ctx.Err() != nil {
+		return nil, nil
+	}
+	return d.client, d.ctx
+}
+
 func (d *device) rec() *recorder.Recorder { return d.s.opts.Recorder }
 
 // log 写一条日志：页面上显示，也记进 SQLite。

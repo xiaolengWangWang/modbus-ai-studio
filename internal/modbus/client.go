@@ -140,7 +140,13 @@ func NewClient(t Transport, opts Options) *Client {
 				observer.OnPacket(p)
 			}
 		})
-		opts.OnControlResult = capture.RecordControlResult
+		onControlResult := opts.OnControlResult
+		opts.OnControlResult = func(connectionID, groupID, result, detail string) {
+			capture.RecordControlResult(connectionID, groupID, result, detail)
+			if onControlResult != nil {
+				onControlResult(connectionID, groupID, result, detail)
+			}
+		}
 	}
 	c := &Client{controlGate: make(chan struct{}, 1), t: t, r: frameReader{t: t}, opts: opts, connectionID: connectionID}
 	c.timeout.Store(int64(opts.Timeout))
@@ -268,6 +274,9 @@ func (c *Client) DoRaw(ctx context.Context, slave byte, pdu []byte) ([]byte, err
 		return nil, fmt.Errorf("%w：PDU 长度应为 1–253 字节", ErrInvalidRequest)
 	}
 	base := Packet{Slave: slave, Function: FunctionCode(pdu[0])}
+	if slave == 0 && !c.opts.Mode.mbap() && base.Function.IsRead() {
+		return nil, fmt.Errorf("%w：广播地址 0 不支持读取", ErrInvalidRequest)
+	}
 	if base.Function == FuncDiagnostics && len(pdu) >= 3 {
 		switch uint16(pdu[1])<<8 | uint16(pdu[2]) {
 		case 1, 3, 4, 10, 20: // restart, set delimiter, listen only, clear counters
@@ -438,7 +447,12 @@ func (c *Client) exchange(ctx context.Context, base Packet, pdu []byte, timeout 
 			continue
 		}
 		if (!c.opts.Mode.mbap() || c.opts.StrictUnitID || base.ControlGroup != "") && f.Slave != base.Slave {
-			result(f.Raw, StatusUnexpected, nil)
+			var mismatchErr error
+			if c.opts.Mode.mbap() {
+				rejected++
+				mismatchErr = fmt.Errorf("%w：Unit ID %d 与请求的 %d 不同", ErrMismatch, f.Slave, base.Slave)
+			}
+			result(f.Raw, StatusUnexpected, mismatchErr)
 			continue
 		}
 		if c.opts.Mode.mbap() {

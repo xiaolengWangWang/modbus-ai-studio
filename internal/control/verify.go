@@ -360,8 +360,12 @@ func classify(t Target, rep Report) (Result, string) {
 	isOriginal := func(rb Readback) bool {
 		return rb.Err == nil && t.same(rb.Registers, t.ReadOrder, rep.OriginalRegs, t.ReadOrder)
 	}
-	match, back := 0, 0
+	match, back, errs := 0, 0, 0
 	for _, rb := range rep.Readbacks {
+		if rb.Err != nil {
+			errs++
+			continue
+		}
 		if isTarget(rb) {
 			match++
 		}
@@ -380,6 +384,8 @@ func classify(t Target, rep Report) (Result, string) {
 		return ResultOverwritten, "写入已生效但随后被改回，疑似 PLC 程序或设备逻辑覆盖了该值"
 	case last.Err != nil:
 		return ResultUnknown, "最后一次回读失败，无法确认设备当前值；请重新读取，不要盲目重发控制"
+	case errs > 0:
+		return ResultUnknown, "部分回读失败，无法可靠确认设备执行过程；请重新读取核对"
 	}
 	if t.coil() || t.Bit != nil {
 		return ResultMismatch, "疑似数据类型、Scale 或地址配置错误"
@@ -423,21 +429,31 @@ func Restore(ctx context.Context, c *modbus.Client, t Target, original []uint16)
 	t.WriteOrder = t.ReadOrder
 	written := append([]uint16(nil), original...)
 	group := rand.Text()
+	result, detail := string(ResultPass), ""
+	defer func() { c.RecordControlResult(group, result, detail) }()
 	if b, ok := t.bit(); ok {
 		current, _, err := t.read(ctx, c, group, true)
 		if err != nil {
+			result, detail = string(ResultProtocolError), "恢复前读取失败："+err.Error()
 			return fmt.Errorf("恢复前读取失败：%w", err)
 		}
 		written[0] = withBit(current[0], b, original[0]>>b&1 != 0)
 	}
 	if err := t.write(ctx, c, written, group); err != nil {
+		if ex, ok := modbus.AsException(err); ok && ex != 0x0B {
+			result, detail = string(ResultProtocolError), "恢复写入被设备拒绝："+err.Error()
+		} else {
+			result, detail = string(ResultUnknown), "恢复结果未确认："+err.Error()
+		}
 		return fmt.Errorf("恢复结果未确认，请重新读取后再操作：%w", err)
 	}
 	got, _, err := t.read(ctx, c, group, false)
 	if err != nil {
+		result, detail = string(ResultUnknown), "恢复请求已发送，但回读失败："+err.Error()
 		return fmt.Errorf("恢复请求已发送，但回读失败：%w", err)
 	}
 	if !t.same(got, t.ReadOrder, original, t.ReadOrder) {
+		result, detail = string(ResultMismatch), "恢复请求已发送，但回读值与原值不一致"
 		return errors.New("恢复请求已发送，但回读值与原值不一致")
 	}
 	return nil

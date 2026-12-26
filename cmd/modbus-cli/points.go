@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,9 +45,22 @@ func loadPoints() (points.Import, points.Table) {
 	if *pointsFile == "" {
 		fail("这条命令要用 -points 指定点表文件（CSV 或 xlsx）")
 	}
-	data, err := os.ReadFile(*pointsFile)
+	const maxPointsFileBytes = 16 << 20
+	f, err := os.Open(*pointsFile)
 	if err != nil {
 		fail("读点表：%v", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		fail("点表必须是普通文件")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPointsFileBytes+1))
+	if err != nil {
+		fail("读点表：%v", err)
+	}
+	if len(data) > maxPointsFileBytes {
+		fail("点表文件超过 16 MiB 上限")
 	}
 	imp, err := points.ParseFile(filepath.Base(*pointsFile), data)
 	if err != nil {

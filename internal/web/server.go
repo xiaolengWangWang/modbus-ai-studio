@@ -33,21 +33,24 @@ var static embed.FS
 
 // Options 是 Web 服务的参数。
 type Options struct {
-	Version  string
-	Password string             // 访问口令，不能为空
-	Recorder *recorder.Recorder // 报文记录，为 nil 时不记录
-	Secure   bool               // 通过 HTTPS 提供服务时为 true，登录 Cookie 只走 HTTPS
+	Version        string
+	Password       string             // 访问口令，不能为空
+	Recorder       *recorder.Recorder // 报文记录，为 nil 时不记录
+	Secure         bool               // 通过 HTTPS 提供服务时为 true，登录 Cookie 只走 HTTPS
+	AllowedHosts   []string           // 可选：允许访问的 Host 列表（留空则不限制）
+	TrustedProxies []string           // 可选：可信反向代理 IP 或 CIDR（仅匹配时才采信 X-Forwarded-For）
 }
 
 // Server 是 Web 服务。用 Handler 提供 HTTP，退出前调用 Close。
 type Server struct {
-	opts    Options
-	auth    *auth
-	hub     hub
-	dev     *device
-	packets packetRing
-	logs    logRing
-	dirty   atomic.Bool // 状态有变化，下一次推送时发给浏览器
+	opts           Options
+	auth           *auth
+	hub            hub
+	dev            *device
+	packets        packetRing
+	logs           logRing
+	dirty          atomic.Bool // 状态有变化，下一次推送时发给浏览器
+	downloadSem    chan struct{}
 
 	mu      sync.Mutex
 	tableMut sync.Mutex // serialize table lifecycle mutations and shutdown
@@ -74,7 +77,7 @@ func New(opts Options) (*Server, error) {
 		return nil, errors.New("web: 访问口令不能为空")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{opts: opts, auth: newAuth(opts.Password, opts.Secure), ctx: ctx, cancel: cancel}
+	s := &Server{opts: opts, auth: newAuth(opts.Password, opts.Secure, opts.TrustedProxies), ctx: ctx, cancel: cancel, downloadSem: make(chan struct{}, 2)}
 	s.dev = &device{s: s, state: stateDisconnected}
 	s.hub.clients = make(map[chan event]struct{})
 	s.wg.Go(s.pump)
@@ -135,12 +138,31 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/records/{name}", s.handleDownload)
 	api("POST /api/records/{name}/search", s.handleHistorySearch)
 	api("POST /api/history/search", s.handleMultiHistorySearch)
-	return secure(mux)
+	return secure(mux, s.opts.Secure, s.opts.AllowedHosts)
+}
+
+func hostAllowed(host string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	if host == "" {
+		return false
+	}
+	for _, h := range allowed {
+		if strings.EqualFold(strings.TrimSpace(h), host) {
+			return true
+		}
+	}
+	return false
 }
 
 // secure 加上安全相关的响应头，并拒绝跨站提交：写操作的 Origin 必须是本站。
-func secure(next http.Handler) http.Handler {
+func secure(next http.Handler, isSecure bool, allowedHosts []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hostAllowed(r.Host, allowedHosts) {
+			writeError(w, http.StatusForbidden, "不允许的主机头")
+			return
+		}
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -148,7 +170,10 @@ func secure(next http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if o := r.Header.Get("Origin"); o != "" {
-				if u, err := url.Parse(o); err != nil || u.Host != r.Host {
+				u, err := url.Parse(o)
+				httpsReq := isSecure || r.TLS != nil
+				if err != nil || u.User != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) ||
+					(u.Scheme != "http" && u.Scheme != "https") || (httpsReq && u.Scheme != "https") {
 					writeError(w, http.StatusForbidden, "拒绝跨站请求")
 					return
 				}
@@ -169,6 +194,7 @@ const (
 	cookieName = "modbus_ai_session"
 	sessionTTL = 12 * time.Hour // 12 小时不操作需要重新登录
 	maxFails   = 5              // 同一来源 5 分钟内最多输错 5 次
+	maxFailIPs = 4096           // 最多记录的失败来源数，防止内存膨胀
 	failWindow = 5 * time.Minute
 )
 
@@ -178,19 +204,62 @@ var failDelay = 500 * time.Millisecond
 type auth struct {
 	sum      [32]byte
 	secure   bool
+	proxies  []*net.IPNet
 	mu       sync.Mutex
 	sessions map[string]time.Time   // 令牌 → 过期时间
 	fails    map[string][]time.Time // 来源 IP → 输错的时间
 }
 
-func newAuth(password string, secure bool) *auth {
-	return &auth{sum: sha256.Sum256([]byte(password)), secure: secure, sessions: map[string]time.Time{}, fails: map[string][]time.Time{}}
+func newAuth(password string, secure bool, trustedProxies []string) *auth {
+	var proxies []*net.IPNet
+	for _, entry := range trustedProxies {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if _, n, err := net.ParseCIDR(entry); err == nil {
+			proxies = append(proxies, n)
+			continue
+		}
+		if ip := net.ParseIP(entry); ip != nil {
+			bits := 128
+			if v4 := ip.To4(); v4 != nil {
+				ip, bits = v4, 32
+			}
+			proxies = append(proxies, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	return &auth{sum: sha256.Sum256([]byte(password)), secure: secure, proxies: proxies, sessions: map[string]time.Time{}, fails: map[string][]time.Time{}}
 }
 
-func clientIP(r *http.Request) string {
+func (a *auth) isTrustedProxy(remote string) bool {
+	ip := net.ParseIP(remote)
+	if ip == nil || len(a.proxies) == 0 {
+		return false
+	}
+	for _, n := range a.proxies {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *auth) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if a.isTrustedProxy(host) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if net.ParseIP(cand) != nil && !a.isTrustedProxy(cand) {
+					return cand
+				}
+			}
+		}
 	}
 	return host
 }
@@ -202,7 +271,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	ip, now := clientIP(r), time.Now()
+	ip, now := a.clientIP(r), time.Now()
 	a.mu.Lock()
 	for k, ts := range a.fails {
 		kept := ts[:0]
@@ -217,8 +286,8 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 			a.fails[k] = kept
 		}
 	}
-	recent := a.fails[ip]
-	blocked := len(recent) >= maxFails
+	recent, known := a.fails[ip]
+	blocked := len(recent) >= maxFails || (!known && len(a.fails) >= maxFailIPs)
 	if blocked {
 		a.mu.Unlock()
 		writeError(w, http.StatusTooManyRequests, "口令输错次数过多，请 5 分钟后再试")

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -183,14 +184,27 @@ func (s *Store) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+const maxLegacyLogBytes = 16 << 20
+
 // ImportLegacyLog atomically imports the old log at most once. The original is retained.
 func (s *Store) ImportLegacyLog(path string) error {
-	b, err := os.ReadFile(path)
+	if _, err := s.Get("migration.app.log"); err == nil {
+		return nil
+	}
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxLegacyLogBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxLegacyLogBytes {
+		return fmt.Errorf("旧日志超过 %d 字节上限", maxLegacyLogBytes)
 	}
 	tx, err := s.writeDB.Begin()
 	if err != nil {

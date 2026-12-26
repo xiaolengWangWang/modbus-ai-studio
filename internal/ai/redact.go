@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	privateText  = regexp.MustCompile(`(?i)(?:https?|wss?|ftp|tcp|rtu|modbus|opc\.tcp|s7|mqtts?|postgres(?:ql)?|mysql|redis|mongodb|amqp)://[^\s，。]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\bsk-[a-z0-9_-]{8,}|\b(?:bearer|basic|digest)\s+[^\s,;]+`)
+	privateText  = regexp.MustCompile(`(?i)(?:https?|wss?|ftp|tcp|rtu|modbus|opc\.tcp|s7|mqtts?|postgres(?:ql)?|mysql|redis|mongodb|amqp)://[^\s，。]+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\bsk-[a-z0-9_-]{8,}|\bbearer\s+[^\s,;]+|(?-i:\bBasic\s+[A-Za-z0-9+/=]{8,})|\bbasic\s+(?:[A-Za-z0-9+/=]*[0-9+/=][A-Za-z0-9+/=]*|[A-Za-z0-9+/=]{16,})|\bdigest\s+(?:username|realm|nonce|response|uri|algorithm|opaque|qop|nc|cnonce)=[^\s,;]+`)
 	assignment   = regexp.MustCompile(`(?i)(?:password|passphrase|passwd|api[_ -]?key|authorization|secret|token|serial[_ -]?(?:number|no)|密码|令牌|序列号)["']?\s*[:=：]\s*(?:(?:bearer|basic|digest|token|apikey)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;，；]+)`)
 	privateField = regexp.MustCompile(`(?i)^(?:.*[_-])?(?:password|passwd|passphrase|authorization|secret|token|accessToken|authToken|clientSecret|userPassword|api[_-]?key|access[_-]?key|private[_-]?key|serial[_-]?(?:number|no)|serialNumber|mac|mac[_-]?address|hostname|hostName|ip|ip[_-]?address|deviceIp|remote[_-]?addr|endpoint|url|brokerUrl|email|userEmail|密码|令牌|序列号)$`)
 )

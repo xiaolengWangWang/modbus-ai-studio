@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"modbus-ai-studio/internal/appstore"
 )
@@ -19,8 +20,8 @@ func SaveKey(path, key string) error {
 	if key == "" {
 		return DeleteKey(path)
 	}
-	if len(key) > 4096 {
-		return errors.New("API Key 长度无效")
+	if len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
+		return errors.New("API Key 格式或长度无效")
 	}
 	b, err := protect([]byte(key))
 	if err != nil {
@@ -116,8 +117,8 @@ func LoadStoredKey(s *appstore.Store, legacy string) (string, error) {
 	return string(plain), nil
 }
 func SaveStoredKey(s *appstore.Store, key string) error {
-	if len(key) > 4096 {
-		return errors.New("API Key 长度无效")
+	if len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
+		return errors.New("API Key 格式或长度无效")
 	}
 	if key == "" {
 		return s.Put("ai/deepseek/key", []byte{})

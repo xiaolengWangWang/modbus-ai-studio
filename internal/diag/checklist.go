@@ -98,7 +98,12 @@ func (r ChecklistReport) Valid() bool {
 func inspectSample(now time.Time, s ChecklistSample, options ChecklistOptions) ChecklistRow {
 	p := s.Point
 	row := ChecklistRow{Window: s.Window, Key: p.Key, LastOK: s.LastOK.UTC(), Unit: p.Unit, Status: checklistFail}
-	maxAge := max(3*s.Scan, 10*time.Second)
+	maxAge := 10 * time.Second
+	if s.Scan > math.MaxInt64/3 {
+		maxAge = time.Duration(math.MaxInt64)
+	} else if d := 3 * s.Scan; d > maxAge {
+		maxAge = d
+	}
 	switch {
 	case p.Quality != "" && p.Quality != "ok":
 		row.Reason = p.Quality
@@ -130,7 +135,11 @@ func inspectSample(now time.Time, s ChecklistSample, options ChecklistOptions) C
 				}
 			}
 			if options.WarnZero && v == 0 {
-				warnings = append(warnings, "零值")
+				dt := strings.ToUpper(strings.TrimSpace(p.DataType))
+				_, hasZeroEnum := s.Enum[0]
+				if dt != "BOOL" && dt != "BIT" && !hasZeroEnum {
+					warnings = append(warnings, "零值")
+				}
 			}
 		}
 		if options.WarnUnchanged && s.Unchanged {
@@ -165,7 +174,8 @@ func (row ChecklistRow) Text() string {
 // Use indented code blocks so device strings cannot create Markdown links or images.
 func (r ChecklistReport) Markdown() string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "# 只读现场点检\n\n%s · %s\n\n%s\n\n", r.GeneratedAt.Format(time.RFC3339), r.Scope, r.Summary())
+	scope := strings.Join(strings.Fields(r.Scope), " ")
+	fmt.Fprintf(&out, "# 只读现场点检\n\n%s\n\n    %s\n\n%s\n\n", r.GeneratedAt.Format(time.RFC3339), scope, r.Summary())
 	out.WriteString("基于已有轮询缓存，地址从 0 开始。超过 3 个轮询周期且超过 10 秒的读数失效。写入范围仅作复核参考。\n\n")
 	fmt.Fprintf(&out, "数据指纹 SHA-256 · %s\n\n零值预警 %t · 死值预警 %t\n", r.PayloadSHA256, r.Options.WarnZero, r.Options.WarnUnchanged)
 	out.WriteString("\n## 点位明细\n\n")
@@ -213,8 +223,12 @@ func (r ChecklistReport) CSV() []byte {
 		}
 		fields := []string{r.GeneratedAt.Format(time.RFC3339Nano), r.Scope, row.Window, strconv.Itoa(int(row.Key.SlaveID)), row.Key.Area, strconv.Itoa(int(row.Key.Offset)), row.Key.Name, row.Value, row.Unit, stamp, row.Status, row.Reason, r.PayloadSHA256}
 		for i, f := range fields {
+			if len(f) > 0 && (f[0] == '\t' || f[0] == '\r') {
+				fields[i] = "'" + f
+				continue
+			}
 			if t := strings.TrimSpace(f); len(t) > 0 && strings.ContainsAny(t[:1], "=+-@") {
-				if _, err := strconv.ParseFloat(t, 64); err != nil {
+				if v, err := strconv.ParseFloat(t, 64); err != nil || math.IsInf(v, 0) || math.IsNaN(v) {
 					fields[i] = "'" + f
 				}
 			}
