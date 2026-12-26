@@ -58,7 +58,7 @@
       function: fn,
       address: String(offset),
       count,
-      scanMs: 1000,
+      intervalMs: 1000,
     };
     if (fn === 3 || fn === 4) {
       cfg.type = type && type !== 'HEX' && type !== 'STRING' ? type : 'UINT16';

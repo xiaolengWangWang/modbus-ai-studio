@@ -559,3 +559,26 @@ dialog h3 { font-size: 18px; }
   #field .fields label { min-width: 0; }
   #field .field-bar { gap: 6px; }
 }
+
+/* Two-stage read-only register discovery dialog */
+#regsearch-dialog { width: min(900px, calc(100vw - 20px)); max-height: 94dvh; overflow: auto; }
+#regsearch-dialog > header { padding: 14px 18px 10px; }
+#regsearch-dialog .field-body { display: grid; gap: 10px; min-width: 0; }
+#regsearch-dialog form { padding: 0; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+#regsearch-dialog .fields { grid-template-columns: repeat(auto-fit, minmax(min(154px, 100%), 1fr)); }
+#regsearch-dialog .fields label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
+#regsearch-dialog .fields label.check input { width: auto; }
+#regsearch-dialog .field-bar { min-width: 0; }
+#regsearch-dialog .field-bar input, #regsearch-dialog .field-bar select { min-width: 0; max-width: 100%; }
+#regsearch-dialog #rs-text { flex: 1 1 160px; min-width: 0; max-width: 100%; }
+#regsearch-dialog .field-scroll { overflow: auto; max-height: 36dvh; border: 1px solid var(--line); border-radius: 6px; min-width: 0; max-width: 100%; }
+#regsearch-dialog table { width: 100%; border-spacing: 0; font-variant-numeric: tabular-nums; }
+#regsearch-dialog td, #regsearch-dialog th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+#regsearch-dialog th { position: sticky; top: 0; background: var(--head); color: var(--text); }
+@media (max-width: 520px) {
+  #regsearch-dialog > header, #regsearch-dialog .field-body { padding: 10px; }
+  #regsearch-dialog .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #regsearch-dialog .fields label { min-width: 0; }
+  #regsearch-dialog .field-bar { gap: 6px; }
+  #regsearch-dialog .field-bar > :last-child { margin-left: 0; }
+}

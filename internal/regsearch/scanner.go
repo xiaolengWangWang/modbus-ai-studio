@@ -227,7 +227,8 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 							emit(slave, area, segEnd, "功能码不支持（01），已跳过本区")
 							continue
 						case modbus.ExceptionIllegalDataAddress:
-							if spec.Mode == ModeFull && spec.Strategy == StrategyFast && !isBitArea(area) && qty > 3 {
+							fast := spec.Mode == ModeFull && spec.Strategy == StrategyFast && !isBitArea(area)
+							if fast && qty > 3 {
 								// Check start, mid, end-1 before paying binary-split cost on an empty chunk.
 								probeFound, pruned, timedOut, cErr := checkChunkEndpoints(ctx, c, slave, area, off, qty, spec.Timeout, &snap.Summary.Requests, &consecTimeouts, spec.MaxConsecutiveTimeouts)
 								if ctx.Err() != nil {
@@ -262,7 +263,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 									continue
 								}
 							}
-							foundInChunk, pruned, timedOut, cErr := splitIllegal(ctx, c, &snap, slave, area, off, qty, spec.Timeout, &consecTimeouts, spec.MaxConsecutiveTimeouts)
+							foundInChunk, pruned, timedOut, cErr := splitIllegal(ctx, c, &snap, slave, area, off, qty, spec.Timeout, &consecTimeouts, spec.MaxConsecutiveTimeouts, fast)
 							if ctx.Err() != nil {
 								snap.Summary.Canceled = true
 								snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
@@ -405,7 +406,7 @@ func checkChunkEndpoints(ctx context.Context, c Client, slave byte, area modbus.
 	return false, false, false, nil
 }
 
-func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, area modbus.Area, off, qty uint32, timeout time.Duration, consecTimeouts *int, maxTimeouts int) (found, pruned, timedOut bool, connErr error) {
+func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, area modbus.Area, off, qty uint32, timeout time.Duration, consecTimeouts *int, maxTimeouts int, fast bool) (found, pruned, timedOut bool, connErr error) {
 	if ctx.Err() != nil {
 		return false, false, false, nil
 	}
@@ -439,7 +440,23 @@ func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, are
 			case modbus.ExceptionIllegalFunction:
 				return found, true, false, nil
 			case modbus.ExceptionIllegalDataAddress:
-				subFound, subPruned, subTimeout, subConn := splitIllegal(ctx, c, snap, slave, area, hOff, hQty, timeout, consecTimeouts, maxTimeouts)
+				if fast && hQty > 6 {
+					probeFound, subPruned, subTimeout, subConn := checkChunkEndpoints(ctx, c, slave, area, hOff, hQty, timeout, &snap.Summary.Requests, consecTimeouts, maxTimeouts)
+					if ctx.Err() != nil {
+						return found, false, false, nil
+					}
+					if subConn != nil {
+						return found, false, false, subConn
+					}
+					if subPruned || subTimeout {
+						return found, subPruned, subTimeout, nil
+					}
+					if !probeFound {
+						appendSpan(snap, slave, area, hOff, hOff+hQty, SpanIllegal, byte(ex.Code), 0, 0)
+						continue
+					}
+				}
+				subFound, subPruned, subTimeout, subConn := splitIllegal(ctx, c, snap, slave, area, hOff, hQty, timeout, consecTimeouts, maxTimeouts, fast)
 				if subFound {
 					found = true
 				}

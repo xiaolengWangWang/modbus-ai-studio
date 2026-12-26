@@ -394,14 +394,14 @@
 </dialog>
 
 <dialog id="regsearch-dialog" aria-labelledby="regsearch-title">
-  <div class="field-box">
-    <div class="field-bar">
-      <h3 id="regsearch-title">搜索站号与寄存器（只读）</h3>
-      <button id="regsearch-close" class="ghost">关闭</button>
-    </div>
+  <header class="field-bar">
+    <h3 id="regsearch-title">搜索站号与寄存器（只读）</h3>
+    <button id="regsearch-close" class="ghost">关闭</button>
+  </header>
+  <div class="field-body">
     <form id="regsearch-form">
       <div class="fields">
-        <label><input id="rs-auto-slave" type="checkbox" checked> 先搜索站号（阶段 1）</label>
+        <label class="check"><input id="rs-auto-slave" type="checkbox" checked> 先搜索站号（阶段 1）</label>
         <label>起始站号 <input id="rs-from" type="number" min="1" max="255" value="1"></label>
         <label>结束站号 <input id="rs-to" type="number" min="1" max="255" value="32"></label>
         <label>指定站号（跳过阶段1） <input id="rs-slaves" value="1" placeholder="如 1,2,5"></label>
@@ -421,7 +421,7 @@
         <label>数据区/功能码 <input id="rs-areas" value="3,4" placeholder="1/2/3/4 或 4x,3x"></label>
         <label>目标数值（可选） <input id="rs-value" placeholder="如 23.5"></label>
         <label>容差 <input id="rs-tol" type="number" step="any" min="0" value="0.05"></label>
-        <label><input id="rs-scales" type="checkbox"> 尝试常用倍率</label>
+        <label class="check"><input id="rs-scales" type="checkbox"> 尝试常用倍率</label>
         <label>ASCII 文本（可选） <input id="rs-needle" placeholder="如 SN123"></label>
       </div>
       <div class="field-bar">

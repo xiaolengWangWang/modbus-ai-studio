@@ -74,6 +74,9 @@ func (j *regSearchJob) snapshotBrief() regSearchBrief {
 	defer j.mu.Unlock()
 	b := j.brief
 	b.SlaveHits = append([]regsearch.SlaveHitSummary(nil), b.SlaveHits...)
+	if len(b.Summary.SkippedSlaves) > 0 {
+		b.Summary.SkippedSlaves = append([]byte(nil), b.Summary.SkippedSlaves...)
+	}
 	b.HasSnap = j.hasSnap
 	return b
 }
@@ -230,6 +233,7 @@ func (s *Server) handleRegSearch(w http.ResponseWriter, r *http.Request) {
 	s.regSearchID++
 	j.brief.ID = s.regSearchID
 	s.regSearch = j
+	initial := j.snapshotBrief()
 	s.wg.Go(func() {
 		defer cancel()
 		var snap regsearch.Snapshot
@@ -271,7 +275,7 @@ func (s *Server) handleRegSearch(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.logs.add(logView{Time: time.Now().Format("15:04:05"), Kind: "REGSEARCH", Detail: "开始只读搜索站号与寄存器，读取表暂停"})
 	s.changed()
-	writeJSON(w, http.StatusAccepted, j.snapshotBrief())
+	writeJSON(w, http.StatusAccepted, initial)
 }
 
 func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
@@ -351,6 +355,7 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 	s.regSearchID++
 	j.brief.ID = s.regSearchID
 	s.regSearch = j
+	initial := j.snapshotBrief()
 	s.wg.Go(func() {
 		defer cancel()
 		var snap regsearch.Snapshot
@@ -386,7 +391,7 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 	})
 	s.mu.Unlock()
 	s.changed()
-	writeJSON(w, http.StatusAccepted, j.snapshotBrief())
+	writeJSON(w, http.StatusAccepted, initial)
 }
 
 func (s *Server) handleRegSearchStop(w http.ResponseWriter, r *http.Request) {
