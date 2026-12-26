@@ -326,6 +326,7 @@ func TestDownloadResumes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(s)
 			defer srv.Close()
+			useSources(t, Source{Name: "test", LatestURL: srv.URL})
 			dir := t.TempDir()
 			var last int64
 			path, err := Download(context.Background(), Asset{Name: "p.zip", URL: srv.URL, Size: int64(len(data))}, hex.EncodeToString(sum[:]), dir,
@@ -359,6 +360,7 @@ func TestDownloadGivesUpAndCancels(t *testing.T) {
 	s := &flakyServer{data: data, fail: 100, rangeOK: true}
 	srv := httptest.NewServer(s)
 	defer srv.Close()
+	useSources(t, Source{Name: "test", LatestURL: srv.URL})
 	dir := t.TempDir()
 	a := Asset{Name: "p.zip", URL: srv.URL}
 	if _, err := Download(context.Background(), a, hex.EncodeToString(sum[:]), dir, nil); err == nil || len(s.requests()) != tries {
@@ -497,6 +499,7 @@ func TestDownloadUsesMirror(t *testing.T) {
 	good := &flakyServer{data: data, rangeOK: true}
 	srv := httptest.NewServer(good)
 	defer srv.Close()
+	useSources(t, Source{Name: "bad", LatestURL: bad.URL}, Source{Name: "good", LatestURL: srv.URL})
 	a := Asset{Name: "p.zip", URL: bad.URL, Mirrors: []string{srv.URL}}
 	path, err := Download(context.Background(), a, hex.EncodeToString(sum[:]), t.TempDir(), nil)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,11 +38,11 @@ type Source struct {
 	PageURL   string // 给用户手动下载的页面
 }
 
-// Sources 是检查更新时同时查询的地方，排在前面的优先：国内访问 GitHub 下载经常连不上，Gitee 在前。
-// 测试时换成本地服务器。
+// Sources 是检查更新时同时查询的地方，排在前面的优先：默认以 GitHub Releases 为权威源，
+// Gitee 作为国内回退与下载镜像。测试时换成本地服务器。
 var Sources = []Source{
-	{"Gitee", "https://gitee.com/api/v5/repos/" + GiteeRepo + "/releases/latest", "https://gitee.com/" + GiteeRepo + "/releases"},
 	{"GitHub", "https://api.github.com/repos/" + Repo + "/releases/latest", "https://github.com/" + Repo + "/releases/latest"},
+	{"Gitee", "https://gitee.com/api/v5/repos/" + GiteeRepo + "/releases/latest", "https://gitee.com/" + GiteeRepo + "/releases"},
 }
 
 // PageURL 是没查到发布时给用户的下载页面。
@@ -71,14 +72,57 @@ type Release struct {
 // Version 是去掉 v 前缀的版本号。
 func (r Release) Version() string { return strings.TrimPrefix(r.Tag, "v") }
 
+var allowedUpdateHosts = map[string]bool{
+	"github.com":                           true,
+	"api.github.com":                       true,
+	"objects.githubusercontent.com":        true,
+	"github-releases.githubusercontent.com": true,
+	"release-assets.githubusercontent.com": true,
+	"gitee.com":                            true,
+}
+
+func allowedUpdateURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return errors.New("更新地址无效")
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "https" && allowedUpdateHosts[host] {
+		return nil
+	}
+	// Allow explicit non-default Sources entries (used by httptest suites)
+	// only on matching scheme and host.
+	for _, src := range Sources {
+		su, e := url.Parse(src.LatestURL)
+		if e != nil || su.Host == "" {
+			continue
+		}
+		if strings.EqualFold(su.Scheme, u.Scheme) && strings.EqualFold(su.Host, u.Host) {
+			return nil
+		}
+	}
+	return fmt.Errorf("拒绝不安全或未授权的更新地址：%s://%s", u.Scheme, u.Host)
+}
+
 // client 用于检查和下载更新。GitHub 在部分网络下握手、下载都很慢，超时比默认的宽松；
 // 整体时长由调用方的 context 控制，卡住不动由 Download 自己检测。
-var client = &http.Client{Transport: func() http.RoundTripper {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.TLSHandshakeTimeout = 30 * time.Second
-	t.ResponseHeaderTimeout = 60 * time.Second
-	return t
-}()}
+var client = &http.Client{
+	Transport: func() http.RoundTripper {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSHandshakeTimeout = 30 * time.Second
+		t.ResponseHeaderTimeout = 60 * time.Second
+		return t
+	}(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("更新重定向次数过多")
+		}
+		if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("拒绝 HTTPS 到非 HTTPS 的更新重定向")
+		}
+		return allowedUpdateURL(req.URL.String())
+	},
+}
 
 var (
 	retryDelay   = 3 * time.Second  // 网络出错后隔多久重试，测试时调小
@@ -174,8 +218,11 @@ func latestFrom(ctx context.Context, src Source) (Release, error) {
 	return r, err
 }
 
-func latestOnce(ctx context.Context, url string) (r Release, retry bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func latestOnce(ctx context.Context, rawURL string) (r Release, retry bool, err error) {
+	if err := allowedUpdateURL(rawURL); err != nil {
+		return r, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return r, false, err
 	}
@@ -304,10 +351,11 @@ func (r Release) Notes() string {
 }
 
 // CacheDir 是下载更新的目录：下了一半的文件留在这里，取消或关掉程序后下次接着下。
+// 无法获取用户私有缓存目录时返回空字符串，拒绝回退到共享临时目录。
 func CacheDir() string {
 	dir, err := os.UserCacheDir()
-	if err != nil {
-		dir = os.TempDir()
+	if err != nil || dir == "" {
+		return ""
 	}
 	return filepath.Join(dir, "ModbusAIStudio", "update")
 }
@@ -318,6 +366,9 @@ func CacheDir() string {
 const maxUpdateDownloadBytes int64 = 512 << 20
 
 func Download(ctx context.Context, a Asset, sum, dir string, progress func(done, total int64)) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", errors.New("无法确定安全的更新缓存目录")
+	}
 	sum = strings.ToLower(sum)
 	if decoded, err := hex.DecodeString(sum); err != nil || len(decoded) != sha256.Size { return "", errors.New("更新包缺少有效 SHA-256") }
 	if a.Size < 0 || a.Size > maxUpdateDownloadBytes { return "", errors.New("更新包超过下载容量限制") }
@@ -364,7 +415,10 @@ func Download(ctx context.Context, a Asset, sum, dir string, progress func(done,
 }
 
 // downloadOnce 接着 part 已有的内容下载一次。retry 表示出错后值得再试（网络问题、服务器 5xx）。
-func downloadOnce(ctx context.Context, a Asset, url, part string, progress func(done, total int64)) (retry bool, err error) {
+func downloadOnce(ctx context.Context, a Asset, rawURL, part string, progress func(done, total int64)) (retry bool, err error) {
+	if err := allowedUpdateURL(rawURL); err != nil {
+		return false, err
+	}
 	var have int64
 	if fi, err := os.Stat(part); err == nil {
 		have = fi.Size()
@@ -372,7 +426,7 @@ func downloadOnce(ctx context.Context, a Asset, url, part string, progress func(
 	if have > maxUpdateDownloadBytes { return false, errors.New("断点文件超过下载容量限制") }
 	attempt, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(attempt, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(attempt, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return false, err
 	}
@@ -397,9 +451,10 @@ func downloadOnce(ctx context.Context, a Asset, url, part string, progress func(
 		if resp.ContentLength > 0 {
 			total = resp.ContentLength
 		}
-		f, err = os.Create(part)
-	case http.StatusRequestedRangeNotSatisfiable: // 上次其实已经下完了，交给校验
-		return false, nil
+		f, err = os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	case http.StatusRequestedRangeNotSatisfiable: // 断点可能已失效或超过远端长度：清空并允许从头重下
+		_ = os.Remove(part)
+		return true, errors.New("更新包断点范围无效，将重新下载")
 	default:
 		return resp.StatusCode >= 500, fmt.Errorf("下载失败：服务器返回 %s", resp.Status)
 	}
@@ -485,6 +540,30 @@ func fileSum(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// VerifySHA256 verifies that path matches the expected hex-encoded SHA-256 digest.
+func VerifySHA256(path, expectedSHA256 string) error {
+	expectedSHA256 = strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if decoded, err := hex.DecodeString(expectedSHA256); err != nil || len(decoded) != sha256.Size {
+		return errors.New("更新包缺少有效 SHA-256")
+	}
+	got, err := fileSum(path)
+	if err != nil {
+		return err
+	}
+	if got != expectedSHA256 {
+		return errors.New("安装包安装前校验失败（SHA-256 不匹配）")
+	}
+	return nil
+}
+
+// InstallVerified verifies pkg matches expectedSHA256 before extracting and replacing.
+func InstallVerified(pkg, expectedSHA256 string) (string, error) {
+	if err := VerifySHA256(pkg, expectedSHA256); err != nil {
+		return "", err
+	}
+	return Install(pkg)
 }
 
 // Install 用下载好的安装包替换正在运行的程序，返回重启时要运行的路径。

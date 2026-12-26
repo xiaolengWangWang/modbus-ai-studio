@@ -159,6 +159,9 @@ func TestInstallUpdateFlow(t *testing.T) {
 	sum := sha256.Sum256(data)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(data) }))
 	defer srv.Close()
+	oldSources := update.Sources
+	update.Sources = []update.Source{{Name: "test", LatestURL: srv.URL}}
+	defer func() { update.Sources = oldSources }()
 	dir := filepath.Join(t.TempDir(), "update")
 	var installed []byte
 	oldDir, oldInstall := updateCacheDir, installUpdatePkg

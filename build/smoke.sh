@@ -33,6 +33,7 @@ PIDS=
 cleanup() {
 	for p in $PIDS; do kill "$p" 2>/dev/null || true; done
 	[ "$SYS" = macos ] && hdiutil detach -quiet "$WORK/dmg" 2>/dev/null || true
+	[ -n "$WORK" ] && rm -rf "$WORK"
 }
 trap cleanup EXIT
 
@@ -42,7 +43,8 @@ expect() { case "$2" in *"$1"*) ;; *) fail "期望输出里有 $1，实际输出
 unpack() {
 	case "$1" in
 	*.zip) if command -v unzip >/dev/null; then unzip -q "$1" -d "$2"; else
-		powershell -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$1")' -DestinationPath '$(cygpath -w "$2")'"; fi ;;
+		SMOKE_SRC="$(cygpath -w "$1")" SMOKE_DST="$(cygpath -w "$2")" \
+			powershell -NoProfile -Command 'Expand-Archive -LiteralPath $env:SMOKE_SRC -DestinationPath $env:SMOKE_DST'; fi ;;
 	*) tar -xzf "$1" -C "$2" ;;
 	esac
 }

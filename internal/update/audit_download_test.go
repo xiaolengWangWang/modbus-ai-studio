@@ -23,6 +23,7 @@ func TestAuditDownloadRejectsOversizeAndPreservesUnrelatedFiles(t *testing.T) {
   w.WriteHeader(http.StatusOK)
  }))
  defer server.Close()
+ useSources(t, Source{Name: "test", LatestURL: server.URL})
  if _, err := Download(context.Background(), Asset{Name:"x.zip", URL:server.URL}, sum, dir, nil); err == nil { t.Fatal("oversized response accepted") }
  if b, err := os.ReadFile(keep); err != nil || string(b)!="keep" { t.Fatalf("unrelated file modified: %v",err) }
  if _, err := os.Stat(filepath.Join(dir,"x.zip")); !os.IsNotExist(err) { t.Fatalf("unexpected final package: %v",err) }

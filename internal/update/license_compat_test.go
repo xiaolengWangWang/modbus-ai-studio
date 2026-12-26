@@ -27,8 +27,11 @@ func TestInstallZipAllowsAndCleansStandaloneLicense(t *testing.T) {
 		"ModbusAIStudio-3.2.0-Windows-x64-Compat/Mesa-LICENSE.txt":     "Mesa MIT",
 	})
 
-	if _, err := installZip(pkg, dir); err != nil {
-		t.Fatalf("installZip rejected archive with standalone LICENSE: %v", err)
+	if _, err := installZipForEdition(pkg, dir, true); err != nil {
+		t.Fatalf("compat installZip rejected archive with standalone LICENSE: %v", err)
+	}
+	if _, err := installZipForEdition(pkg, t.TempDir(), false); err == nil {
+		t.Fatal("standard edition must reject compat Mesa files")
 	}
 	if got := readFile(t, filepath.Join(dir, "LICENSE")); got != "MIT License" {
 		t.Fatalf("LICENSE content = %q, want %q", got, "MIT License")

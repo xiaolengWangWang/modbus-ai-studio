@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"modbus-ai-studio/internal/edition"
 )
 
 const (
@@ -19,11 +21,23 @@ const (
 	mainExe   = "ModbusAIStudio.exe"
 )
 
+var windowsBaseFiles = []string{
+	mainExe, "README.txt", "LICENSE", "modbus-cli.exe", "VERSION.txt",
+}
+
+var windowsCompatFiles = []string{
+	"opengl32.dll", "libgallium_wgl.dll", "Mesa-LICENSE.txt",
+}
+
 // The updater and backup cleanup must recognize the same Windows files.
 // Older packages may also contain the CLI and VERSION.txt.
-var windowsPackageFiles = []string{
-	mainExe, "README.txt", "LICENSE", "modbus-cli.exe", "VERSION.txt",
-	"opengl32.dll", "libgallium_wgl.dll", "Mesa-LICENSE.txt",
+var windowsPackageFiles = append(slices.Clone(windowsBaseFiles), windowsCompatFiles...)
+
+func allowedWindowsFile(name string, allowCompat bool) bool {
+	if slices.Contains(windowsBaseFiles, name) {
+		return true
+	}
+	return allowCompat && slices.Contains(windowsCompatFiles, name)
 }
 
 const installLockName = ".update-install-lock"
@@ -41,6 +55,10 @@ func acquireInstallLock(dir string) (func(), error) {
 // installZip first stages the package, then renames the current files to
 // .old so a running Windows executable can be replaced and rolled back.
 func installZip(pkg, dir string) (string, error) {
+	return installZipForEdition(pkg, dir, edition.Compat)
+}
+
+func installZipForEdition(pkg, dir string, allowCompat bool) (string, error) {
 	release, err := acquireInstallLock(dir)
 	if err != nil {
 		return "", err
@@ -88,7 +106,7 @@ func installZip(pkg, dir string) (string, error) {
 			continue
 		}
 		top, clean, ok := strings.Cut(f.Name, "/")
-		if !ok || top == "" || top == "." || top == ".." || (root != "" && root != top) || !slices.Contains(windowsPackageFiles, clean) || seen[clean] || !f.Mode().IsRegular() {
+		if !ok || top == "" || top == "." || top == ".." || (root != "" && root != top) || !allowedWindowsFile(clean, allowCompat) || seen[clean] || !f.Mode().IsRegular() {
 			return "", fmt.Errorf("安装包包含不允许的文件: %s", f.Name)
 		}
 		root = top
@@ -177,7 +195,12 @@ func extract(f *zip.File, dst string) error {
 		return err
 	}
 	defer r.Close()
-	w, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	mode := os.FileMode(0o644)
+	ext := strings.ToLower(filepath.Ext(dst))
+	if ext == ".exe" || ext == ".dll" {
+		mode = 0o755
+	}
+	w, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}

@@ -271,7 +271,9 @@ func (ws *Workspace) installUpdate(rel update.Release, asset update.Asset, sum s
 				cancelBtn.Disable()
 				bgBtn.Disable()
 			})
-			target, err = installUpdatePkg(pkg)
+			if err = update.VerifySHA256(pkg, sum); err == nil {
+				target, err = installUpdatePkg(pkg)
+			}
 			if err == nil {
 				os.RemoveAll(dir) // 装好了，下载的安装包不再需要
 			}

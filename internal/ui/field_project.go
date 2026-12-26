@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,11 +28,12 @@ func (ws *Workspace) configureSmartPoll() {
 		action = "关闭"
 	}
 	dialog.ShowConfirm("智能轮询", action+"当前窗口的智能轮询？仅在读取收到非法地址 02 时尝试按点位分段，两段读数可能有时间差。此选项不会写入工作区。", func(ok bool) {
-		if ok {
-			w.halt()
-			w.smartPoll = !w.smartPoll
-			w.start()
+		if !ok || ws.closed || !slices.Contains(ws.windows, w) || w.def.bits() || w.def.Qty < 2 {
+			return
 		}
+		w.halt()
+		w.smartPoll = !w.smartPoll
+		w.start()
 	}, ws.win)
 }
 
@@ -90,10 +92,19 @@ func (ws *Workspace) openFieldProject() {
 		state.SetText(status)
 		list.Refresh()
 	}
+	closed := false
+	rev := 0
 	all.OnChanged = func(bool) { refresh() }
 	read := func(title string, limit int64, apply func(string) error) {
+		curRev := rev
 		showFileOpen(ws.win, title, []string{".json"}, func(f fyne.URIReadCloser, err error) {
 			if err == nil && f == nil {
+				return
+			}
+			if closed || ws.closed || curRev != rev {
+				if f != nil {
+					_ = f.Close()
+				}
 				return
 			}
 			if err == nil {
@@ -115,6 +126,7 @@ func (ws *Workspace) openFieldProject() {
 		read("打开项目", workbench.MaxProject, func(raw string) error {
 			next, err := workbench.Open(raw)
 			if err == nil {
+				rev++
 				p = next
 				name.SetText(p.Name)
 				for _, e := range []*widget.Entry{gateway, station, alias, model, note} {
@@ -194,6 +206,7 @@ func (ws *Workspace) openFieldProject() {
 	refresh()
 	footer := widget.NewLabel("项目包含原始快照。打开其他项目或关闭前，请先另存修改。")
 	d := dialog.NewCustom("项目工作台", "关闭", container.NewBorder(header, footer, nil, nil, tabs), ws.win)
+	d.SetOnClosed(func() { closed = true })
 	size := ws.win.Canvas().Size()
 	d.Resize(fyne.NewSize(min(960, size.Width*.96), min(650, size.Height*.94)))
 	d.Show()

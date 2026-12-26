@@ -32,6 +32,9 @@ func TestClosingDownloadWindowDoesNotAllowConcurrentUpdate(t *testing.T) {
 		w.Write(data)
 	}))
 	t.Cleanup(srv.Close)
+	oldSources := update.Sources
+	update.Sources = []update.Source{{Name: "test", LatestURL: srv.URL}}
+	t.Cleanup(func() { update.Sources = oldSources })
 	dir := t.TempDir()
 	oldDir, oldInstall := updateCacheDir, installUpdatePkg
 	updateCacheDir = func() string { return dir }
@@ -67,6 +70,9 @@ func TestInstalledUpdateOffersRestartInsteadOfAnotherInstallation(t *testing.T) 
 	sum := sha256.Sum256(data)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(data) }))
 	defer srv.Close()
+	oldSources := update.Sources
+	update.Sources = []update.Source{{Name: "test", LatestURL: srv.URL}}
+	t.Cleanup(func() { update.Sources = oldSources })
 	dir := t.TempDir()
 	target := filepath.Join(dir, "new-program")
 	oldDir, oldInstall := updateCacheDir, installUpdatePkg
