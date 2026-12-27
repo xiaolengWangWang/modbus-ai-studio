@@ -36,8 +36,9 @@ modbus-cli 是命令行的 Modbus 主站，和桌面版用同一套通信核心�
                         有一次应答就算找到（异常响应也算；网关回的异常 0A、0B 不算）。没指定 -timeout 时每次读取等 200 ms。
                         设备上肯定有的地址写成 <地址>，不回非法地址的设备也能搜到。按 Ctrl+C 停止，保留已找到的站号
   discover [子选项]     两阶段只读发现：先搜索在线站号（或用 -slaves 跳过），再按分段（-range 40001:200）或全量（-full）
-                        扫描寄存器并筛选可用/非 0 测点。支持 -value/-tol/-try-scales/-hex/-str、-filter all|usable|nonzero|zero|changed|error、
-                        -save/-resume 断点续扫、-refine -delta changed|inc|dec|eq 二次筛选、-view 离线查看及 -csv 导出点表草稿
+                        扫描寄存器并筛选可用/非 0 测点。支持 -value/-tol/-try-scales/-hex/-str、-chunk/-delay 限长节流、
+                        -filter all|usable|nonzero|zero|changed|error、-save/-resume 断点续扫、
+                        -refine -delta changed|inc|dec|unchanged|eq 二次筛选、-view 离线查看及 -csv/-md 导出草稿或巡检报告
   raw <PDU 十六进制>     发任意请求 PDU（功能码 + 数据），打印响应 PDU，例如 raw 08 00 00 12 34
   probe [方式] <地址> <数量>
                         检测寄存器：找出这段地址里哪些读得通、哪些是非法地址（异常 02）、哪些不响应，
@@ -96,7 +97,7 @@ JSON 输出（-json）
     write    address、function、value（实际写入的值）、rounded、registers、request（请求帧）、readback、verified
     detect   mode、slave、by_exception、attempts（每次尝试的 mode、slave、result）
     scan     from、to、probes（每个站号依次试的读取）、stopped（按了 Ctrl+C）、found（每项 slave、probe、rtt_ms、note）
-    discover mode、filter、slaveHits（阶段 1 命中站号）、summary（slavesScanned、requests、readableEntries、nonZeroEntries、zeroEntries、errorSpans、candidates、truncated、canceled）、cursor（断点续扫游标）、spans、entries、candidates、saved、csv
+    discover mode、filter、slaveHits（阶段 1 命中站号）、summary（slavesScanned、requests、readableEntries、nonZeroEntries、zeroEntries、errorSpans、candidates、truncated、canceled）、cursor（断点续扫游标）、spans、entries、candidates、saved、csv、md
     raw      slave、request、response（都是 PDU 的十六进制）
     points   file、format、count、points（每项 name、address、type、order、scale、unit、writable、min、max、enum）、skipped
     get      mode、slave、elapsed_ms、values（每项 name、address、value、unit、registers、hint、error）
@@ -126,6 +127,9 @@ JSON 输出（-json）
   modbus-cli -target 192.168.1.100:502 detect
   modbus-cli -port COM3 -baud 9600 scan 1 32
   modbus-cli -target 192.168.1.100:502 scan 1 247 40101
+  modbus-cli -target 192.168.1.100:502 discover -from 1 -to 32 -areas 3,4 -range 0:2000 -save 快照.json -csv 点表草稿.csv -md 巡检报告.md
+  modbus-cli -target 192.168.1.100:502 discover -slaves 1 -full -strategy fast -chunk 64 -delay 10ms -value 23.5 -tol 0.1
+  modbus-cli -target 192.168.1.100:502 discover -refine 快照.json -delta changed -csv 变化点.csv
   modbus-cli -target 192.168.1.100:502 -slave 3 raw 08 00 00 12 34
   modbus-cli -target 192.168.1.100:502 probe 40001 200
   modbus-cli -target 192.168.1.100:502 -timeout 3s -json probe single 40001 50
