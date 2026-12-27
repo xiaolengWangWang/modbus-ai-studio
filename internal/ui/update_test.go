@@ -198,11 +198,33 @@ func TestInstallUpdateFlow(t *testing.T) {
 		t.Errorf("应安装下载的文件并询问重启（安装了 %d 字节）：\n%s", len(installed), text)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Error("装好后应删掉下载缓存")
+		t.Error("装好后应删掉空下载缓存目录")
 	}
 	if s := updateStatus(); s != "" {
 		t.Errorf("下载结束后状态栏不应再显示进度：%q", s)
 	}
+
+	// H4: 当缓存目录存在无关文件时，只清理本次安装包，不删除其他文件。
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	installedUpdate.Store(nil)
+	installed = nil
+	text = run(hex.EncodeToString(sum[:]))
+	if !strings.Contains(text, "已更新到 9.9.9") {
+		t.Errorf("二次安装应成功：%s", text)
+	}
+	if b, err := os.ReadFile(keep); err != nil || string(b) != "keep" {
+		t.Errorf("安装后不应删除缓存目录中的无关文件：%v %q", err, string(b))
+	}
+	if _, err := os.Stat(filepath.Join(dir, asset.Name)); !os.IsNotExist(err) {
+		t.Error("已安装的更新包文件本身应被清理")
+	}
+	installedUpdate.Store(nil)
 
 	installed = nil
 	text = run(strings.Repeat("0", 64))

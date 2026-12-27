@@ -47,7 +47,7 @@ const installLockName = ".update-install-lock"
 func acquireInstallLock(dir string) (func(), error) {
 	lock := filepath.Join(dir, installLockName)
 	if err := os.Mkdir(lock, 0700); err != nil {
-		return nil, fmt.Errorf("安装目录被占用或等待恢复: %w", err)
+		return nil, fmt.Errorf("安装目录被占用或等待恢复（锁目录 %s，确认无其他更新进程并核对备份后可手动删除）：%w", lock, err)
 	}
 	return func() { _ = os.Remove(lock) }, nil
 }
@@ -145,6 +145,9 @@ func installZipForEdition(pkg, dir string, allowCompat bool) (string, error) {
 				}
 			}
 		}
+		if needsRecovery {
+			cause = errors.Join(cause, fmt.Errorf("已保留恢复锁目录 %s 与暂存目录，请核对程序文件后手动恢复", filepath.Join(dir, installLockName)))
+		}
 		return cause
 	}
 	for _, rel := range files {
@@ -166,7 +169,7 @@ func installZipForEdition(pkg, dir string, allowCompat bool) (string, error) {
 		}
 		m := moved{target: target}
 		if _, err := os.Lstat(target + oldSuffix); err == nil {
-			return "", rollback(fmt.Errorf("存在待恢复备份: %s", target+oldSuffix))
+			return "", rollback(fmt.Errorf("存在待恢复或未清理的旧备份: %s（若有多开实例请全部关闭后重启再更新）", target+oldSuffix))
 		} else if !os.IsNotExist(err) {
 			return "", rollback(err)
 		}

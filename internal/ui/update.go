@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -102,7 +103,7 @@ func (ws *Workspace) checkUpdate(manual bool) {
 	}
 	var wait *dialog.ProgressInfiniteDialog
 	if manual {
-		wait = dialog.NewProgressInfinite("检查更新", "正在查询最新版本（Gitee、GitHub）…", ws.win)
+		wait = dialog.NewProgressInfinite("检查更新", "正在查询最新版本（GitHub、Gitee）…", ws.win)
 		wait.Show()
 	}
 	go func() {
@@ -249,25 +250,52 @@ func (ws *Workspace) installUpdate(rel update.Release, asset update.Asset, sum s
 	go func() {
 		defer cancel()
 		dir := updateCacheDir()
+		var baseBytes int64
+		if dir != "" {
+			part := filepath.Join(dir, filepath.Base(asset.Name)+".part")
+			if fi, lerr := os.Lstat(part); lerr == nil && fi.Mode().IsRegular() {
+				baseBytes = fi.Size()
+			}
+		}
 		pkg, err := update.Download(ctx, asset, sum, dir, func(done, total int64) {
+			delta := done - baseBytes
+			if delta < 0 {
+				baseBytes = 0
+				delta = done
+			}
+			elapsed := max(time.Since(start).Seconds(), 0.1)
+			speedMB := (float64(delta) / (1 << 20)) / elapsed
+			mb := float64(done) / (1 << 20)
 			uiDo(func() {
-				mb := float64(done) / (1 << 20)
-				speed := mb / max(time.Since(start).Seconds(), 0.1)
 				if total > 0 {
-					bar.SetValue(float64(done) / float64(total))
-					info.SetText(fmt.Sprintf("已下载 %.1f / %.1f MB · %.2f MB/s\n%s", mb, float64(total)/(1<<20), speed, progressText(float64(done)/float64(total), start)))
 					setUpdateNote(fmt.Sprintf("正在下载新版本 %s：%.0f%%", rel.Version(), 100*float64(done)/float64(total)))
 				} else {
-					info.SetText(fmt.Sprintf("已下载 %.1f MB · %.2f MB/s", mb, speed))
 					setUpdateNote(fmt.Sprintf("正在下载新版本 %s：%.1f MB", rel.Version(), mb))
+				}
+				if ws.closed {
+					return
+				}
+				if total > 0 {
+					bar.SetValue(float64(done) / float64(total))
+					remText := fmt.Sprintf("已用 %s", formatUpdateDuration(time.Since(start)))
+					if delta > 0 && done < total {
+						remSecs := float64(total-done) / (float64(delta) / elapsed)
+						remText += " · 预计剩余 " + formatUpdateDuration(time.Duration(remSecs*float64(time.Second)))
+					}
+					info.SetText(fmt.Sprintf("已下载 %.1f / %.1f MB · %.2f MB/s\n%s", mb, float64(total)/(1<<20), speedMB, remText))
+				} else {
+					info.SetText(fmt.Sprintf("已下载 %.1f MB · %.2f MB/s", mb, speedMB))
 				}
 			})
 		})
 		var target string
 		if err == nil {
 			uiDo(func() {
-				info.SetText("校验通过，正在替换程序…")
 				setUpdateNote("正在安装新版本 " + rel.Version())
+				if ws.closed {
+					return
+				}
+				info.SetText("校验通过，正在替换程序…")
 				cancelBtn.Disable()
 				bgBtn.Disable()
 			})
@@ -275,7 +303,9 @@ func (ws *Workspace) installUpdate(rel update.Release, asset update.Asset, sum s
 				target, err = installUpdatePkg(pkg)
 			}
 			if err == nil {
-				os.RemoveAll(dir) // 装好了，下载的安装包不再需要
+				_ = os.Remove(pkg)
+				_ = os.Remove(pkg + ".part")
+				_ = os.Remove(dir) // 仅在缓存目录为空时删除，保留目录中其他无关文件
 			}
 		}
 		uiDo(func() {
@@ -326,13 +356,21 @@ func (ws *Workspace) showUpdateError(title string, err error) {
 	d.Show()
 }
 
-// openReleasePage 打开下载页面：查到了发布就用那个下载源的页面，否则用排在第一的下载源（Gitee）。
+// openReleasePage 打开下载页面：查到了发布就用那个下载源的页面，否则用排在第一的下载源（GitHub）。
 // 不用 Fyne 的 OpenURL：兼容版改过本进程的 APPDATA，浏览器要拿到原来的环境变量（见 platform.ChildEnv）。
 func (ws *Workspace) openReleasePage(page string) {
 	if page == "" {
 		page = update.PageURL()
 	}
 	openFileFn(page)
+}
+
+func formatUpdateDuration(d time.Duration) string {
+	secs := max(int(d.Round(time.Second)/time.Second), 0)
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
 }
 
 // toggleAutoUpdate 切换“自动检查更新”，菜单项的勾选随之更新。

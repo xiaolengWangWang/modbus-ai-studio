@@ -33,16 +33,17 @@ const (
 
 // Source 是一个发布安装包的地方。
 type Source struct {
-	Name      string // 给用户看的名字：Gitee、GitHub
-	LatestURL string // 最新正式版的 API 地址，GitHub 和 Gitee 返回的格式相同
-	PageURL   string // 给用户手动下载的页面
+	Name          string // 给用户看的名字：GitHub、Gitee
+	LatestURL     string // 最新正式版的 API 地址，GitHub 和 Gitee 返回的格式相同
+	PageURL       string // 给用户手动下载的页面
+	Authoritative bool   // 权威源：返回可用版本时，不允许非权威镜像以更高版本号覆盖
 }
 
 // Sources 是检查更新时同时查询的地方，排在前面的优先：默认以 GitHub Releases 为权威源，
 // Gitee 作为国内回退与下载镜像。测试时换成本地服务器。
 var Sources = []Source{
-	{"GitHub", "https://api.github.com/repos/" + Repo + "/releases/latest", "https://github.com/" + Repo + "/releases/latest"},
-	{"Gitee", "https://gitee.com/api/v5/repos/" + GiteeRepo + "/releases/latest", "https://gitee.com/" + GiteeRepo + "/releases"},
+	{Name: "GitHub", LatestURL: "https://api.github.com/repos/" + Repo + "/releases/latest", PageURL: "https://github.com/" + Repo + "/releases/latest", Authoritative: true},
+	{Name: "Gitee", LatestURL: "https://gitee.com/api/v5/repos/" + GiteeRepo + "/releases/latest", PageURL: "https://gitee.com/" + GiteeRepo + "/releases"},
 }
 
 // PageURL 是没查到发布时给用户的下载页面。
@@ -88,7 +89,8 @@ func allowedUpdateURL(raw string) error {
 		return errors.New("更新地址无效")
 	}
 	host := strings.ToLower(u.Hostname())
-	if u.Scheme == "https" && allowedUpdateHosts[host] {
+	port := u.Port()
+	if u.Scheme == "https" && allowedUpdateHosts[host] && (port == "" || port == "443") {
 		return nil
 	}
 	// Allow explicit non-default Sources entries (used by httptest suites)
@@ -167,9 +169,22 @@ func Latest(ctx context.Context) (Release, error) {
 	wg.Wait()
 	best := -1
 	var errs []error
+	hasAuthoritative := false
 	for i, res := range results {
 		if res.err != nil {
 			errs = append(errs, fmt.Errorf("%s：%w", Sources[i].Name, res.err))
+			continue
+		}
+		if Sources[i].Authoritative {
+			hasAuthoritative = true
+		}
+	}
+	for i, res := range results {
+		if res.err != nil {
+			continue
+		}
+		// 存在权威源成功返回时，不接受非权威镜像以不同版本号覆盖权威源，防止镜像越权推高版本。
+		if hasAuthoritative && !Sources[i].Authoritative {
 			continue
 		}
 		if best < 0 || Newer(res.r.Version(), results[best].r.Version()) ||
@@ -179,6 +194,16 @@ func Latest(ctx context.Context) (Release, error) {
 	}
 	if best < 0 {
 		return Release{}, errors.Join(errs...)
+	}
+	// 若权威源缺少本平台包/校验值，仅允许同版本且齐全的镜像接管。
+	if hasAuthoritative && !installable(results[best].r) {
+		for i, res := range results {
+			if res.err == nil && !Sources[i].Authoritative &&
+				res.r.Version() == results[best].r.Version() && installable(res.r) {
+				best = i
+				break
+			}
+		}
 	}
 	rel := results[best].r
 	for i, res := range results {
@@ -235,7 +260,7 @@ func latestOnce(ctx context.Context, rawURL string) (r Release, retry bool, err 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return r, resp.StatusCode >= 500, fmt.Errorf("返回 %s", resp.Status)
+		return r, resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, fmt.Errorf("返回 %s", resp.Status)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&r); err != nil {
 		return r, ctx.Err() == nil, fmt.Errorf("发布信息没有读完整：%w", err)
@@ -330,14 +355,40 @@ func (r Release) Find(suffix string) (Asset, bool) {
 
 var sumLine = regexp.MustCompile(`(?m)^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$`)
 
-// Checksum 从发布说明的 SHA-256 段落里找安装包的校验值。
+// Checksum 从发布说明的 SHA-256 段落里找安装包的校验值；若正文中出现同一文件的冲突哈希则拒绝。
 func (r Release) Checksum(name string) (string, bool) {
-	for _, m := range sumLine.FindAllStringSubmatch(r.Body, -1) {
-		if m[2] == name {
-			return strings.ToLower(m[1]), true
-		}
+	if name == "" {
+		return "", false
 	}
-	return "", false
+	section := checksumSection(r.Body)
+	found := ""
+	for _, m := range sumLine.FindAllStringSubmatch(section, -1) {
+		if m[2] != name {
+			continue
+		}
+		h := strings.ToLower(m[1])
+		if found != "" && found != h {
+			return "", false
+		}
+		found = h
+	}
+	return found, found != ""
+}
+
+func checksumSection(body string) string {
+	norm := strings.ReplaceAll(body, "\r\n", "\n")
+	idx := strings.Index(norm, "\n## SHA-256")
+	if idx >= 0 {
+		norm = norm[idx+len("\n## SHA-256"):]
+	} else if strings.HasPrefix(norm, "## SHA-256") {
+		norm = norm[len("## SHA-256"):]
+	} else {
+		return norm
+	}
+	if next := strings.Index(norm, "\n## "); next >= 0 {
+		norm = norm[:next]
+	}
+	return norm
 }
 
 // Notes 是给用户看的更新内容：发布说明里“下载”“SHA-256”之前的部分。
@@ -371,28 +422,87 @@ func Download(ctx context.Context, a Asset, sum, dir string, progress func(done,
 		return "", errors.New("无法确定安全的更新缓存目录")
 	}
 	sum = strings.ToLower(sum)
-	if decoded, err := hex.DecodeString(sum); err != nil || len(decoded) != sha256.Size { return "", errors.New("更新包缺少有效 SHA-256") }
-	if a.Size < 0 || a.Size > maxUpdateDownloadBytes { return "", errors.New("更新包超过下载容量限制") }
+	if decoded, err := hex.DecodeString(sum); err != nil || len(decoded) != sha256.Size {
+		return "", errors.New("更新包缺少有效 SHA-256")
+	}
+	if a.Size < 0 || a.Size > maxUpdateDownloadBytes {
+		return "", errors.New("更新包超过下载容量限制")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	final := filepath.Join(dir, filepath.Base(a.Name))
 	part := final + ".part"
 	// Preserve other files and versions in the caller-provided cache directory.
-	if got, err := fileSum(final); err == nil && got == sum {
-		return final, nil
+	if fi, err := os.Lstat(final); err == nil {
+		if !fi.Mode().IsRegular() {
+			return "", errors.New("缓存目录中的安装包目标不是普通文件")
+		}
+		if got, err := fileSum(final); err == nil && got == sum {
+			return final, nil
+		}
+		os.Remove(final)
 	}
-	os.Remove(final)
+	// 若断点文件已完整下载且校验通过，直接原子改名复用，避免向远端发 Range 触发 416 删包重下。
+	if fi, err := os.Lstat(part); err == nil {
+		if !fi.Mode().IsRegular() {
+			return "", errors.New("断点文件不是普通文件")
+		}
+		if fi.Size() <= maxUpdateDownloadBytes {
+			if got, err := fileSum(part); err == nil && got == sum {
+				if err := os.Rename(part, final); err != nil {
+					return "", err
+				}
+				return final, nil
+			}
+		}
+	}
 
-	// 出错后换下一个下载源接着下：同一个文件，Range 续传照样有效，最后统一校验
+	// 出错后换下一个下载源接着下：同一个文件，Range 续传照样有效，最后统一校验；
+	// 单个源出现 403/404 等非 5xx 错误时仍继续尝试未失效的备用镜像。
 	urls := append([]string{a.URL}, a.Mirrors...)
+	dead := make([]bool, len(urls))
 	var err error
-	for i := 0; i < tries; i++ {
-		if i > 0 && !sleep(ctx, retryDelay) { return "", ctx.Err() }
+	attempts := 0
+	for i := 0; attempts < tries; i++ {
+		idx := i % len(urls)
+		if dead[idx] {
+			allDead := true
+			for _, d := range dead {
+				if !d {
+					allDead = false
+					break
+				}
+			}
+			if allDead {
+				break
+			}
+			continue
+		}
+		if attempts > 0 && !sleep(ctx, retryDelay) {
+			return "", ctx.Err()
+		}
+		attempts++
 		var retry bool
-		retry, err = downloadOnce(ctx, a, urls[i%len(urls)], part, progress)
-		if err == nil || !retry {
+		retry, err = downloadOnce(ctx, a, urls[idx], part, progress)
+		if err == nil {
 			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if !retry {
+			dead[idx] = true
+			hasAlive := false
+			for _, d := range dead {
+				if !d {
+					hasAlive = true
+					break
+				}
+			}
+			if !hasAlive {
+				break
+			}
 		}
 	}
 	if err != nil {
@@ -421,10 +531,15 @@ func downloadOnce(ctx context.Context, a Asset, rawURL, part string, progress fu
 		return false, err
 	}
 	var have int64
-	if fi, err := os.Stat(part); err == nil {
+	if fi, err := os.Lstat(part); err == nil {
+		if !fi.Mode().IsRegular() {
+			return false, errors.New("断点文件不是普通文件")
+		}
 		have = fi.Size()
 	}
-	if have > maxUpdateDownloadBytes { return false, errors.New("断点文件超过下载容量限制") }
+	if have > maxUpdateDownloadBytes {
+		return false, errors.New("断点文件超过下载容量限制")
+	}
 	attempt, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(attempt, http.MethodGet, rawURL, nil)
@@ -440,12 +555,25 @@ func downloadOnce(ctx context.Context, a Asset, rawURL, part string, progress fu
 		return ctx.Err() == nil, fmt.Errorf("下载失败：%w", err)
 	}
 	defer resp.Body.Close()
-	if resp.ContentLength > maxUpdateDownloadBytes || (resp.StatusCode == http.StatusPartialContent && resp.ContentLength > maxUpdateDownloadBytes-have) { return false, errors.New("更新包超过下载容量限制") }
+	if resp.ContentLength > maxUpdateDownloadBytes || (resp.StatusCode == http.StatusPartialContent && resp.ContentLength > maxUpdateDownloadBytes-have) {
+		return false, errors.New("更新包超过下载容量限制")
+	}
 	var f *os.File
 	total := a.Size
 	switch resp.StatusCode {
 	case http.StatusPartialContent: // 接着下
-		if have <= 0 || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", have)) { return false, errors.New("更新包断点响应与请求不一致") }
+		cr := resp.Header.Get("Content-Range")
+		if have <= 0 || !strings.HasPrefix(cr, fmt.Sprintf("bytes %d-", have)) {
+			return false, errors.New("更新包断点响应与请求不一致")
+		}
+		if parsedTotal, ok := parseContentRangeTotal(cr); ok {
+			if parsedTotal > maxUpdateDownloadBytes {
+				return false, errors.New("更新包超过下载容量限制")
+			}
+			total = parsedTotal
+		} else if total <= 0 && resp.ContentLength > 0 {
+			total = have + resp.ContentLength
+		}
 		f, err = os.OpenFile(part, os.O_WRONLY|os.O_APPEND, 0o600)
 	case http.StatusOK: // 服务器不支持 Range，或者是第一次下：从头来
 		have = 0
@@ -457,7 +585,7 @@ func downloadOnce(ctx context.Context, a Asset, rawURL, part string, progress fu
 		_ = os.Remove(part)
 		return true, errors.New("更新包断点范围无效，将重新下载")
 	default:
-		return resp.StatusCode >= 500, fmt.Errorf("下载失败：服务器返回 %s", resp.Status)
+		return resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, fmt.Errorf("下载失败：服务器返回 %s", resp.Status)
 	}
 	if err != nil {
 		return false, err
@@ -496,7 +624,9 @@ func downloadOnce(ctx context.Context, a Asset, rawURL, part string, progress fu
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			lastRead.Store(time.Now().UnixNano())
-			if int64(n) > maxUpdateDownloadBytes-done { return false, errors.New("更新包超过下载容量限制") }
+			if int64(n) > maxUpdateDownloadBytes-done {
+				return false, errors.New("更新包超过下载容量限制")
+			}
 			if _, err := f.Write(buf[:n]); err != nil {
 				return false, err
 			}
@@ -589,11 +719,30 @@ func Install(pkg string) (string, error) {
 	return "", ErrUnsupported
 }
 
+func parseContentRangeTotal(header string) (int64, bool) {
+	_, rest, ok := strings.Cut(header, "/")
+	if !ok {
+		return 0, false
+	}
+	rest = strings.TrimSpace(rest)
+	if rest == "" || rest == "*" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(rest, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 // CanInstall 表示当前运行方式能否自动安装：Windows 的 exe、macOS 的 .app。从源码运行（go run）时不行。
 func CanInstall() bool {
 	exe, err := os.Executable()
 	if err != nil {
 		return false
+	}
+	if p, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = p
 	}
 	switch runtime.GOOS {
 	case "windows":

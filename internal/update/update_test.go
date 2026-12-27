@@ -428,7 +428,7 @@ func TestLatestFromSources(t *testing.T) {
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", http.StatusForbidden) }))
 	defer down.Close()
 
-	useSources(t, Source{"Gitee", gitee.URL, "https://gitee/page"}, Source{"GitHub", github.URL, "https://github/page"})
+	useSources(t, Source{Name: "Gitee", LatestURL: gitee.URL, PageURL: "https://gitee/page"}, Source{Name: "GitHub", LatestURL: github.URL, PageURL: "https://github/page"})
 	r, err := Latest(context.Background())
 	if err != nil || r.Source != "Gitee" || r.Page != "https://gitee/page" || r.Assets[0].URL != "http://gitee/p.zip" ||
 		len(r.Assets[0].Mirrors) != 1 || r.Assets[0].Mirrors[0] != "http://github/p.zip" {
@@ -437,16 +437,16 @@ func TestLatestFromSources(t *testing.T) {
 
 	newer := serve("v1.0.2", "http://github/p2.zip")
 	defer newer.Close()
-	useSources(t, Source{"Gitee", gitee.URL, ""}, Source{"GitHub", newer.URL, ""})
+	useSources(t, Source{Name: "Gitee", LatestURL: gitee.URL}, Source{Name: "GitHub", LatestURL: newer.URL})
 	if r, err := Latest(context.Background()); err != nil || r.Source != "GitHub" || r.Version() != "1.0.2" || len(r.Assets[0].Mirrors) != 0 {
 		t.Errorf("GitHub 上更新时应取 GitHub：%+v %v", r, err)
 	}
 
-	useSources(t, Source{"Gitee", down.URL, ""}, Source{"GitHub", github.URL, ""})
+	useSources(t, Source{Name: "Gitee", LatestURL: down.URL}, Source{Name: "GitHub", LatestURL: github.URL})
 	if r, err := Latest(context.Background()); err != nil || r.Source != "GitHub" {
 		t.Errorf("Gitee 查不到时应用 GitHub：%+v %v", r, err)
 	}
-	useSources(t, Source{"Gitee", down.URL, ""}, Source{"GitHub", down.URL, ""})
+	useSources(t, Source{Name: "Gitee", LatestURL: down.URL}, Source{Name: "GitHub", LatestURL: down.URL})
 	if _, err := Latest(context.Background()); err == nil || !strings.Contains(err.Error(), "Gitee") || !strings.Contains(err.Error(), "GitHub") {
 		t.Errorf("都查不到时应说明两边的原因：%v", err)
 	}
@@ -474,7 +474,7 @@ func TestLatestSkipsIncompleteSource(t *testing.T) {
 		"说明里没有校验值": {Tag: "v1.0.3", Assets: []Asset{{Name: name, URL: "http://gitee/p"}}},
 	} {
 		gitee := serve(rel)
-		useSources(t, Source{"Gitee", gitee.URL, ""}, Source{"GitHub", github.URL, ""})
+		useSources(t, Source{Name: "Gitee", LatestURL: gitee.URL}, Source{Name: "GitHub", LatestURL: github.URL})
 		if r, err := Latest(context.Background()); err != nil || r.Source != "GitHub" || !installable(r) {
 			t.Errorf("Gitee %s时应改用 GitHub：%+v %v", what, r, err)
 		}
@@ -483,7 +483,7 @@ func TestLatestSkipsIncompleteSource(t *testing.T) {
 
 	gitee := serve(Release{Tag: "v1.0.3", Body: sum + "  " + name, Assets: []Asset{{Name: name, URL: "http://gitee/p"}}})
 	defer gitee.Close()
-	useSources(t, Source{"Gitee", gitee.URL, ""}, Source{"GitHub", github.URL, ""})
+	useSources(t, Source{Name: "Gitee", LatestURL: gitee.URL}, Source{Name: "GitHub", LatestURL: github.URL})
 	if r, err := Latest(context.Background()); err != nil || r.Source != "Gitee" || len(r.Assets[0].Mirrors) != 1 {
 		t.Errorf("两边都齐全时仍取 Gitee，GitHub 作镜像：%+v %v", r, err)
 	}
