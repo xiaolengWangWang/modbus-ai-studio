@@ -241,7 +241,7 @@ jobs:
           is_draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.draft')"
           if [[ "$is_draft" == "true" ]]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
-              -F draft=false -F prerelease=false -f make_latest=true >/dev/null
+              -f tag_name="$tag" -F draft=false -F prerelease=false -f make_latest=true >/dev/null
           fi
           latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')"
           if [[ "$latest_tag" != "$tag" ]]; then

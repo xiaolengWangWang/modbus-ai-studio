@@ -386,7 +386,7 @@ func (s *SearchSpec) normalize(requireSlaves bool) error {
 
 // Validate checks Stage 1 and Stage 2 parameters upfront before sending any bus requests.
 func (d DiscoverSpec) Validate() error {
-	if d.AutoScanSlaves {
+	if d.AutoScanSlaves || d.SlavesOnly {
 		from, to := d.FromSlave, d.ToSlave
 		if from == 0 && to == 0 {
 			from, to = 1, 247
@@ -398,6 +398,9 @@ func (d DiscoverSpec) Validate() error {
 		if err := slavescan.Validate(from, to, toTimeout); err != nil {
 			return err
 		}
+	}
+	if d.SlavesOnly {
+		return nil
 	}
 	return d.Search.ValidateForDiscover(d.AutoScanSlaves)
 }

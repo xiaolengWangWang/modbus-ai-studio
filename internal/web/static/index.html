@@ -440,8 +440,11 @@
         </div>
       </details>
       <div class="field-bar">
+        <button id="rs-scan-slaves" type="button">仅搜站号</button>
         <button id="rs-start" type="submit" class="primary">开始搜索</button>
         <button id="rs-stop" type="button" hidden>停止</button>
+        <button id="rs-resume" type="button" disabled>断点续扫</button>
+        <button id="rs-quick-changed" type="button" disabled>立刻找变化点</button>
         <select id="rs-delta" aria-label="二次筛选条件">
           <option value="changed">变化了</option>
           <option value="inc">增大</option>
@@ -453,10 +456,10 @@
       </div>
     </form>
     <div id="rs-summary" class="rs-summary" hidden></div>
-    <p id="rs-slaves-found" class="muted small" hidden></p>
-    <p id="rs-status" class="muted">仅执行只读 FC01–04 扫描；搜索完成后可本地零发包筛选“可用 / 非 0”并导出 CSV、Markdown 报告或快照。</p>
+    <div id="rs-slave-picker" class="rs-slave-picker" hidden></div>
+    <p id="rs-status" class="muted">仅执行只读 FC01–04 扫描；支持先搜站号勾选目标、本地多维筛选与排序、选中行多类型解码预览，以及导出或导入点表。</p>
     <div id="rs-error" class="error" role="alert"></div>
-    <div class="field-bar">
+    <div class="field-bar rs-filter-bar">
       <label>结果筛选
         <select id="rs-filter">
           <option value="nonzero" selected>可用且非 0</option>
@@ -467,16 +470,29 @@
           <option value="all">全部</option>
         </select>
       </label>
+      <select id="rs-filter-slave" aria-label="按站号筛选"><option value="">全部站号</option></select>
+      <select id="rs-filter-area" aria-label="按区域筛选">
+        <option value="">全部区域</option>
+        <option value="4x">4x 保持</option>
+        <option value="3x">3x 输入</option>
+        <option value="0x">0x 线圈</option>
+        <option value="1x">1x 离散</option>
+      </select>
+      <input id="rs-min" type="number" step="any" placeholder="最小值" aria-label="数值下限" class="rs-num">
+      <input id="rs-max" type="number" step="any" placeholder="最大值" aria-label="数值上限" class="rs-num">
       <input id="rs-text" type="search" placeholder="按地址、值、Hex、站号筛选…" aria-label="筛选搜索结果">
     </div>
     <div class="field-bar rs-export-bar">
-      <span class="muted small">导出结果：</span>
+      <span id="rs-sel-count" class="muted small">0 项</span>
+      <button id="rs-batch-tables" type="button" disabled>批量新建窗口</button>
+      <button id="rs-import-points" type="button" disabled>导入为点表</button>
       <button id="rs-csv" type="button" class="primary" disabled>导出结果 CSV</button>
       <button id="rs-md" type="button" disabled>导出报告 MD</button>
       <button id="rs-json" type="button" disabled>导出快照 JSON</button>
       <button id="rs-copy" type="button" disabled>复制结果</button>
     </div>
     <div id="rs-results" class="field-scroll"></div>
+    <div id="rs-decode-box" class="rs-decode-box" hidden></div>
   </div>
 </dialog>
 </body>

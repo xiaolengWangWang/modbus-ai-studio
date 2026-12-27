@@ -120,4 +120,58 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 	if err != nil || mdResp.StatusCode != http.StatusOK || !strings.Contains(string(mdBody), "# Modbus 站号与寄存器只读搜索报告") {
 		t.Fatalf("MD 报告导出异常：code=%d err=%v body=%q", mdResp.StatusCode, err, string(mdBody))
 	}
+
+	// Local multi-type decode preview (zero bus traffic).
+	var decRes map[string]any
+	if c := e.call("GET", "/api/regsearch/decode?slave=1&area=4x&offset=0", nil, &decRes); c != http.StatusOK {
+		t.Fatalf("多类型解码预览失败：%d", c)
+	}
+	if items, _ := decRes["items"].([]any); len(items) < 4 {
+		t.Fatalf("多类型解码预览项数不足：%+v", decRes)
+	}
+
+	// Numeric range filter + descending sort + dynamic availableSlaves.
+	var sortedRes map[string]any
+	if c := e.call("GET", "/api/regsearch/results?filter=usable&min=0&sort=value&dir=desc", nil, &sortedRes); c != http.StatusOK {
+		t.Fatalf("范围筛选与排序失败：%d", c)
+	}
+	if avSlaves, _ := sortedRes["availableSlaves"].([]any); len(avSlaves) == 0 {
+		t.Fatalf("缺少 availableSlaves：%+v", sortedRes)
+	}
+
+	// Stage 1 SlavesOnly mode must discover slaves without scanning Stage 2 registers.
+	var slBrief regSearchBrief
+	if c := e.call("POST", "/api/regsearch", regSearchRequest{SlavesOnly: true, From: 1, To: 2, SlaveTimeoutMS: 100}, &slBrief); c != http.StatusAccepted {
+		t.Fatalf("仅搜站号启动失败：%d", c)
+	}
+	slBrief = e.waitRegSearch(slBrief.ID)
+	if slBrief.Error != "" || len(slBrief.SlaveHits) != 1 || slBrief.SlaveHits[0].Slave != 1 || slBrief.Summary.ReadableEntries != 0 {
+		t.Fatalf("仅搜站号结果异常：%+v", slBrief)
+	}
+
+	// Re-run Stage 2 directly on discovered slave, then batch-create tables and import points.
+	var directBrief regSearchBrief
+	if c := e.call("POST", "/api/regsearch", regSearchRequest{Slaves: []int{1}, Areas: "3", Mode: "segmented", Range: "0:12", TimeoutMS: 200}, &directBrief); c != http.StatusAccepted {
+		t.Fatalf("直扫已选站号失败：%d", c)
+	}
+	directBrief = e.waitRegSearch(directBrief.ID)
+	if directBrief.Error != "" || len(directBrief.SlaveHits) != 1 {
+		t.Fatalf("直扫阶段 2 后应保留阶段 1 站号列表：%+v", directBrief)
+	}
+
+	var batchRes map[string]any
+	if c := e.call("POST", "/api/regsearch/batch-tables", regSearchActionRequest{Filter: "usable"}, &batchRes); c != http.StatusOK {
+		t.Fatalf("批量新建窗口失败：%d res=%+v", c, batchRes)
+	}
+	if created, _ := batchRes["created"].(float64); created < 1 {
+		t.Fatalf("批量新建窗口数量异常：%+v", batchRes)
+	}
+
+	var impRes map[string]any
+	if c := e.call("POST", "/api/regsearch/import-points", regSearchActionRequest{Filter: "usable"}, &impRes); c != http.StatusOK {
+		t.Fatalf("直接导入为点表失败：%d res=%+v", c, impRes)
+	}
+	if pts, _ := impRes["points"].(float64); pts < 1 {
+		t.Fatalf("直接导入点表点数异常：%+v", impRes)
+	}
 }

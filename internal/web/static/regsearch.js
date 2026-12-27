@@ -5,11 +5,16 @@
   const openBtn = $('regsearch-open');
   if (!dlg || !openBtn) return;
 
+  const PREF_KEY = 'modbus-ai-regsearch-prefs-v1';
   let lastBrief = null;
   let lastData = null;
   let lastFetchID = 0;
   let fetchCtrl = null;
   let filterTimer = null;
+  let sortBy = 'addr';
+  let sortDir = 'asc';
+  const selectedKeys = new Set();
+  let activeRowKey = '';
 
   function setError(msg) {
     $('rs-error').textContent = msg || '';
@@ -19,42 +24,130 @@
     $('rs-status').textContent = msg || '';
   }
 
-  function syncControls(running, hasSnap) {
+  function loadPrefs() {
+    try {
+      const raw = localStorage.getItem(PREF_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (typeof p.autoSlave === 'boolean') $('rs-auto-slave').checked = p.autoSlave;
+      if (p.from != null) $('rs-from').value = String(p.from);
+      if (p.to != null) $('rs-to').value = String(p.to);
+      if (p.slaves != null) $('rs-slaves').value = String(p.slaves);
+      if (p.mode) $('rs-mode').value = p.mode;
+      if (p.range != null) $('rs-range').value = String(p.range);
+      if (p.strategy) $('rs-strategy').value = p.strategy;
+      if (p.areas != null) $('rs-areas').value = String(p.areas);
+      if (p.probeAddr != null && $('rs-probe-addr')) $('rs-probe-addr').value = String(p.probeAddr);
+      if (p.chunk != null && $('rs-chunk')) $('rs-chunk').value = String(p.chunk);
+      if (p.delay != null && $('rs-delay')) $('rs-delay').value = String(p.delay);
+    } catch { /* ignore storage errors */ }
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(PREF_KEY, JSON.stringify({
+        autoSlave: $('rs-auto-slave').checked,
+        from: $('rs-from').value,
+        to: $('rs-to').value,
+        slaves: $('rs-slaves').value,
+        mode: $('rs-mode').value,
+        range: $('rs-range').value,
+        strategy: $('rs-strategy').value,
+        areas: $('rs-areas').value,
+        probeAddr: $('rs-probe-addr') ? $('rs-probe-addr').value : '',
+        chunk: $('rs-chunk') ? $('rs-chunk').value : '',
+        delay: $('rs-delay') ? $('rs-delay').value : '',
+      }));
+    } catch { /* ignore storage errors */ }
+  }
+
+  function syncControls(running, hasSnap, canResume) {
+    if ($('rs-scan-slaves')) $('rs-scan-slaves').disabled = !!running;
     $('rs-start').disabled = !!running;
     $('rs-stop').hidden = !running;
+    if ($('rs-resume')) $('rs-resume').disabled = !!running || !canResume;
+    if ($('rs-quick-changed')) $('rs-quick-changed').disabled = !!running || !hasSnap;
     $('rs-refine').disabled = !!running || !hasSnap;
+    if ($('rs-batch-tables')) $('rs-batch-tables').disabled = !!running || !hasSnap;
+    if ($('rs-import-points')) $('rs-import-points').disabled = !!running || !hasSnap;
     $('rs-csv').disabled = !!running || !hasSnap;
     if ($('rs-md')) $('rs-md').disabled = !!running || !hasSnap;
     $('rs-json').disabled = !!running || !hasSnap;
     if ($('rs-copy')) $('rs-copy').disabled = !!running || !hasSnap;
   }
 
+  function renderSlavePicker(hits) {
+    const picker = $('rs-slave-picker');
+    if (!picker) return;
+    if (!hits || !hits.length) {
+      picker.hidden = true;
+      picker.replaceChildren();
+      return;
+    }
+    const boxes = hits.map((x) => {
+      const cb = h('input', { type: 'checkbox', value: String(x.slave), checked: true });
+      return h('label', null, cb, ` Slave ${x.slave} (${Number(x.rttMs || 0).toFixed(1)}ms)`);
+    });
+    const scanSelBtn = h('button', {
+      type: 'button',
+      class: 'primary',
+      onclick: async () => {
+        const picked = Array.from(picker.querySelectorAll('input[type=checkbox]:checked'))
+          .map((el) => Number(el.value))
+          .filter((n) => Number.isInteger(n) && n >= 1 && n <= 255);
+        if (!picked.length) {
+          setError('请至少勾选一个已发现的站号');
+          return;
+        }
+        $('rs-auto-slave').checked = false;
+        $('rs-slaves').value = picked.join(', ');
+        syncFormFields();
+        await startSearch(false);
+      },
+    }, '扫描已选站号');
+    const allBtn = h('button', {
+      type: 'button',
+      class: 'ghost',
+      onclick: () => picker.querySelectorAll('input[type=checkbox]').forEach((cb) => { cb.checked = true; }),
+    }, '全选');
+    const noneBtn = h('button', {
+      type: 'button',
+      class: 'ghost',
+      onclick: () => picker.querySelectorAll('input[type=checkbox]').forEach((cb) => { cb.checked = false; }),
+    }, '清空');
+    picker.replaceChildren(
+      h('strong', null, `阶段 1 发现 ${hits.length} 个站号：`),
+      ...boxes,
+      allBtn,
+      noneBtn,
+      scanSelBtn,
+    );
+    picker.hidden = false;
+  }
+
   function renderSummary(brief) {
     const sumEl = $('rs-summary');
-    const slEl = $('rs-slaves-found');
-    if (!sumEl || !slEl) return;
+    if (!sumEl) return;
     if (!brief || !brief.hasSnap || !brief.summary) {
       sumEl.hidden = true;
-      slEl.hidden = true;
+      renderSlavePicker([]);
       return;
     }
     const s = brief.summary;
-    sumEl.replaceChildren(
+    const chips = [
       h('span', { class: 'rs-chip' }, `站号 ${s.slavesScanned || 0}`),
       h('span', { class: 'rs-chip ok' }, `可用 ${s.readableEntries || 0}`),
       h('span', { class: 'rs-chip ok' }, `非 0：${s.nonZeroEntries || 0}`),
       h('span', { class: 'rs-chip' }, `全 0：${s.zeroEntries || 0}`),
       h('span', { class: s.errorSpans ? 'rs-chip err' : 'rs-chip' }, `异常段 ${s.errorSpans || 0}`),
       h('span', { class: 'rs-chip' }, `请求 ${s.requests || 0}`),
-    );
-    sumEl.hidden = false;
-    const hits = brief.slaveHits || [];
-    if (hits.length) {
-      slEl.textContent = '阶段 1 发现站号：' + hits.map((x) => `Slave ${x.slave} (${Number(x.rttMs || 0).toFixed(1)}ms)`).join('、');
-      slEl.hidden = false;
-    } else {
-      slEl.hidden = true;
+    ];
+    if (brief.canResume) {
+      chips.push(h('span', { class: 'rs-chip err' }, '可断点续扫'));
     }
+    sumEl.replaceChildren(...chips);
+    sumEl.hidden = false;
+    renderSlavePicker(brief.slaveHits || []);
   }
 
   function syncFormFields() {
@@ -77,11 +170,89 @@
       .filter((n) => Number.isInteger(n));
   }
 
-  async function fetchResults() {
-    const filter = $('rs-filter').value || 'nonzero';
+  function currentFilterParams() {
+    const qs = new URLSearchParams({ filter: $('rs-filter').value || 'nonzero' });
     const text = $('rs-text').value.trim();
-    const qs = new URLSearchParams({ filter, limit: '500' });
     if (text) qs.set('text', text);
+    const sl = $('rs-filter-slave') ? $('rs-filter-slave').value : '';
+    if (sl) qs.set('slave', sl);
+    const ar = $('rs-filter-area') ? $('rs-filter-area').value : '';
+    if (ar) qs.set('area', ar);
+    const mn = $('rs-min') ? $('rs-min').value.trim() : '';
+    if (mn !== '') qs.set('min', mn);
+    const mx = $('rs-max') ? $('rs-max').value.trim() : '';
+    if (mx !== '') qs.set('max', mx);
+    if (sortBy) qs.set('sort', sortBy);
+    if (sortDir) qs.set('dir', sortDir);
+    return qs;
+  }
+
+  function currentActionPayload() {
+    return {
+      filter: $('rs-filter').value || 'nonzero',
+      text: $('rs-text').value.trim(),
+      slave: $('rs-filter-slave') && $('rs-filter-slave').value ? Number($('rs-filter-slave').value) : 0,
+      area: $('rs-filter-area') ? $('rs-filter-area').value : '',
+      min: $('rs-min') ? $('rs-min').value.trim() : '',
+      max: $('rs-max') ? $('rs-max').value.trim() : '',
+      sort: sortBy,
+      dir: sortDir,
+      keys: Array.from(selectedKeys),
+    };
+  }
+
+  function updateSlaveDropdown(slaves) {
+    const sel = $('rs-filter-slave');
+    if (!sel) return;
+    const prev = sel.value;
+    const opts = [h('option', { value: '' }, '全部站号')];
+    for (const id of slaves || []) {
+      opts.push(h('option', { value: String(id) }, `Slave ${id}`));
+    }
+    sel.replaceChildren(...opts);
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = '';
+    }
+  }
+
+  function updateSelBadge(totalCount) {
+    const el = $('rs-sel-count');
+    if (!el) return;
+    if (selectedKeys.size > 0) {
+      el.textContent = `已选 ${selectedKeys.size} / ${totalCount} 项`;
+    } else {
+      el.textContent = `${totalCount} 项`;
+    }
+  }
+
+  async function fetchDecodePreview(slave, area, offset) {
+    const box = $('rs-decode-box');
+    if (!box) return;
+    try {
+      const qs = new URLSearchParams({ slave: String(slave), area, offset: String(offset) });
+      const data = await api('GET', '/api/regsearch/decode?' + qs.toString());
+      const items = (data && data.items) || [];
+      if (!items.length) {
+        box.hidden = true;
+        return;
+      }
+      box.replaceChildren(
+        h('strong', null, `选中行多类型即时解码预览（零发包）：Slave ${slave} · ${area} · ${data.ref || offset}（偏移 ${offset}）`),
+        h('div', { class: 'rs-decode-grid' },
+          ...items.map((it) => h('div', { class: 'rs-decode-item' }, h('span', { class: 'muted' }, it.label + '：'), it.value)),
+        ),
+      );
+      box.hidden = false;
+    } catch {
+      box.hidden = true;
+    }
+  }
+
+  async function fetchResults() {
+    const qs = currentFilterParams();
+    qs.set('limit', '500');
     const reqID = ++lastFetchID;
     if (fetchCtrl) fetchCtrl.abort();
     fetchCtrl = new AbortController();
@@ -96,6 +267,7 @@
       if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
       if (reqID !== lastFetchID) return;
       lastData = data;
+      updateSlaveDropdown(data.availableSlaves || []);
       renderResults(data);
     } catch (err) {
       if (err && err.name === 'AbortError') return;
@@ -136,34 +308,88 @@
     }
   }
 
+  function makeSortHeader(label, key) {
+    const arrow = sortBy === key ? (sortDir === 'desc' ? ' ↓' : ' ↑') : '';
+    return h('th', {
+      class: 'rs-sort',
+      onclick: () => {
+        if (sortBy === key) {
+          sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          sortBy = key;
+          sortDir = 'asc';
+        }
+        if (lastBrief && lastBrief.hasSnap) fetchResults();
+      },
+    }, label + arrow);
+  }
+
+  function rowKeyOf(kind, item) {
+    if (kind === 'sp') return `sp:${item.slave}:${item.area}:${item.start}:${item.end}`;
+    if (kind === 'c') return `c:${item.slave}:${item.area}:${item.offset}:${item.type || ''}:${item.order || ''}`;
+    return `e:${item.slave}:${item.area}:${item.offset}`;
+  }
+
   function renderResults(data) {
     const box = $('rs-results');
+    const decodeBox = $('rs-decode-box');
     box.replaceChildren();
+    if (decodeBox) decodeBox.hidden = true;
     if (!data || !data.hasSnap) {
+      selectedKeys.clear();
+      updateSelBadge(0);
       box.append(h('p', { class: 'muted' }, '暂无搜索结果。'));
       return;
     }
     const filter = $('rs-filter').value;
     if (filter === 'error') {
       const spans = data.spans || [];
+      const liveKeys = new Set(spans.map((sp) => rowKeyOf('sp', sp)));
+      for (const k of Array.from(selectedKeys)) if (!liveKeys.has(k)) selectedKeys.delete(k);
+      updateSelBadge(spans.length);
       if (!spans.length) {
         box.append(h('p', { class: 'muted' }, '无异常段。'));
         return;
       }
-      const rows = spans.map((sp) =>
-        h('tr', null,
+      const allCb = h('input', {
+        type: 'checkbox',
+        checked: spans.length > 0 && selectedKeys.size === spans.length,
+        onchange: () => {
+          if (allCb.checked) spans.forEach((sp) => selectedKeys.add(rowKeyOf('sp', sp)));
+          else selectedKeys.clear();
+          renderResults(data);
+        },
+      });
+      const rows = spans.map((sp) => {
+        const k = rowKeyOf('sp', sp);
+        const cb = h('input', {
+          type: 'checkbox',
+          checked: selectedKeys.has(k),
+          onchange: (ev) => {
+            ev.stopPropagation();
+            if (cb.checked) selectedKeys.add(k); else selectedKeys.delete(k);
+            updateSelBadge(spans.length);
+          },
+        });
+        return h('tr', null,
+          h('td', null, cb),
           h('td', null, String(sp.slave)),
           h('td', null, sp.areaName || ''),
           h('td', null, sp.refSpan || ''),
           h('td', null, sp.state || ''),
           h('td', null, sp.excCode ? '0x' + sp.excCode.toString(16).toUpperCase().padStart(2, '0') : '—'),
           h('td', null, String(sp.count || 0)),
-        ),
-      );
+        );
+      });
       box.append(h('table', null,
         h('thead', null, h('tr', null,
-          h('th', null, '站号'), h('th', null, '区域'), h('th', null, '区间'),
-          h('th', null, '状态'), h('th', null, '异常码'), h('th', null, '数量'),
+          h('th', null, allCb),
+          makeSortHeader('站号', 'slave'),
+          makeSortHeader('区域', 'area'),
+          makeSortHeader('区间', 'addr'),
+          makeSortHeader('状态', 'note'),
+          makeSortHeader('异常码', 'hex'),
+          makeSortHeader('数量', 'value'),
         )),
         h('tbody', null, rows),
       ));
@@ -173,13 +399,28 @@
     const cands = data.candidates || [];
     const entries = data.entries || [];
     const useCands = cands.length > 0;
-    const list = useCands ? cands : entries;
+    const list = (useCands ? cands : entries).slice(0, 500);
+    const kind = useCands ? 'c' : 'e';
+    const liveKeys = new Set(list.map((it) => rowKeyOf(kind, it)));
+    for (const k of Array.from(selectedKeys)) if (!liveKeys.has(k)) selectedKeys.delete(k);
+    updateSelBadge(list.length);
     if (!list.length) {
       box.append(h('p', { class: 'muted' }, '当前筛选条件下没有匹配项。'));
       return;
     }
 
-    const rows = list.slice(0, 500).map((item) => {
+    const allCb = h('input', {
+      type: 'checkbox',
+      checked: list.length > 0 && selectedKeys.size === list.length,
+      onchange: () => {
+        if (allCb.checked) list.forEach((it) => selectedKeys.add(rowKeyOf(kind, it)));
+        else selectedKeys.clear();
+        renderResults(data);
+      },
+    });
+
+    const rows = list.map((item) => {
+      const k = rowKeyOf(kind, item);
       const type = useCands ? (item.type || 'UINT16') : (item.areaName === '0x' || item.areaName === '1x' ? 'BOOL' : 'UINT16');
       const order = useCands ? (item.order || '') : '';
       const valText = useCands ? (item.valueText || '') : String(item.raw);
@@ -187,12 +428,33 @@
       const note = item.changed
         ? (item.prevValueText ? `变化 (${item.prevValueText}→${valText})` : '变化')
         : (item.batchOnly && item.zero ? '批量全0' : '');
+      const cb = h('input', {
+        type: 'checkbox',
+        checked: selectedKeys.has(k),
+        onclick: (ev) => ev.stopPropagation(),
+        onchange: () => {
+          if (cb.checked) selectedKeys.add(k); else selectedKeys.delete(k);
+          updateSelBadge(list.length);
+        },
+      });
       const btn = h('button', {
         type: 'button',
         class: 'ghost',
-        onclick: () => createReadTable(item.slave, item.areaName, item.offset, type, order, hexText, useCands ? item.scale : 1),
+        onclick: (ev) => {
+          ev.stopPropagation();
+          createReadTable(item.slave, item.areaName, item.offset, type, order, hexText, useCands ? item.scale : 1);
+        },
       }, '新建窗口');
-      return h('tr', null,
+      const tr = h('tr', {
+        class: activeRowKey === k ? 'rs-active' : '',
+        onclick: () => {
+          activeRowKey = k;
+          box.querySelectorAll('tbody tr.rs-active').forEach((el) => el.classList.remove('rs-active'));
+          tr.classList.add('rs-active');
+          fetchDecodePreview(item.slave, item.areaName, item.offset);
+        },
+      },
+        h('td', null, cb),
         h('td', null, String(item.slave)),
         h('td', null, item.areaName || ''),
         h('td', null, item.ref || String(item.offset)),
@@ -202,6 +464,7 @@
         h('td', null, note),
         h('td', null, btn),
       );
+      return tr;
     });
 
     const totalShown = useCands ? (data.totalCandidates || list.length) : (data.totalEntries || list.length);
@@ -210,9 +473,15 @@
     }
     box.append(h('table', null,
       h('thead', null, h('tr', null,
-        h('th', null, '站号'), h('th', null, '区域'), h('th', null, '地址'),
-        h('th', null, '类型'), h('th', null, '值'), h('th', null, 'Hex'),
-        h('th', null, '标记'), h('th', null, '操作'),
+        h('th', null, allCb),
+        makeSortHeader('站号', 'slave'),
+        makeSortHeader('区域', 'area'),
+        makeSortHeader('地址', 'addr'),
+        makeSortHeader('类型', 'type'),
+        makeSortHeader('值', 'value'),
+        makeSortHeader('Hex', 'hex'),
+        makeSortHeader('标记', 'note'),
+        h('th', null, '操作'),
       )),
       h('tbody', null, rows),
     ));
@@ -223,18 +492,54 @@
     const prevID = lastBrief && lastBrief.id;
     lastBrief = brief || null;
     if (!brief) {
-      syncControls(false, false);
+      syncControls(false, false, false);
       return;
     }
-    syncControls(brief.running, brief.hasSnap);
+    syncControls(brief.running, brief.hasSnap, brief.canResume);
     renderSummary(brief);
     if (brief.progress) setStatus(brief.progress);
     setError(brief.error || '');
     if (dlg.open && brief.hasSnap && (!brief.running && (prevRunning || prevID !== brief.id))) {
+      selectedKeys.clear();
       fetchResults();
     }
   };
 
+  async function startSearch(slavesOnly) {
+    setError('');
+    savePrefs();
+    const autoSlave = $('rs-auto-slave').checked;
+    const fromRaw = $('rs-from').value.trim();
+    const toRaw = $('rs-to').value.trim();
+    const tolRaw = $('rs-tol').value.trim();
+    const payload = {
+      autoScanSlaves: slavesOnly ? true : autoSlave,
+      slavesOnly: !!slavesOnly,
+      from: fromRaw === '' ? 1 : Number(fromRaw),
+      to: toRaw === '' ? 247 : Number(toRaw),
+      probeAddress: $('rs-probe-addr') ? $('rs-probe-addr').value.trim() : '',
+      slaves: (slavesOnly || autoSlave) ? [] : parseSlaves($('rs-slaves').value),
+      mode: $('rs-mode').value,
+      range: $('rs-range').value.trim(),
+      strategy: $('rs-strategy').value,
+      areas: $('rs-areas').value.trim() || '3,4',
+      value: $('rs-value').value.trim(),
+      tolerance: tolRaw === '' ? 0 : Number(tolRaw),
+      tryCommonScales: $('rs-scales').checked,
+      hex: $('rs-hex') ? $('rs-hex').value.trim() : '',
+      needle: $('rs-needle').value.trim(),
+      chunkRegs: $('rs-chunk') && $('rs-chunk').value.trim() !== '' ? Number($('rs-chunk').value) : 0,
+      requestDelayMs: $('rs-delay') && $('rs-delay').value.trim() !== '' ? Number($('rs-delay').value) : 0,
+    };
+    try {
+      const brief = await api('POST', '/api/regsearch', payload);
+      window.onRegSearchState(brief);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  loadPrefs();
   $('rs-auto-slave').addEventListener('change', syncFormFields);
   $('rs-mode').addEventListener('change', syncFormFields);
   dlg.querySelectorAll('[data-rs-preset]').forEach((btn) => {
@@ -261,40 +566,45 @@
 
   $('regsearch-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    setError('');
-    const autoSlave = $('rs-auto-slave').checked;
-    const fromRaw = $('rs-from').value.trim();
-    const toRaw = $('rs-to').value.trim();
-    const tolRaw = $('rs-tol').value.trim();
-    const payload = {
-      autoScanSlaves: autoSlave,
-      from: fromRaw === '' ? 1 : Number(fromRaw),
-      to: toRaw === '' ? 247 : Number(toRaw),
-      probeAddress: $('rs-probe-addr') ? $('rs-probe-addr').value.trim() : '',
-      slaves: autoSlave ? [] : parseSlaves($('rs-slaves').value),
-      mode: $('rs-mode').value,
-      range: $('rs-range').value.trim(),
-      strategy: $('rs-strategy').value,
-      areas: $('rs-areas').value.trim() || '3,4',
-      value: $('rs-value').value.trim(),
-      tolerance: tolRaw === '' ? 0 : Number(tolRaw),
-      tryCommonScales: $('rs-scales').checked,
-      hex: $('rs-hex') ? $('rs-hex').value.trim() : '',
-      needle: $('rs-needle').value.trim(),
-      chunkRegs: $('rs-chunk') && $('rs-chunk').value.trim() !== '' ? Number($('rs-chunk').value) : 0,
-      requestDelayMs: $('rs-delay') && $('rs-delay').value.trim() !== '' ? Number($('rs-delay').value) : 0,
-    };
-    try {
-      const brief = await api('POST', '/api/regsearch', payload);
-      window.onRegSearchState(brief);
-    } catch (err) {
-      setError(err.message);
-    }
+    await startSearch(false);
   });
+
+  if ($('rs-scan-slaves')) {
+    $('rs-scan-slaves').addEventListener('click', async () => {
+      await startSearch(true);
+    });
+  }
 
   $('rs-stop').addEventListener('click', async () => {
     try { await api('POST', '/api/regsearch/stop', {}); } catch (err) { setError(err.message); }
   });
+
+  if ($('rs-resume')) {
+    $('rs-resume').addEventListener('click', async () => {
+      setError('');
+      try {
+        const brief = await api('POST', '/api/regsearch/resume', {});
+        window.onRegSearchState(brief);
+      } catch (err) {
+        setError(err.message);
+      }
+    });
+  }
+
+  if ($('rs-quick-changed')) {
+    $('rs-quick-changed').addEventListener('click', async () => {
+      setError('');
+      try {
+        const brief = await api('POST', '/api/regsearch/refine', {
+          filter: $('rs-filter').value || 'nonzero',
+          delta: 'changed',
+        });
+        window.onRegSearchState(brief);
+      } catch (err) {
+        setError(err.message);
+      }
+    });
+  }
 
   $('rs-refine').addEventListener('click', async () => {
     setError('');
@@ -312,42 +622,65 @@
     }
   });
 
-  $('rs-filter').addEventListener('change', () => { if (lastBrief && lastBrief.hasSnap) fetchResults(); });
-  $('rs-text').addEventListener('input', () => {
+  const scheduleFetch = () => {
     if (!lastBrief || !lastBrief.hasSnap) return;
     clearTimeout(filterTimer);
     filterTimer = setTimeout(fetchResults, 150);
-  });
+  };
+  $('rs-filter').addEventListener('change', () => { if (lastBrief && lastBrief.hasSnap) fetchResults(); });
+  if ($('rs-filter-slave')) $('rs-filter-slave').addEventListener('change', () => { if (lastBrief && lastBrief.hasSnap) fetchResults(); });
+  if ($('rs-filter-area')) $('rs-filter-area').addEventListener('change', () => { if (lastBrief && lastBrief.hasSnap) fetchResults(); });
+  if ($('rs-min')) $('rs-min').addEventListener('input', scheduleFetch);
+  if ($('rs-max')) $('rs-max').addEventListener('input', scheduleFetch);
+  $('rs-text').addEventListener('input', scheduleFetch);
 
-  function exportUrl(format) {
-    const qs = new URLSearchParams({ format, filter: $('rs-filter').value || 'nonzero' });
-    const text = $('rs-text').value.trim();
-    if (text) qs.set('text', text);
-    return '/api/regsearch/export?' + qs.toString();
-  }
-
-  $('rs-csv').addEventListener('click', () => {
-    window.location.href = exportUrl('csv');
-  });
-
-  if ($('rs-md')) {
-    $('rs-md').addEventListener('click', () => {
-      window.location.href = exportUrl('md');
+  if ($('rs-batch-tables')) {
+    $('rs-batch-tables').addEventListener('click', async () => {
+      setError('');
+      try {
+        const res = await api('POST', '/api/regsearch/batch-tables', currentActionPayload());
+        setStatus(`已按连续可读区间批量新建 ${res.created || 0} 个读取表` + (res.skipped ? `（跳过 ${res.skipped} 个）` : ''));
+      } catch (err) {
+        setError(err.message);
+      }
     });
   }
 
-  $('rs-json').addEventListener('click', () => {
-    window.location.href = '/api/regsearch/export?format=json';
-  });
+  if ($('rs-import-points')) {
+    $('rs-import-points').addEventListener('click', async () => {
+      setError('');
+      try {
+        const res = await api('POST', '/api/regsearch/import-points', currentActionPayload());
+        setStatus(`已导入点表：共 ${res.points || 0} 个测点，生成 ${res.tables || 0} 个读取表（Slave ${res.slave || 1}）`);
+      } catch (err) {
+        setError(err.message);
+      }
+    });
+  }
+
+  function exportUrl(format) {
+    const qs = currentFilterParams();
+    qs.set('format', format);
+    if (selectedKeys.size > 0 && selectedKeys.size <= 200) {
+      qs.set('keys', Array.from(selectedKeys).join(','));
+    }
+    return '/api/regsearch/export?' + qs.toString();
+  }
+
+  $('rs-csv').addEventListener('click', () => { window.location.href = exportUrl('csv'); });
+  if ($('rs-md')) $('rs-md').addEventListener('click', () => { window.location.href = exportUrl('md'); });
+  $('rs-json').addEventListener('click', () => { window.location.href = '/api/regsearch/export?format=json'; });
 
   if ($('rs-copy')) {
     $('rs-copy').addEventListener('click', async () => {
       if (!lastData || !lastData.hasSnap) return;
       const filter = $('rs-filter').value || 'nonzero';
       const lines = [];
+      const hasSel = selectedKeys.size > 0;
       if (filter === 'error') {
         lines.push('站号\t区域\t区间\t数量\t状态\t异常码');
         for (const sp of lastData.spans || []) {
+          if (hasSel && !selectedKeys.has(rowKeyOf('sp', sp))) continue;
           const exc = sp.excCode ? '0x' + sp.excCode.toString(16).toUpperCase().padStart(2, '0') : '';
           lines.push([sp.slave, sp.areaName || '', sp.refSpan || '', sp.count || 0, sp.state || '', exc].join('\t'));
         }
@@ -355,9 +688,11 @@
         const cands = lastData.candidates || [];
         const entries = lastData.entries || [];
         const useCands = cands.length > 0;
+        const kind = useCands ? 'c' : 'e';
         const list = useCands ? cands : entries;
         lines.push('站号\t区域\t地址\t类型\t值\tHex');
         for (const item of list) {
+          if (hasSel && !selectedKeys.has(rowKeyOf(kind, item))) continue;
           const typ = useCands ? ((item.type || 'UINT16') + (item.order ? ' ' + item.order : '')) : (item.areaName === '0x' || item.areaName === '1x' ? 'BOOL' : 'UINT16');
           const val = useCands ? (item.valueText || '') : String(item.raw);
           const hex = useCands ? (item.hex || '') : Number(item.raw || 0).toString(16).toUpperCase().padStart(4, '0');

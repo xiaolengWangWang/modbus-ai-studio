@@ -578,15 +578,26 @@ dialog h3 { font-size: 18px; }
 #regsearch-dialog .rs-adv { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; background: var(--head); }
 #regsearch-dialog .rs-adv summary { cursor: pointer; font-weight: 600; font-size: 12.5px; color: var(--text); }
 #regsearch-dialog .rs-adv[open] summary { margin-bottom: 8px; }
-#regsearch-dialog .rs-presets > :last-child, #regsearch-dialog .rs-export-bar > :last-child { margin-left: 0; }
+#regsearch-dialog .rs-presets > :last-child, #regsearch-dialog .rs-export-bar > :last-child, #regsearch-dialog .rs-filter-bar > :last-child { margin-left: 0; }
+#regsearch-dialog .rs-num { width: 88px; }
 #regsearch-dialog .rs-summary { display: flex; flex-wrap: wrap; gap: 6px; }
 #regsearch-dialog .rs-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--head); border: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
 #regsearch-dialog .rs-chip.ok { border-color: var(--ok); color: var(--ok); }
 #regsearch-dialog .rs-chip.err { border-color: var(--err); color: var(--err); }
+#regsearch-dialog .rs-slave-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--head); font-size: 12.5px; }
+#regsearch-dialog .rs-slave-picker label { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+#regsearch-dialog .rs-slave-picker input[type=checkbox] { width: auto; }
+#regsearch-dialog th.rs-sort { cursor: pointer; user-select: none; }
+#regsearch-dialog th.rs-sort:hover { color: var(--accent); }
+#regsearch-dialog tbody tr.rs-active { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+#regsearch-dialog .rs-decode-box { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: var(--head); font-size: 12.5px; display: grid; gap: 6px; min-width: 0; }
+#regsearch-dialog .rs-decode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 4px 12px; font-variant-numeric: tabular-nums; }
+#regsearch-dialog .rs-decode-item { overflow-wrap: anywhere; }
 @media (max-width: 520px) {
   #regsearch-dialog > header, #regsearch-dialog .field-body { padding: 10px; }
   #regsearch-dialog .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #regsearch-dialog .fields label { min-width: 0; }
+  #regsearch-dialog .rs-num { flex: 1 1 76px; width: auto; }
   #regsearch-dialog .field-bar { gap: 6px; }
   #regsearch-dialog .field-bar > :last-child { margin-left: 0; }
 }

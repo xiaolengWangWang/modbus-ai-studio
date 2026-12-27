@@ -73,7 +73,7 @@ func uiDo(fn func()) {
 
 // Workspace 是一个主窗口：一条连接、若干读取窗口、通信报文和解析面板。
 type Workspace struct {
-	Version string
+	Version        string
 	packetFontSize int // captured when the workspace opens
 
 	app           fyne.App
@@ -83,24 +83,24 @@ type Workspace struct {
 	lastSnapshot  string
 	snapshotError string
 
-	proto         *widget.Select
-	targetIP      *widget.Entry
-	targetPort    *widget.Entry
-	useSim        *widget.Check
-	port          *widget.Select
-	baud          *widget.SelectEntry
-	frameFmt      *widget.Select // 数据位、校验位、停止位，例如 8N1
-	timeoutE      *widget.Entry
-	connBtn       *widget.Button
-	connState     *widget.Label
-	connBar       *connectionBar
-	detectBn      *widget.Button
-	tcpBox        *fyne.Container
-	serBox        *fyne.Container
-	bar           *fyne.Container
-	pauseAllBtn   *widget.Button
-	readOnlyCheck *widget.Check
-	strictUnitID bool // applies to the next logical TCP connection
+	proto          *widget.Select
+	targetIP       *widget.Entry
+	targetPort     *widget.Entry
+	useSim         *widget.Check
+	port           *widget.Select
+	baud           *widget.SelectEntry
+	frameFmt       *widget.Select // 数据位、校验位、停止位，例如 8N1
+	timeoutE       *widget.Entry
+	connBtn        *widget.Button
+	connState      *widget.Label
+	connBar        *connectionBar
+	detectBn       *widget.Button
+	tcpBox         *fyne.Container
+	serBox         *fyne.Container
+	bar            *fyne.Container
+	pauseAllBtn    *widget.Button
+	readOnlyCheck  *widget.Check
+	strictUnitID   bool // applies to the next logical TCP connection
 	strictUnitItem *fyne.MenuItem
 
 	session      *session
@@ -110,59 +110,60 @@ type Workspace struct {
 	scanRunning  bool   // 正在搜索站号，读取窗口显示“搜索站号中”
 	// pollGate 读取窗口每次读取拿读锁；搜索站号拿写锁：等在途的读取结束、不再发新的，
 	// 不能直接取消在途的读取，设备照样会回，迟到的应答会撞上搜索的请求
-	pollGate      sync.RWMutex
-	probeCancel   context.CancelFunc
-	importTask    *pointImportTask
-	importPreview bool
-	workspaceBusy bool                     // 正在后台打开或保存工作区文件，同一时刻只做一件
-	probeLog      atomic.Pointer[probeLog] // 正在进行的检测，收发回调把原始帧记进去
-	recID         atomic.Int64             // 正在记录的会话 ID，收发回调里读；0 表示不记录
-	points        pointTable               // 本窗口的点表，初始为空
-	readOnly      bool                     // 只读模式，禁止一切写入（readonly.go）
-	roItem        *fyne.MenuItem
-	autoUpdItem   *fyne.MenuItem // “帮助 → 自动检查更新”，勾选状态随设置变化
-	updates       updateState
-	detailsItem   *fyne.MenuItem // “视图 → 通信报文与解析面板”
-	detailsToggle *widget.Button // always accessible, including when collapsed
-	path          string         // 工作区文件，未保存时为空
-	timeout       time.Duration
-	windows       []*readWindow
-	cur           *readWindow // 当前读取窗口（tiles.go 的 current），读取窗口的快捷键作用于它
-	nextWin       int
-	tiles         *fyne.Container // 读取窗口区：没有窗口时是新建提示，有窗口时是多文档区域
-	mdi           *mdi            // 读取窗口的多文档区域（Modbus Poll 的 MDI，mdi.go）
-	winMenu       *fyne.Menu      // “窗口”菜单，列出读取窗口
+	pollGate       sync.RWMutex
+	probeCancel    context.CancelFunc
+	importTask     *pointImportTask
+	importPreview  bool
+	workspaceBusy  bool                     // 正在后台打开或保存工作区文件，同一时刻只做一件
+	probeLog       atomic.Pointer[probeLog] // 正在进行的检测，收发回调把原始帧记进去
+	recID          atomic.Int64             // 正在记录的会话 ID，收发回调里读；0 表示不记录
+	points         pointTable               // 本窗口的点表，初始为空
+	readOnly       bool                     // 只读模式，禁止一切写入（readonly.go）
+	roItem         *fyne.MenuItem
+	autoUpdItem    *fyne.MenuItem // “帮助 → 自动检查更新”，勾选状态随设置变化
+	updates        updateState
+	detailsItem    *fyne.MenuItem // “视图 → 通信报文与解析面板”
+	detailsToggle  *widget.Button // always accessible, including when collapsed
+	path           string         // 工作区文件，未保存时为空
+	timeout        time.Duration
+	windows        []*readWindow
+	cur            *readWindow // 当前读取窗口（tiles.go 的 current），读取窗口的快捷键作用于它
+	nextWin        int
+	tiles          *fyne.Container // 读取窗口区：没有窗口时是新建提示，有窗口时是多文档区域
+	mdi            *mdi            // 读取窗口的多文档区域（Modbus Poll 的 MDI，mdi.go）
+	winMenu        *fyne.Menu      // “窗口”菜单，列出读取窗口
 	traffic        *trafficPanel
 	controlTraffic *trafficPanel
 	controlTab     *container.TabItem
-	inspect       *inspector
-	log           *faultLog
-	probePanel    *registerProbePanel
-	diagStore     *diag.SnapshotStore
-	diagPanel     *DiagnosticWorkbenchPanel
-	highlight     *ChangeHighlightAdapter
-	presets       *LayoutPresetController
-	tabs          *container.AppTabs // 通信报文 / 日志 / 检测寄存器 / 诊断台
-	mainSplit     *container.Split
-	detailsSplit  *container.Split
-	logTab        *container.TabItem
-	probeTab      *container.TabItem
-	diagTab       *container.TabItem
-	ring          packetRing // 最近的收发，出错时取出原始报文记进日志
-	status        *widget.Label
-	stats         stats
-	evidence      diagnose.Evidence
-	tools         []fyne.Window // 自定义请求等工具窗口，主窗口关闭时一起关闭
-	trendWin      fyne.Window // live or offline trend viewer, one per workspace
-	trendRefresh  func() // UI thread only
-	historyWin    fyne.Window   // 打开着的历史报文窗口，只开一个
-	requestWin    fyne.Window   // 打开着的自定义请求窗口，只开一个
-	typeTool      *typeTool     // 打开着的功能码 / 数据类型 / 字节序调试窗口，只开一个
-	ai            *aiTool
-	done          chan struct{}
-	closed        bool
-	trayHidden    bool
-	initialSize   fyne.Size
+	inspect        *inspector
+	log            *faultLog
+	probePanel     *registerProbePanel
+	diagStore      *diag.SnapshotStore
+	diagPanel      *DiagnosticWorkbenchPanel
+	highlight      *ChangeHighlightAdapter
+	presets        *LayoutPresetController
+	tabs           *container.AppTabs // 通信报文 / 日志 / 检测寄存器 / 诊断台
+	mainSplit      *container.Split
+	detailsSplit   *container.Split
+	logTab         *container.TabItem
+	probeTab       *container.TabItem
+	diagTab        *container.TabItem
+	ring           packetRing // 最近的收发，出错时取出原始报文记进日志
+	status         *widget.Label
+	stats          stats
+	evidence       diagnose.Evidence
+	tools          []fyne.Window  // 自定义请求等工具窗口，主窗口关闭时一起关闭
+	trendWin       fyne.Window    // live or offline trend viewer, one per workspace
+	trendRefresh   func()         // UI thread only
+	historyWin     fyne.Window    // 打开着的历史报文窗口，只开一个
+	requestWin     fyne.Window    // 打开着的自定义请求窗口，只开一个
+	typeTool       *typeTool      // 打开着的功能码 / 数据类型 / 字节序调试窗口，只开一个
+	regSearch      *regSearchTool // 打开着的搜索站号与寄存器独立窗口，只开一个
+	ai             *aiTool
+	done           chan struct{}
+	closed         bool
+	trayHidden     bool
+	initialSize    fyne.Size
 }
 
 // Open 新建一个主窗口并显示。主窗口初始为空：没有读取窗口，也不自动连接。
@@ -251,7 +252,9 @@ func (ws *Workspace) tick() {
 				ws.pollUpdates(now)
 				if !ws.trayHidden {
 					ws.refreshStatus()
-					if ws.trendRefresh != nil { ws.trendRefresh() }
+					if ws.trendRefresh != nil {
+						ws.trendRefresh()
+					}
 				}
 			}
 			if ws.trayHidden {
@@ -584,7 +587,7 @@ func (ws *Workspace) setMenu() {
 			key(item("自定义请求…", ws.openRequestTool), fyne.KeyR, false),
 			key(item("功能码 / 数据类型 / 字节序调试…", func() { ws.openTypeTool(ws.current()) }), fyne.KeyB, false),
 			item("搜索站号…", modal(ws.scanSlavesDialog)),
-			item("搜索站号与寄存器…", modal(func() { ws.openRegSearchDialog() })),
+			item("搜索站号与寄存器…", func() { ws.openRegSearchDialog() }),
 			item("读取诊断计数器…", modal(ws.diagCountersDialog)),
 			item("检测寄存器", ws.openRegisterProbe),
 			item("检测结果对比…", modal(ws.openProbeCompare)),

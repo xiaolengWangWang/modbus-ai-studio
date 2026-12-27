@@ -43,22 +43,22 @@ type Options struct {
 
 // Server 是 Web 服务。用 Handler 提供 HTTP，退出前调用 Close。
 type Server struct {
-	opts           Options
-	auth           *auth
-	hub            hub
-	dev            *device
-	packets        packetRing
-	logs           logRing
-	dirty          atomic.Bool // 状态有变化，下一次推送时发给浏览器
-	downloadSem    chan struct{}
+	opts        Options
+	auth        *auth
+	hub         hub
+	dev         *device
+	packets     packetRing
+	logs        logRing
+	dirty       atomic.Bool // 状态有变化，下一次推送时发给浏览器
+	downloadSem chan struct{}
 
-	mu      sync.Mutex
+	mu       sync.Mutex
 	tableMut sync.Mutex // serialize table lifecycle mutations and shutdown
-	tables  []*table
-	tableID int
-	probe   *probeJob // 最近一次检测寄存器（进行中或已结束）
-	probeID int
-	scan    *scanJob // 最近一次搜索站号（进行中或已结束）
+	tables   []*table
+	tableID  int
+	probe    *probeJob // 最近一次检测寄存器（进行中或已结束）
+	probeID  int
+	scan     *scanJob // 最近一次搜索站号（进行中或已结束）
 	// pollGate 读取表每次读取拿读锁；搜索站号/寄存器拿写锁：等在途的读取结束、不再发新的，免得搜索的请求排在它们后面
 	pollGate    sync.RWMutex
 	scanID      int
@@ -136,10 +136,14 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/slavescan", s.handleScan)
 	api("POST /api/slavescan/stop", s.handleScanStop)
 	api("POST /api/regsearch", s.handleRegSearch)
+	api("POST /api/regsearch/resume", s.handleRegSearchResume)
 	api("POST /api/regsearch/refine", s.handleRegSearchRefine)
 	api("POST /api/regsearch/stop", s.handleRegSearchStop)
 	api("GET /api/regsearch/results", s.handleRegSearchResults)
+	api("GET /api/regsearch/decode", s.handleRegSearchDecode)
 	api("GET /api/regsearch/export", s.handleRegSearchExport)
+	api("POST /api/regsearch/batch-tables", s.handleRegSearchBatchTables)
+	api("POST /api/regsearch/import-points", s.handleRegSearchImportPoints)
 	api("GET /api/serial-ports", s.handleSerialPorts)
 	api("GET /api/records", s.handleRecords)
 	api("GET /api/records/{name}", s.handleDownload)

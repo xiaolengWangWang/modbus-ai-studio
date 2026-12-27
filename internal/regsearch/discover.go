@@ -11,8 +11,11 @@ import (
 )
 
 // DiscoverSpec orchestrates Stage 1 (Slave ID scan) followed by Stage 2 (Register search).
+// When SlavesOnly is true, Discover executes only Stage 1 so the caller can let the user
+// pick target Slave IDs before launching Stage 2.
 type DiscoverSpec struct {
 	AutoScanSlaves bool
+	SlavesOnly     bool
 	FromSlave      int
 	ToSlave        int
 	SlaveTimeout   time.Duration
@@ -44,7 +47,7 @@ func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Pr
 	searchSpec := spec.Search
 	stage1Reqs := 0
 
-	if spec.AutoScanSlaves {
+	if spec.AutoScanSlaves || spec.SlavesOnly {
 		from, to := spec.FromSlave, spec.ToSlave
 		if from == 0 && to == 0 {
 			from, to = 1, 247
@@ -101,7 +104,7 @@ func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Pr
 				Summary:    Summary{Requests: stage1Reqs, Strategy: searchSpec.Strategy},
 			}, err
 		}
-		if res.Canceled || len(searchSpec.Slaves) == 0 {
+		if spec.SlavesOnly || res.Canceled || len(searchSpec.Slaves) == 0 {
 			return Snapshot{
 				Version:    SnapshotVersion,
 				CreatedAt:  time.Now().UTC(),
