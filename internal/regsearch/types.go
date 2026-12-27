@@ -7,6 +7,7 @@ package regsearch
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/slavescan"
 )
 
 const (
@@ -258,8 +260,17 @@ func (q *Query) Normalize() error {
 	if q.Kind == QueryString && strings.TrimSpace(q.Needle) == "" {
 		return errors.New("字符串搜索关键词不能为空")
 	}
-	if q.Kind == QueryHex && strings.TrimSpace(q.Hex) == "" {
-		return errors.New("十六进制搜索内容不能为空")
+	if q.Kind == QueryHex {
+		cleaned := strings.NewReplacer(" ", "", "\t", "", "0x", "", "0X", "", "-", "", ":", "").Replace(strings.TrimSpace(q.Hex))
+		if cleaned == "" {
+			return errors.New("十六进制搜索内容不能为空")
+		}
+		if len(cleaned)%2 != 0 {
+			return errors.New("十六进制搜索内容长度必须为偶数个字符")
+		}
+		if _, err := hex.DecodeString(cleaned); err != nil {
+			return fmt.Errorf("十六进制搜索内容无效：%w", err)
+		}
 	}
 	return nil
 }
@@ -279,7 +290,17 @@ type SearchSpec struct {
 }
 
 func (s *SearchSpec) Normalize() error {
-	if len(s.Slaves) == 0 {
+	return s.normalize(true)
+}
+
+// ValidateForDiscover checks Stage 2 search parameters upfront (allowing empty Slaves when autoSlaves is true).
+func (s *SearchSpec) ValidateForDiscover(autoSlaves bool) error {
+	cp := *s
+	return cp.normalize(!autoSlaves)
+}
+
+func (s *SearchSpec) normalize(requireSlaves bool) error {
+	if requireSlaves && len(s.Slaves) == 0 {
 		return errors.New("至少指定一个站号（1–255）")
 	}
 	dedupSlaves := make([]byte, 0, len(s.Slaves))
@@ -348,6 +369,58 @@ func (s *SearchSpec) Normalize() error {
 	}
 	if s.MaxCandidates <= 0 {
 		s.MaxCandidates = DefaultMaxCandidates
+	}
+	return nil
+}
+
+// Validate checks Stage 1 and Stage 2 parameters upfront before sending any bus requests.
+func (d DiscoverSpec) Validate() error {
+	if d.AutoScanSlaves {
+		from, to := d.FromSlave, d.ToSlave
+		if from == 0 && to == 0 {
+			from, to = 1, 247
+		}
+		toTimeout := d.SlaveTimeout
+		if toTimeout == 0 {
+			toTimeout = 200 * time.Millisecond
+		}
+		if err := slavescan.Validate(from, to, toTimeout); err != nil {
+			return err
+		}
+	}
+	return d.Search.ValidateForDiscover(d.AutoScanSlaves)
+}
+
+// CandidateWordWidth returns the number of 16-bit registers occupied by a Candidate (at least 1).
+func CandidateWordWidth(c Candidate) int {
+	if c.Type == modbus.DataType("STRING") || c.Type == modbus.DataType("HEX") {
+		if n := len(strings.Fields(c.Hex)); n > 0 {
+			return n
+		}
+		return 1
+	}
+	if w := c.Type.Registers(); w > 0 {
+		return w
+	}
+	return 1
+}
+
+// ValidateRefineSpec validates Refine parameters upfront before connecting or overwriting snapshots.
+func ValidateRefineSpec(spec RefineSpec) error {
+	delta := spec.Delta
+	if delta == "" {
+		delta = DeltaChanged
+	}
+	switch delta {
+	case DeltaAny, DeltaEq, DeltaChanged, DeltaUnchanged, DeltaInc, DeltaDec:
+	default:
+		return fmt.Errorf("不支持的二次筛选条件 %q", spec.Delta)
+	}
+	if math.IsNaN(spec.Target) || math.IsInf(spec.Target, 0) {
+		return errors.New("二次筛选目标值应为有限数字")
+	}
+	if math.IsNaN(spec.Tolerance) || math.IsInf(spec.Tolerance, 0) || spec.Tolerance < 0 {
+		return errors.New("二次筛选容差应为非负有限数字")
 	}
 	return nil
 }

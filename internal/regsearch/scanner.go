@@ -37,13 +37,13 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 		Summary:    Summary{Strategy: spec.Strategy},
 	}
 
-	totalUnits := 0
+	perSlaveUnits := 0
 	for _, a := range spec.Areas {
 		for _, r := range spec.rangesForArea(a) {
-			totalUnits += r.Count
+			perSlaveUnits += r.Count
 		}
 	}
-	totalUnits *= len(spec.Slaves)
+	totalUnits := perSlaveUnits * len(spec.Slaves)
 	doneUnits := 0
 
 	emit := func(slave byte, area modbus.Area, off uint32, note string) {
@@ -75,6 +75,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 		}
 		if !resumeReached {
 			if slave != spec.Resume.Slave {
+				doneUnits += perSlaveUnits
 				continue
 			}
 		}
@@ -91,8 +92,12 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 			if slaveAborted {
 				break
 			}
+			ranges := spec.rangesForArea(area)
 			if !resumeReached {
 				if area != spec.Resume.Area {
+					for _, r := range ranges {
+						doneUnits += r.Count
+					}
 					continue
 				}
 			}
@@ -101,7 +106,6 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 			if isBitArea(area) {
 				chunk = uint32(DefaultChunkBits)
 			}
-			ranges := spec.rangesForArea(area)
 			areaPruned := false
 
 			for _, rng := range ranges {
@@ -334,6 +338,11 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 				if connErr != nil {
 					break
 				}
+			}
+			// If resuming at the exact end of the final range in Resume.Area, mark reached
+			// so subsequent areas and slaves are scanned instead of skipped.
+			if !resumeReached && slave == spec.Resume.Slave && area == spec.Resume.Area {
+				resumeReached = true
 			}
 			if connErr != nil {
 				break
@@ -657,16 +666,8 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 	if spec.Delta == "" {
 		spec.Delta = DeltaChanged
 	}
-	switch spec.Delta {
-	case DeltaAny, DeltaEq, DeltaChanged, DeltaUnchanged, DeltaInc, DeltaDec:
-	default:
-		return Snapshot{}, fmt.Errorf("不支持的二次筛选条件 %q", spec.Delta)
-	}
-	if math.IsNaN(spec.Target) || math.IsInf(spec.Target, 0) {
-		return Snapshot{}, errors.New("二次筛选目标值应为有限数字")
-	}
-	if math.IsNaN(spec.Tolerance) || math.IsInf(spec.Tolerance, 0) || spec.Tolerance < 0 {
-		return Snapshot{}, errors.New("二次筛选容差应为非负有限数字")
+	if err := ValidateRefineSpec(spec); err != nil {
+		return Snapshot{}, err
 	}
 
 	filter := spec.Filter
@@ -704,7 +705,7 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 		}
 	}
 	for _, cand := range view.Candidates {
-		w := candidateWordWidth(cand)
+		w := CandidateWordWidth(cand)
 		for k := 0; k < w && int(cand.Offset)+k < 65536; k++ {
 			addOff(cand.Slave, cand.Area, cand.Offset+uint16(k))
 		}
@@ -865,7 +866,7 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 			continue
 		}
 
-		w := candidateWordWidth(old)
+		w := CandidateWordWidth(old)
 		regs := make([]uint16, w)
 		complete := true
 		allZero := true
@@ -915,27 +916,50 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 			if spec.Delta == DeltaEq {
 				updated.Delta = math.Abs(scaled - spec.Target)
 			}
-		} else {
-			newText := updated.Hex
-			if !matchDelta(0, 0, old.Hex, newText, false, spec) {
+		} else if old.Type == modbus.DataType("STRING") {
+			newText := decodeStringRegs(regs, old.Order)
+			if !matchDelta(0, 0, old.ValueText, newText, false, spec) {
 				continue
 			}
 			updated.ValueText = newText
-			updated.Changed = newText != old.Hex
+			updated.Changed = newText != old.ValueText
+		} else {
+			newHexCompact := strings.ReplaceAll(updated.Hex, " ", "")
+			if !matchDelta(0, 0, old.Hex, updated.Hex, false, spec) {
+				continue
+			}
+			updated.ValueText = newHexCompact
+			updated.Changed = updated.Hex != old.Hex
 		}
 		out.Candidates = append(out.Candidates, updated)
 	}
 
-	// Keep Entries aligned with Delta when no numeric/candidate query restricted them.
+	// Keep Entries aligned with surviving candidates (so multi-word types and chained Refines
+	// retain all backing words) and with Delta on raw QueryAny scans.
+	candEntryKeys := make(map[entryKey]struct{}, len(out.Candidates))
+	for _, c := range out.Candidates {
+		w := CandidateWordWidth(c)
+		for k := 0; k < w && int(c.Offset)+k < 65536; k++ {
+			candEntryKeys[entryKey{c.Slave, c.Area, c.Offset + uint16(k)}] = struct{}{}
+		}
+	}
+	rawOnly := prev.Spec.Query.Kind == "" || prev.Spec.Query.Kind == QueryAny
 	filteredEntries := make([]RegisterEntry, 0, len(out.Entries))
 	nonZero, zero := 0, 0
 	for _, e := range out.Entries {
-		prevVal := float64(e.Raw)
-		if e.PrevRaw != nil {
-			prevVal = float64(*e.PrevRaw)
-		}
-		if !matchDelta(prevVal, float64(e.Raw), fmt.Sprintf("%g", prevVal), fmt.Sprintf("%d", e.Raw), true, spec) {
-			continue
+		k := entryKey{e.Slave, e.Area, e.Offset}
+		_, keptByCand := candEntryKeys[k]
+		if !keptByCand {
+			if !rawOnly {
+				continue
+			}
+			prevVal := float64(e.Raw)
+			if e.PrevRaw != nil {
+				prevVal = float64(*e.PrevRaw)
+			}
+			if !matchDelta(prevVal, float64(e.Raw), fmt.Sprintf("%g", prevVal), fmt.Sprintf("%d", e.Raw), true, spec) {
+				continue
+			}
 		}
 		filteredEntries = append(filteredEntries, e)
 		if e.Zero {
@@ -997,19 +1021,6 @@ func recordRefineEntry(out *Snapshot, prevMap map[entryKey]RegisterEntry, newMap
 	}
 	out.Summary.ReadableEntries++
 	appendSpan(out, slave, area, uint32(off), uint32(off)+1, SpanReadable, 0, boolInt(raw != 0), boolInt(raw == 0))
-}
-
-func candidateWordWidth(c Candidate) int {
-	if c.Type == modbus.DataType("STRING") || c.Type == modbus.DataType("HEX") {
-		if n := len(strings.Fields(c.Hex)); n > 0 {
-			return n
-		}
-		return 1
-	}
-	if w := c.Type.Registers(); w > 0 {
-		return w
-	}
-	return 1
 }
 
 func boolInt(b bool) int {

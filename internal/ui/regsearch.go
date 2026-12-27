@@ -33,6 +33,10 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	if ws.rejectWhileProbing("搜索寄存器") {
 		return
 	}
+	if ws.scanRunning {
+		dialog.ShowError(errors.New("正在执行站号或寄存器搜索，请等待结束或先停止"), ws.win)
+		return
+	}
 
 	stageMode := widget.NewSelect([]string{"先搜站号再搜寄存器", "直接搜索指定站号"}, nil)
 	fromEntry := intEntry(1)
@@ -59,6 +63,31 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	rangeEntry.SetPlaceHolder("如 40001:200, 41001:100 或 0-1999")
 	strategySel := widget.NewSelect([]string{"快速跃迁（推荐）", "精确全量（不漏点）"}, nil)
 	strategySel.SetSelected("快速跃迁（推荐）")
+
+	syncFields := func() {
+		direct := stageMode.Selected == "直接搜索指定站号"
+		if direct {
+			fromEntry.Disable()
+			toEntry.Disable()
+			slaveTmoEntry.Disable()
+			slavesEntry.Enable()
+		} else {
+			fromEntry.Enable()
+			toEntry.Enable()
+			slaveTmoEntry.Enable()
+			slavesEntry.Disable()
+		}
+		if rangeMode.Selected == "全量搜索 (0–65535)" {
+			rangeEntry.Disable()
+			strategySel.Enable()
+		} else {
+			rangeEntry.Enable()
+			strategySel.Disable()
+		}
+	}
+	stageMode.OnChanged = func(string) { syncFields() }
+	rangeMode.OnChanged = func(string) { syncFields() }
+	syncFields()
 
 	chkFC03 := widget.NewCheck("FC03 保持(4x)", nil)
 	chkFC03.SetChecked(true)
@@ -232,7 +261,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			return
 		}
 		s := ws.session
-		if s == nil {
+		if s == nil || s.client == nil {
 			dialog.ShowError(errors.New("请先连接设备后再在线搜索"), ws.win)
 			return
 		}
@@ -322,6 +351,10 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			dspec.ToSlave = to
 			dspec.SlaveTimeout = stmo
 		}
+		if err := dspec.Validate(); err != nil {
+			dialog.ShowError(err, ws.win)
+			return
+		}
 
 		ctx, cancel := context.WithCancel(s.ctx)
 		cancelRun = cancel
@@ -335,19 +368,27 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 
 		go func() {
 			ws.pollGate.Lock()
-			defer ws.pollGate.Unlock()
-			res, err := regsearch.Discover(ctx, s.client, dspec, func(p regsearch.Progress) {
-				uiDo(func() {
-					if closed || ws.closed {
-						return
-					}
-					if p.TotalUnits > 0 {
-						prog.SetValue(float64(p.DoneUnits) / float64(p.TotalUnits))
-					}
-					statusLabel.SetText(fmt.Sprintf("[%s] Slave %d 偏移 %d · 可用 %d（非0 %d）· 请求 %d %s",
-						p.Stage, p.Slave, p.Offset, p.Hits, p.NonZero, p.Requests, p.Note))
+			var (
+				res regsearch.Snapshot
+				err error
+				ran bool
+			)
+			if ctx.Err() == nil {
+				ran = true
+				res, err = regsearch.Discover(ctx, s.client, dspec, func(p regsearch.Progress) {
+					uiDo(func() {
+						if closed || ws.closed {
+							return
+						}
+						if p.TotalUnits > 0 {
+							prog.SetValue(float64(p.DoneUnits) / float64(p.TotalUnits))
+						}
+						statusLabel.SetText(fmt.Sprintf("[%s] Slave %d 偏移 %d · 可用 %d（非0 %d）· 请求 %d %s",
+							p.Stage, p.Slave, p.Offset, p.Hits, p.NonZero, p.Requests, p.Note))
+					})
 				})
-			})
+			}
+			ws.pollGate.Unlock()
 			cancel()
 			uiDo(func() {
 				ws.scanRunning = false
@@ -358,13 +399,21 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 				if closed || ws.closed {
 					return
 				}
-				hasSnap = true
-				snap = res
-				prog.SetValue(1)
-				refreshList()
+				if ran && (err == nil || res.Summary.ReadableEntries > 0 || len(res.SlaveHits) > 0) {
+					hasSnap = true
+					snap = res
+					prog.SetValue(1)
+					refreshList()
+				} else if !ran {
+					statusLabel.SetText("已取消本次搜索。")
+				}
 				setRunning(false)
 				if err != nil {
-					dialog.ShowError(fmt.Errorf("搜索中途连接断开（已保留已完成结果）：%w", err), ws.win)
+					if errors.Is(err, modbus.ErrConnection) {
+						dialog.ShowError(fmt.Errorf("搜索中途连接断开（已保留已完成结果）：%w", err), ws.win)
+					} else {
+						dialog.ShowError(fmt.Errorf("搜索失败：%w", err), ws.win)
+					}
 				}
 			})
 		}()
@@ -382,7 +431,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			return
 		}
 		s := ws.session
-		if s == nil {
+		if s == nil || s.client == nil {
 			dialog.ShowError(errors.New("请先连接设备后再执行二次筛选"), ws.win)
 			return
 		}
@@ -426,6 +475,10 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 				}
 				rspec.Target, rspec.Tolerance = v, tol
 			}
+			if err := regsearch.ValidateRefineSpec(rspec); err != nil {
+				dialog.ShowError(err, ws.win)
+				return
+			}
 			ctx, cancel := context.WithCancel(s.ctx)
 			cancelRun = cancel
 			ws.scanRunning = true
@@ -436,8 +489,16 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			prevSnap := snap
 			go func() {
 				ws.pollGate.Lock()
-				defer ws.pollGate.Unlock()
-				res, err := regsearch.Refine(ctx, s.client, prevSnap, rspec, nil)
+				var (
+					res regsearch.Snapshot
+					err error
+					ran bool
+				)
+				if ctx.Err() == nil {
+					ran = true
+					res, err = regsearch.Refine(ctx, s.client, prevSnap, rspec, nil)
+				}
+				ws.pollGate.Unlock()
 				cancel()
 				uiDo(func() {
 					ws.scanRunning = false
@@ -448,13 +509,24 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 					if closed || ws.closed {
 						return
 					}
-					snap = res
-					hasSnap = true
-					filterSel.SetSelected("全部可用")
-					refreshList()
+					if ran && err == nil && !res.Summary.Canceled {
+						snap = res
+						hasSnap = true
+						if filterSel.Selected != "全部可用" {
+							filterSel.SetSelected("全部可用")
+						} else {
+							refreshList()
+						}
+					} else {
+						statusLabel.SetText("二次筛选未完成，已保留原搜索快照。")
+					}
 					setRunning(false)
 					if err != nil {
-						dialog.ShowError(fmt.Errorf("二次筛选中断：%w", err), ws.win)
+						if errors.Is(err, modbus.ErrConnection) {
+							dialog.ShowError(fmt.Errorf("二次筛选中途连接断开（已保留原快照）：%w", err), ws.win)
+						} else {
+							dialog.ShowError(fmt.Errorf("二次筛选失败（已保留原快照）：%w", err), ws.win)
+						}
 					}
 				})
 			}()
@@ -477,11 +549,18 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			d.Slave = r.cand.Slave
 			d.Function = r.cand.Area.ReadFunction()
 			d.Start = r.cand.Offset
-			d.Qty = max(1, r.cand.Type.Registers())
+			maxQty := 125
+			if d.bits() {
+				maxQty = 2000
+			}
+			d.Qty = min(max(1, regsearch.CandidateWordWidth(*r.cand)), maxQty, 65536-int(d.Start))
 			if r.cand.Order != "" {
 				d.Order = r.cand.Order
 			}
 			d.Kind = dataTypeToKind(r.cand.Type)
+			if r.cand.Scale != 0 && r.cand.Scale != 1 {
+				d.Name = fmt.Sprintf("发现 S%d %s (×%g)", r.cand.Slave, r.cand.Ref, r.cand.Scale)
+			}
 		} else if r.entry != nil {
 			d.Slave = r.entry.Slave
 			d.Function = r.entry.Area.ReadFunction()

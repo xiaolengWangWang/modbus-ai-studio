@@ -23,9 +23,15 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 	}
 	e.wait("示例读出数据", func(st stateView) bool { return len(st.Tables) > 0 && st.Tables[0].Status == "ok" })
 
-	// Broadcast slave 0 must be rejected.
-	if code := e.call("POST", "/api/regsearch", regSearchRequest{Slaves: []int{0}, Areas: "3", Range: "0:10"}, nil); code != 400 {
-		t.Fatalf("站号 0 应返回 400，实际 %d", code)
+	// Broadcast slave 0, invalid Stage 2 strategy with auto-slave, and odd hex must all return 400 upfront.
+	for _, bad := range []regSearchRequest{
+		{Slaves: []int{0}, Areas: "3", Range: "0:10"},
+		{AutoScanSlaves: true, From: 1, To: 2, Areas: "3", Mode: "full", Strategy: "bogus"},
+		{AutoScanSlaves: true, From: 1, To: 2, Areas: "3", Range: "0:10", Hex: "ABC"},
+	} {
+		if code := e.call("POST", "/api/regsearch", bad, nil); code != http.StatusBadRequest {
+			t.Fatalf("非法参数 %+v 应返回 400，实际 %d", bad, code)
+		}
 	}
 
 	// Two-stage discover: scan slaves 1..2, then scan holding registers 0..20.
@@ -60,6 +66,15 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 	nzEntries, _ := nzRes["entries"].([]any)
 	if len(usableEntries) == 0 || len(nzEntries) > len(usableEntries) {
 		t.Fatalf("筛选数量不合理：usable=%d nonzero=%d", len(usableEntries), len(nzEntries))
+	}
+
+	// Invalid Refine delta must return 400 AND preserve the existing snapshot.
+	if c := e.call("POST", "/api/regsearch/refine", regSearchRefineRequest{Filter: "usable", Delta: "bogus"}, nil); c != http.StatusBadRequest {
+		t.Fatalf("非法 refine delta 应返回 400，实际 %d", c)
+	}
+	var stillThere map[string]any
+	if c := e.call("GET", "/api/regsearch/results?filter=usable", nil, &stillThere); c != http.StatusOK || stillThere["hasSnap"] != true {
+		t.Fatalf("非法 refine 后原快照不应丢失：code=%d res=%+v", c, stillThere)
 	}
 
 	// Refine with DeltaAny should succeed over filtered snapshot.

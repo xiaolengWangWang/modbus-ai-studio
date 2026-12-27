@@ -404,6 +404,7 @@
         <label class="check"><input id="rs-auto-slave" type="checkbox" checked> 先搜索站号（阶段 1）</label>
         <label>起始站号 <input id="rs-from" type="number" min="1" max="255" value="1"></label>
         <label>结束站号 <input id="rs-to" type="number" min="1" max="255" value="32"></label>
+        <label>阶段1试探地址（可选） <input id="rs-probe-addr" placeholder="如 40101"></label>
         <label>指定站号（跳过阶段1） <input id="rs-slaves" value="1" placeholder="如 1,2,5"></label>
         <label>范围模式
           <select id="rs-mode">
@@ -422,6 +423,7 @@
         <label>目标数值（可选） <input id="rs-value" placeholder="如 23.5"></label>
         <label>容差 <input id="rs-tol" type="number" step="any" min="0" value="0.05"></label>
         <label class="check"><input id="rs-scales" type="checkbox"> 尝试常用倍率</label>
+        <label>Hex 字节（可选） <input id="rs-hex" placeholder="如 41700000"></label>
         <label>ASCII 文本（可选） <input id="rs-needle" placeholder="如 SN123"></label>
       </div>
       <div class="field-bar">

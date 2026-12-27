@@ -96,6 +96,7 @@ JSON 输出（-json）
     write    address、function、value（实际写入的值）、rounded、registers、request（请求帧）、readback、verified
     detect   mode、slave、by_exception、attempts（每次尝试的 mode、slave、result）
     scan     from、to、probes（每个站号依次试的读取）、stopped（按了 Ctrl+C）、found（每项 slave、probe、rtt_ms、note）
+    discover mode、filter、slaveHits（阶段 1 命中站号）、summary（slavesScanned、requests、readableEntries、nonZeroEntries、zeroEntries、errorSpans、candidates、truncated、canceled）、cursor（断点续扫游标）、spans、entries、candidates、saved、csv
     raw      slave、request、response（都是 PDU 的十六进制）
     points   file、format、count、points（每项 name、address、type、order、scale、unit、writable、min、max、enum）、skipped
     get      mode、slave、elapsed_ms、values（每项 name、address、value、unit、registers、hint、error）

@@ -408,7 +408,7 @@ button.diagnostic { color: #375a78; border-color: #ccd9e5; background: #f7fafd; 
 .card .stat { border-radius: 3px; background: #f0f4f7; padding: 2px 6px; }
 .card .stat.ok { background: #e9f7f0; }
 .card .stat.error { background: var(--err-bg); }
-.card .stat.offline, .card .stat.paused, .card .stat.probing { background: #fff5e5; }
+.card .stat.offline, .card .stat.paused, .card .stat.probing, .card .stat.scanning, .card .stat.regsearching { background: #fff5e5; }
 table.grid th { color: #647589; font-size: 12px; padding: 7px 10px; }
 table.grid td { padding: 6px 10px; border-bottom-color: #edf1f5; }
 .dock { border-top: 1px solid #c5d2de; box-shadow: 0 -3px 12px rgb(35 54 73 / .05); }
@@ -452,7 +452,7 @@ dialog h3 { font-size: 18px; }
   .empty, .card, .dock, .toolbar, table.grid td, .pk, .lg { border-color: var(--line); }
   .card .stat { background: var(--head); }
   .card .stat.ok { background: #193831; }
-  .card .stat.offline, .card .stat.paused, .card .stat.probing { background: #3c3023; }
+  .card .stat.offline, .card .stat.paused, .card .stat.probing, .card .stat.scanning, .card .stat.regsearching { background: #3c3023; }
   .tabs button.active { color: var(--accent); }
 }
 @media (max-width: 720px) {

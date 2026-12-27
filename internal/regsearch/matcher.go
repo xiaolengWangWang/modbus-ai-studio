@@ -307,10 +307,7 @@ func MatchEntries(entries []RegisterEntry, q Query, maxCandidates int) ([]Candid
 						}
 						sliceRegs := regs[wordIdx:wordEnd]
 						allZero, anyChanged, anyBatch := spanFlags(run[wordIdx:wordEnd])
-						matched := strings.TrimRight(string(variant.data[wordIdx*2:wordEnd*2]), "\x00")
-						if !utf8.ValidString(matched) {
-							matched = strings.ToValidUTF8(matched, "?")
-						}
+						matched := decodeStringRegs(sliceRegs, variant.order)
 						add(Candidate{
 							Slave: run[wordIdx].Slave, Area: run[wordIdx].Area, AreaName: areaName(run[wordIdx].Area),
 							Offset: run[wordIdx].Offset, Ref: run[wordIdx].Ref, Type: modbus.DataType("STRING"),
@@ -536,6 +533,22 @@ func swapPairs(in []byte) []byte {
 		out[i], out[i+1] = out[i+1], out[i]
 	}
 	return out
+}
+
+func decodeStringRegs(regs []uint16, order modbus.ByteOrder) string {
+	raw := modbus.RegistersToBytes(regs)
+	if order == modbus.OrderBA {
+		raw = swapPairs(raw)
+	}
+	clean := sanitizePrintable(raw)
+	s := strings.Trim(string(clean), "\x00")
+	if strings.ContainsRune(s, '\x00') {
+		s = strings.ReplaceAll(s, "\x00", " ")
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "?")
+	}
+	return s
 }
 
 func sanitizePrintable(in []byte) []byte {

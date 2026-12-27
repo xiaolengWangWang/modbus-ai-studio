@@ -273,8 +273,8 @@ func (s *Server) poll(ctx context.Context, t *table) {
 	s.dev.mu.Lock()
 	c, owner, session := s.dev.client, s.dev.ctx, s.dev.session
 	s.dev.mu.Unlock()
-	probing, scanning := s.probing(), s.scanning() || s.regSearching()
-	if paused || probing || scanning || c == nil {
+	probing, scanning, regSearching := s.probing(), s.scanning(), s.regSearching()
+	if paused || probing || scanning || regSearching || c == nil {
 		status := "offline" // 连接的原因在顶部状态和日志里
 		switch {
 		case paused:
@@ -283,6 +283,8 @@ func (s *Server) poll(ctx context.Context, t *table) {
 			status = "probing"
 		case scanning:
 			status = "scanning"
+		case regSearching:
+			status = "regsearching"
 		}
 		t.mu.Lock()
 		t.status, t.err = status, ""

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -123,11 +124,17 @@ func runDiscover(ctx context.Context, args []string) {
 			}
 			rspec.Target = v
 		}
+		if err := regsearch.ValidateRefineSpec(rspec); err != nil {
+			fail("%v", err)
+		}
 		c := connect(ctx, 0)
 		defer c.Close()
 		snap, err := regsearch.Refine(ctx, c, prev, rspec, progress)
 		if err != nil {
-			fail("二次筛选中途连接断开：%v", err)
+			if errors.Is(err, modbus.ErrConnection) {
+				fail("二次筛选中途连接断开：%v", err)
+			}
+			fail("二次筛选失败：%v", err)
 		}
 		emitDiscover(snap, filter, "refine", *savePath, *csvPath)
 		return
@@ -139,13 +146,23 @@ func runDiscover(ctx context.Context, args []string) {
 		if err != nil {
 			fail("读取断点快照：%v", err)
 		}
-		if prev.Cursor == nil || prev.Cursor.Complete {
+		if prev.Cursor == nil {
+			if len(prev.Spec.Slaves) == 0 {
+				fail("该快照在阶段 1 中断且尚未发现可续扫站号，请重新执行 discover")
+			}
+			emitDiscover(prev, filter, "resume", *savePath, *csvPath)
+			return
+		}
+		if prev.Cursor.Complete {
 			emitDiscover(prev, filter, "resume", *savePath, *csvPath)
 			return
 		}
 		spec := prev.Spec
 		spec.Resume = prev.Cursor
 		spec.Timeout = scanTimeout
+		if err := spec.Normalize(); err != nil {
+			fail("断点快照配置无效：%v", err)
+		}
 		c := connect(ctx, 0)
 		defer c.Close()
 		rest, err := regsearch.Scan(ctx, c, spec, progress)
@@ -154,7 +171,10 @@ func runDiscover(ctx context.Context, args []string) {
 			if *savePath != "" {
 				_ = regsearch.SaveSnapshot(*savePath, merged)
 			}
-			fail("续扫中途连接断开：%v", err)
+			if errors.Is(err, modbus.ErrConnection) {
+				fail("续扫中途连接断开：%v", err)
+			}
+			fail("续扫失败：%v", err)
 		}
 		emitDiscover(merged, filter, string(spec.Mode), *savePath, *csvPath)
 		return
@@ -213,6 +233,10 @@ func runDiscover(ctx context.Context, args []string) {
 		}
 	}
 
+	if err := dspec.Validate(); err != nil {
+		fail("%v", err)
+	}
+
 	c := connect(ctx, 0)
 	defer c.Close()
 
@@ -226,7 +250,10 @@ func runDiscover(ctx context.Context, args []string) {
 		if *savePath != "" {
 			_ = regsearch.SaveSnapshot(*savePath, snap)
 		}
-		fail("搜索中途连接断开：%v", err)
+		if errors.Is(err, modbus.ErrConnection) {
+			fail("搜索中途连接断开：%v", err)
+		}
+		fail("搜索失败：%v", err)
 	}
 	emitDiscover(snap, filter, string(snap.Spec.Mode), *savePath, *csvPath)
 }
@@ -269,10 +296,16 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 			}
 			fmt.Println()
 		}
+		shownCount := len(view.Candidates)
+		if filter.ErrorsOnly {
+			shownCount = len(view.Spans)
+		} else if shownCount == 0 {
+			shownCount = len(view.Entries)
+		}
 		fmt.Printf("汇总：扫描站号 %d · 请求 %d · 可用 %d（非0 %d / 全0 %d）· 异常段 %d · 当前筛选[%s] 展示 %d 项",
 			snap.Summary.SlavesScanned, snap.Summary.Requests, snap.Summary.ReadableEntries,
 			snap.Summary.NonZeroEntries, snap.Summary.ZeroEntries, snap.Summary.ErrorSpans,
-			filter.Preset, max(len(view.Candidates), len(view.Entries)))
+			filter.Preset, shownCount)
 		if snap.Summary.Truncated {
 			fmt.Print("（候选已截断）")
 		}
@@ -280,20 +313,32 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 			fmt.Print("（已中断，可断点续扫）")
 		}
 		fmt.Println()
-		for _, c := range view.Candidates {
-			extra := ""
-			if c.Changed {
-				extra = fmt.Sprintf(" [变化 <- %s]", c.PrevValueText)
-			} else if c.BatchOnly && c.Zero {
-				extra = " [批量可读全0]"
-			}
-			fmt.Printf("  Slave %-3d %-2s %-7s %-7s %-8s = %-16s (Hex %s)%s\n",
-				c.Slave, c.AreaName, c.Ref, c.Type, c.Order, c.ValueText, c.Hex, extra)
-		}
-		if len(view.Candidates) == 0 && len(view.Spans) > 0 && filter.ErrorsOnly {
+		if filter.ErrorsOnly {
 			for _, sp := range view.Spans {
 				fmt.Printf("  Slave %-3d %-2s %-15s 状态=%s 异常=0x%02X (%d)\n",
 					sp.Slave, sp.AreaName, sp.RefSpan, sp.State, sp.ExcCode, sp.Count)
+			}
+		} else if len(view.Candidates) > 0 {
+			for _, c := range view.Candidates {
+				extra := ""
+				if c.Changed {
+					extra = fmt.Sprintf(" [变化 <- %s]", c.PrevValueText)
+				} else if c.BatchOnly && c.Zero {
+					extra = " [批量可读全0]"
+				}
+				fmt.Printf("  Slave %-3d %-2s %-7s %-7s %-8s = %-16s (Hex %s)%s\n",
+					c.Slave, c.AreaName, c.Ref, c.Type, c.Order, c.ValueText, c.Hex, extra)
+			}
+		} else {
+			for _, e := range view.Entries {
+				extra := ""
+				if e.Changed {
+					extra = " [变化]"
+				} else if e.BatchOnly && e.Zero {
+					extra = " [批量可读全0]"
+				}
+				fmt.Printf("  Slave %-3d %-2s %-7s = %-6d (Hex %04X)%s\n",
+					e.Slave, e.AreaName, e.Ref, e.Raw, e.Raw, extra)
 			}
 		}
 		if csvPath != "" {

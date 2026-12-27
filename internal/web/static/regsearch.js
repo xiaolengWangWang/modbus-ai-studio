@@ -24,11 +24,24 @@
     $('rs-json').disabled = !!running || !hasSnap;
   }
 
+  function syncFormFields() {
+    const autoSlave = $('rs-auto-slave').checked;
+    $('rs-from').disabled = !autoSlave;
+    $('rs-to').disabled = !autoSlave;
+    if ($('rs-probe-addr')) $('rs-probe-addr').disabled = !autoSlave;
+    $('rs-slaves').disabled = autoSlave;
+    const isFull = $('rs-mode').value === 'full';
+    $('rs-range').disabled = isFull;
+    $('rs-strategy').disabled = !isFull;
+  }
+
   function parseSlaves(text) {
     return String(text || '')
       .split(',')
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n >= 1 && n <= 255);
+      .map((s) => s.trim())
+      .filter((s) => s !== '')
+      .map((s) => Number(s))
+      .filter((n) => Number.isInteger(n));
   }
 
   async function fetchResults() {
@@ -46,12 +59,18 @@
     }
   }
 
-  async function createReadTable(slave, area, offset, type, order) {
+  async function createReadTable(slave, area, offset, type, order, hexText, scale) {
     setError('');
     const fnMap = { '0x': 1, '1x': 2, '3x': 4, '4x': 3 };
     const fn = fnMap[area] || 3;
     const widthMap = { INT32: 2, UINT32: 2, FLOAT32: 2, INT64: 4, UINT64: 4, FLOAT64: 4 };
-    const count = widthMap[type] || 1;
+    let count = widthMap[type] || 1;
+    if ((type === 'STRING' || type === 'HEX') && hexText) {
+      const words = String(hexText).trim().split(/\s+/).filter(Boolean).length;
+      if (words > 0) count = words;
+    }
+    const maxCount = (fn === 1 || fn === 2) ? 2000 : 125;
+    count = Math.min(count, maxCount, Math.max(1, 65536 - Number(offset)));
     const cfg = {
       name: `发现 S${slave} ${area}+${offset}`,
       slave,
@@ -62,7 +81,8 @@
     };
     if (fn === 3 || fn === 4) {
       cfg.type = type && type !== 'HEX' && type !== 'STRING' ? type : 'UINT16';
-      if (order) cfg.order = order;
+      if (order && type !== 'HEX' && type !== 'STRING') cfg.order = order;
+      if (Number.isFinite(scale) && scale > 0 && scale !== 1) cfg.scale = scale;
     }
     try {
       await api('POST', '/api/tables', cfg);
@@ -126,7 +146,7 @@
       const btn = h('button', {
         type: 'button',
         class: 'ghost',
-        onclick: () => createReadTable(item.slave, item.areaName, item.offset, type, order),
+        onclick: () => createReadTable(item.slave, item.areaName, item.offset, type, order, hexText, useCands ? item.scale : 1),
       }, '新建窗口');
       return h('tr', null,
         h('td', null, String(item.slave)),
@@ -163,14 +183,19 @@
     }
     syncControls(brief.running, brief.hasSnap);
     if (brief.progress) setStatus(brief.progress);
-    if (brief.error) setError(brief.error);
+    setError(brief.error || '');
     if (dlg.open && brief.hasSnap && (!brief.running && (prevRunning || prevID !== brief.id))) {
       fetchResults();
     }
   };
 
+  $('rs-auto-slave').addEventListener('change', syncFormFields);
+  $('rs-mode').addEventListener('change', syncFormFields);
+  syncFormFields();
+
   openBtn.addEventListener('click', () => {
     setError('');
+    syncFormFields();
     if (!dlg.open) dlg.showModal();
     if (lastBrief && lastBrief.hasSnap && !lastBrief.running) fetchResults();
   });
@@ -180,18 +205,23 @@
     ev.preventDefault();
     setError('');
     const autoSlave = $('rs-auto-slave').checked;
+    const fromRaw = $('rs-from').value.trim();
+    const toRaw = $('rs-to').value.trim();
+    const tolRaw = $('rs-tol').value.trim();
     const payload = {
       autoScanSlaves: autoSlave,
-      from: Number($('rs-from').value) || 1,
-      to: Number($('rs-to').value) || 247,
+      from: fromRaw === '' ? 1 : Number(fromRaw),
+      to: toRaw === '' ? 247 : Number(toRaw),
+      probeAddress: $('rs-probe-addr') ? $('rs-probe-addr').value.trim() : '',
       slaves: autoSlave ? [] : parseSlaves($('rs-slaves').value),
       mode: $('rs-mode').value,
       range: $('rs-range').value.trim(),
       strategy: $('rs-strategy').value,
       areas: $('rs-areas').value.trim() || '3,4',
       value: $('rs-value').value.trim(),
-      tolerance: Number($('rs-tol').value) || 0,
+      tolerance: tolRaw === '' ? 0 : Number(tolRaw),
       tryCommonScales: $('rs-scales').checked,
+      hex: $('rs-hex') ? $('rs-hex').value.trim() : '',
       needle: $('rs-needle').value.trim(),
     };
     try {

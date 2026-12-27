@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
@@ -188,10 +189,10 @@ func (s *Server) handleRegSearch(w http.ResponseWriter, r *http.Request) {
 			slaves = append(slaves, byte(id))
 		}
 		dspec.Search.Slaves = slaves
-		if err := dspec.Search.Normalize(); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	}
+	if err := dspec.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	s.probeStart.Lock()
@@ -254,6 +255,9 @@ func (s *Server) handleRegSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			s.pollGate.Unlock()
 		}
+		if errors.Is(runErr, modbus.ErrConnection) {
+			s.dev.linkDown(client, runErr)
+		}
 		j.mu.Lock()
 		j.snap = snap
 		j.hasSnap = true
@@ -265,7 +269,11 @@ func (s *Server) handleRegSearch(w http.ResponseWriter, r *http.Request) {
 			snap.Summary.SlavesScanned, snap.Summary.ReadableEntries, snap.Summary.NonZeroEntries,
 			snap.Summary.ZeroEntries, snap.Summary.ErrorSpans, snap.Summary.Requests)
 		if runErr != nil {
-			j.brief.Error = "搜索中途连接断开：" + runErr.Error()
+			if errors.Is(runErr, modbus.ErrConnection) {
+				j.brief.Error = "搜索中途连接断开：" + runErr.Error()
+			} else {
+				j.brief.Error = "搜索失败：" + runErr.Error()
+			}
 		}
 		detail := j.brief.Progress
 		j.mu.Unlock()
@@ -303,6 +311,10 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 		Tolerance: in.Tolerance,
 		Timeout:   tmo,
 	}
+	if err := regsearch.ValidateRefineSpec(rspec); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	s.probeStart.Lock()
 	defer s.probeStart.Unlock()
@@ -331,12 +343,15 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(connCtx)
-	j := &regSearchJob{cancel: cancel}
+	// Preserve prevSnap inside the job so a canceled or failed Refine never destroys the prior snapshot.
+	j := &regSearchJob{cancel: cancel, snap: prevSnap, hasSnap: true}
 	j.brief = regSearchBrief{
-		Running:  true,
-		Stage:    "refine",
-		Mode:     "refine",
-		Progress: "正在执行二次筛选…",
+		Running:   true,
+		Stage:     "refine",
+		Mode:      "refine",
+		Progress:  "正在执行二次筛选…",
+		SlaveHits: append([]regsearch.SlaveHitSummary(nil), prevSnap.SlaveHits...),
+		Summary:   prevSnap.Summary,
 	}
 
 	s.mu.Lock()
@@ -374,17 +389,29 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 			}
 			s.pollGate.Unlock()
 		}
+		if errors.Is(runErr, modbus.ErrConnection) {
+			s.dev.linkDown(client, runErr)
+		}
 		j.mu.Lock()
-		j.snap = snap
-		j.hasSnap = true
+		canceled := ctx.Err() != nil || snap.Summary.Canceled
+		if runErr == nil && !canceled {
+			j.snap = snap
+			j.hasSnap = true
+			j.brief.Summary = snap.Summary
+			j.brief.SlaveHits = snap.SlaveHits
+			j.brief.Progress = fmt.Sprintf("二次筛选完成：保留 %d 项（非0 %d）· 请求 %d",
+				max(len(snap.Candidates), len(snap.Entries)), snap.Summary.NonZeroEntries, snap.Summary.Requests)
+		} else {
+			j.brief.Progress = "二次筛选未完成，已保留原搜索快照"
+		}
 		j.brief.Running = false
-		j.brief.Stopped = ctx.Err() != nil || snap.Summary.Canceled
-		j.brief.Summary = snap.Summary
-		j.brief.SlaveHits = snap.SlaveHits
-		j.brief.Progress = fmt.Sprintf("二次筛选完成：保留 %d 项（非0 %d）· 请求 %d",
-			max(len(snap.Candidates), len(snap.Entries)), snap.Summary.NonZeroEntries, snap.Summary.Requests)
+		j.brief.Stopped = canceled
 		if runErr != nil {
-			j.brief.Error = "二次筛选中断：" + runErr.Error()
+			if errors.Is(runErr, modbus.ErrConnection) {
+				j.brief.Error = "二次筛选中途连接断开（已保留原快照）：" + runErr.Error()
+			} else {
+				j.brief.Error = "二次筛选失败（已保留原快照）：" + runErr.Error()
+			}
 		}
 		j.mu.Unlock()
 		s.changed()

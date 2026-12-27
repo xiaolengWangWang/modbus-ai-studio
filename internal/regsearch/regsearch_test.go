@@ -397,4 +397,102 @@ func TestStringAndScaleMatching(t *testing.T) {
 	if len(scCands) == 0 || scCands[0].Offset != 10 || scCands[0].Scale != 0.1 {
 		t.Fatalf("expected scaled UINT16 match (scale 0.1) at offset 10, got %+v", scCands)
 	}
+
+	// Odd-byte STRING match with leading 0x00 must not leak a NUL control character in ValueText.
+	oddEntries := []RegisterEntry{
+		{Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x", Offset: 0, Ref: "40001", Status: "ok", Raw: 0x0041},
+		{Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x", Offset: 1, Ref: "40002", Status: "ok", Raw: 0x4231},
+	}
+	oddCands, _ := MatchEntries(oddEntries, Query{Kind: QueryString, Needle: "AB1"}, 10)
+	if len(oddCands) == 0 || strings.ContainsRune(oddCands[0].ValueText, '\x00') || oddCands[0].ValueText != "AB1" {
+		t.Fatalf("expected clean odd-byte STRING match without NUL, got %+v", oddCands)
+	}
+}
+
+func TestAuditFixesValidationResumeBoundaryAndRefineMultiWord(t *testing.T) {
+	// 1. Invalid Hex query and invalid Stage 2 strategy must fail BEFORE Stage 1 sends any bus request.
+	c := &fakeClient{slaves: map[byte]*fakeSlave{1: {regs: map[modbus.Area]map[uint16]uint16{modbus.AreaHoldingRegisters: {0: 1}}}}}
+	if _, err := Discover(context.Background(), c, DiscoverSpec{
+		AutoScanSlaves: true, FromSlave: 1, ToSlave: 2,
+		Search: SearchSpec{Mode: ModeFull, Strategy: FullStrategy("bogus")},
+	}, nil); err == nil || c.requests != 0 {
+		t.Fatalf("invalid strategy should fail before Stage 1: err=%v reqs=%d", err, c.requests)
+	}
+	if _, err := Discover(context.Background(), c, DiscoverSpec{
+		AutoScanSlaves: true, FromSlave: 1, ToSlave: 2,
+		Search: SearchSpec{Query: Query{Kind: QueryHex, Hex: "ABC"}},
+	}, nil); err == nil || c.requests != 0 {
+		t.Fatalf("odd-length hex query should fail before Stage 1: err=%v reqs=%d", err, c.requests)
+	}
+
+	// 2. Stage 1 requests must be reflected in Summary.Requests even when 0 slaves respond.
+	emptyBus := &fakeClient{slaves: map[byte]*fakeSlave{}}
+	emptySnap, err := Discover(context.Background(), emptyBus, DiscoverSpec{
+		AutoScanSlaves: true, FromSlave: 1, ToSlave: 2, SlaveTimeout: 20 * time.Millisecond,
+		Search: SearchSpec{Mode: ModeSegmented, Ranges: []AddrRange{{Start: 0, Count: 4}}},
+	}, nil)
+	if err != nil || emptySnap.Summary.Requests == 0 || emptySnap.Summary.Requests != emptyBus.requests {
+		t.Fatalf("expected Stage 1 requests counted on 0-hit discover: err=%v summary=%+v actual=%d", err, emptySnap.Summary, emptyBus.requests)
+	}
+
+	// 3. Resume across area boundary: cursor sits at NextOffset == segEnd of Area 1, must scan Area 2.
+	multiArea := &fakeClient{
+		slaves: map[byte]*fakeSlave{
+			1: {regs: map[modbus.Area]map[uint16]uint16{
+				modbus.AreaHoldingRegisters: {0: 11, 1: 12},
+				modbus.AreaInputRegisters:   {0: 21, 1: 22},
+			}},
+		},
+	}
+	resumed, err := Scan(context.Background(), multiArea, SearchSpec{
+		Slaves: []byte{1},
+		Areas:  []modbus.Area{modbus.AreaHoldingRegisters, modbus.AreaInputRegisters},
+		Mode:   ModeSegmented,
+		Ranges: []AddrRange{{Start: 0, Count: 2}},
+		Resume: &Cursor{Slave: 1, Area: modbus.AreaHoldingRegisters, NextOffset: 2},
+	}, nil)
+	if err != nil || len(resumed.Entries) != 2 || resumed.Entries[0].Area != modbus.AreaInputRegisters || resumed.Entries[0].Raw != 21 {
+		t.Fatalf("resume across area boundary failed: err=%v entries=%+v", err, resumed.Entries)
+	}
+
+	// 4. Refine on FLOAT32 (DeltaEq + low-word wraparound DeltaInc) must keep backing Entries for chained Refine.
+	f1, _ := modbus.EncodeRaw(modbus.TypeFloat32, modbus.OrderCDAB, 23.99)
+	f2, _ := modbus.EncodeRaw(modbus.TypeFloat32, modbus.OrderCDAB, 24.01)
+	f3, _ := modbus.EncodeRaw(modbus.TypeFloat32, modbus.OrderCDAB, 25.00)
+	hold := map[uint16]uint16{0: f1[0], 1: f1[1], 2: 0x4142, 3: 0x3132}
+	fc := &fakeClient{slaves: map[byte]*fakeSlave{1: {regs: map[modbus.Area]map[uint16]uint16{modbus.AreaHoldingRegisters: hold}}}}
+
+	snapF, err := Scan(context.Background(), fc, SearchSpec{
+		Slaves: []byte{1}, Areas: []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode: ModeSegmented, Ranges: []AddrRange{{Start: 0, Count: 4}},
+		Query: Query{Kind: QueryNumber, Target: 24.0, Tolerance: 0.1, Types: []modbus.DataType{modbus.TypeFloat32}, Orders: []modbus.ByteOrder{modbus.OrderCDAB}},
+	}, nil)
+	if err != nil || len(snapF.Candidates) != 1 {
+		t.Fatalf("initial float32 scan failed: err=%v cands=%+v", err, snapF.Candidates)
+	}
+	hold[0], hold[1] = f2[0], f2[1]
+	ref1, err := Refine(context.Background(), fc, snapF, RefineSpec{Filter: FilterSpec{Usable: true}, Delta: DeltaInc}, nil)
+	if err != nil || len(ref1.Candidates) != 1 || len(ref1.Entries) != 2 {
+		t.Fatalf("float32 refine DeltaInc lost backing entries: err=%v cands=%+v entries=%+v", err, ref1.Candidates, ref1.Entries)
+	}
+	hold[0], hold[1] = f3[0], f3[1]
+	ref2, err := Refine(context.Background(), fc, ref1, RefineSpec{Filter: FilterSpec{Usable: true}, Delta: DeltaEq, Target: 25.0, Tolerance: 0.01}, nil)
+	if err != nil || len(ref2.Candidates) != 1 || len(ref2.Entries) != 2 {
+		t.Fatalf("chained float32 refine DeltaEq failed: err=%v cands=%+v entries=%+v", err, ref2.Candidates, ref2.Entries)
+	}
+
+	// 5. Refine on STRING must re-decode ASCII ValueText instead of replacing with raw Hex.
+	snapS, err := Scan(context.Background(), fc, SearchSpec{
+		Slaves: []byte{1}, Areas: []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode: ModeSegmented, Ranges: []AddrRange{{Start: 2, Count: 2}},
+		Query: Query{Kind: QueryString, Needle: "AB12"},
+	}, nil)
+	if err != nil || len(snapS.Candidates) != 1 {
+		t.Fatalf("initial string scan failed: err=%v cands=%+v", err, snapS.Candidates)
+	}
+	hold[2], hold[3] = 0x4344, 0x3334 // "CD34"
+	refS, err := Refine(context.Background(), fc, snapS, RefineSpec{Filter: FilterSpec{Usable: true}, Delta: DeltaChanged}, nil)
+	if err != nil || len(refS.Candidates) != 1 || refS.Candidates[0].ValueText != "CD34" || refS.Candidates[0].PrevValueText != "AB12" {
+		t.Fatalf("string refine corrupted ValueText: err=%v cands=%+v", err, refS.Candidates)
+	}
 }

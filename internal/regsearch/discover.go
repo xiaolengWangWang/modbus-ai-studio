@@ -20,15 +20,29 @@ type DiscoverSpec struct {
 	Search         SearchSpec
 }
 
+type countingClient struct {
+	inner Client
+	reqs  *int
+}
+
+func (c *countingClient) Do(ctx context.Context, req modbus.Request) (*modbus.Response, error) {
+	*c.reqs++
+	return c.inner.Do(ctx, req)
+}
+
 // Discover runs Stage 1 (when AutoScanSlaves is true) via internal/slavescan and passes
 // all discovered online Slave IDs into Stage 2 Scan.
 func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Progress)) (Snapshot, error) {
 	if c == nil {
 		return Snapshot{}, errors.New("未连接设备")
 	}
+	if err := spec.Validate(); err != nil {
+		return Snapshot{}, err
+	}
 
 	var slaveHits []SlaveHitSummary
 	searchSpec := spec.Search
+	stage1Reqs := 0
 
 	if spec.AutoScanSlaves {
 		from, to := spec.FromSlave, spec.ToSlave
@@ -39,12 +53,10 @@ func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Pr
 		if toTimeout == 0 {
 			toTimeout = 200 * time.Millisecond
 		}
-		if err := slavescan.Validate(from, to, toTimeout); err != nil {
-			return Snapshot{}, err
-		}
 		probes := slavescan.Probes(spec.SlaveProbes...)
 		totalSlaves := to - from + 1
-		res, err := slavescan.ScanDetailed(ctx, c, from, to, toTimeout, probes, func(id int, r slavescan.Result) {
+		cc := &countingClient{inner: c, reqs: &stage1Reqs}
+		res, err := slavescan.ScanDetailed(ctx, cc, from, to, toTimeout, probes, func(id int, r slavescan.Result) {
 			if progress == nil {
 				return
 			}
@@ -54,7 +66,7 @@ func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Pr
 				DoneUnits:  r.Completed,
 				TotalUnits: totalSlaves,
 				Hits:       len(r.Hits),
-				Requests:   r.Completed * len(probes),
+				Requests:   stage1Reqs,
 				Note:       fmt.Sprintf("已扫描站号 %d / %d，命中 %d 个", id, to, len(r.Hits)),
 			})
 		})
@@ -82,6 +94,7 @@ func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Pr
 				Entries:    []RegisterEntry{},
 				Spans:      []AddressSpan{},
 				Candidates: []Candidate{},
+				Summary:    Summary{Requests: stage1Reqs, Strategy: searchSpec.Strategy},
 			}, err
 		}
 		if res.Canceled || len(searchSpec.Slaves) == 0 {
@@ -93,12 +106,13 @@ func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Pr
 				Entries:    []RegisterEntry{},
 				Spans:      []AddressSpan{},
 				Candidates: []Candidate{},
-				Summary:    Summary{Canceled: res.Canceled, Strategy: searchSpec.Strategy},
+				Summary:    Summary{Requests: stage1Reqs, Canceled: res.Canceled, Strategy: searchSpec.Strategy},
 			}, nil
 		}
 	}
 
 	snap, err := Scan(ctx, c, searchSpec, progress)
 	snap.SlaveHits = slaveHits
+	snap.Summary.Requests += stage1Reqs
 	return snap, err
 }

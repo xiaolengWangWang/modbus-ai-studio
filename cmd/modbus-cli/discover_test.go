@@ -67,4 +67,15 @@ func TestDiscoverTwoStageFilterAndRefine(t *testing.T) {
 	if badCode == 0 {
 		t.Fatal("expected -slaves 0 to fail")
 	}
+
+	// Invalid strategy, odd hex, and invalid refine delta must fail upfront without connecting.
+	for _, tc := range [][]string{
+		{"discover", "-from", "1", "-to", "2", "-full", "-strategy", "bogus"},
+		{"discover", "-from", "1", "-to", "2", "-hex", "ABC"},
+		{"discover", "-refine", snapPath, "-delta", "bogus"},
+	} {
+		if _, c := jsonCLI(t, tc...); c == 0 {
+			t.Fatalf("expected %v to fail upfront", tc)
+		}
+	}
 }

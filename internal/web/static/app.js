@@ -316,6 +316,7 @@ const STAT = {
   paused: () => '已暂停',
   probing: () => '检测寄存器中，暂停读取',
   scanning: () => '搜索站号中，暂停读取',
+  regsearching: () => '搜索寄存器中，暂停读取',
   waiting: () => '等待读取…',
 };
 
