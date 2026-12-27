@@ -109,4 +109,15 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "地址,名称,类型") {
 		t.Fatalf("CSV 导出异常：code=%d err=%v body=%q", resp.StatusCode, err, string(body))
 	}
+
+	// Markdown report export must return valid report sections.
+	mdResp, err := e.c.Get(e.ts.URL + "/api/regsearch/export?format=md&filter=nonzero")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mdResp.Body.Close()
+	mdBody, err := io.ReadAll(mdResp.Body)
+	if err != nil || mdResp.StatusCode != http.StatusOK || !strings.Contains(string(mdBody), "# Modbus 站号与寄存器只读搜索报告") {
+		t.Fatalf("MD 报告导出异常：code=%d err=%v body=%q", mdResp.StatusCode, err, string(mdBody))
+	}
 }

@@ -6,6 +6,7 @@
   if (!dlg || !openBtn) return;
 
   let lastBrief = null;
+  let lastData = null;
   let lastFetchID = 0;
   let fetchCtrl = null;
   let filterTimer = null;
@@ -23,7 +24,37 @@
     $('rs-stop').hidden = !running;
     $('rs-refine').disabled = !!running || !hasSnap;
     $('rs-csv').disabled = !!running || !hasSnap;
+    if ($('rs-md')) $('rs-md').disabled = !!running || !hasSnap;
     $('rs-json').disabled = !!running || !hasSnap;
+    if ($('rs-copy')) $('rs-copy').disabled = !!running || !hasSnap;
+  }
+
+  function renderSummary(brief) {
+    const sumEl = $('rs-summary');
+    const slEl = $('rs-slaves-found');
+    if (!sumEl || !slEl) return;
+    if (!brief || !brief.hasSnap || !brief.summary) {
+      sumEl.hidden = true;
+      slEl.hidden = true;
+      return;
+    }
+    const s = brief.summary;
+    sumEl.replaceChildren(
+      h('span', { class: 'rs-chip' }, `站号 ${s.slavesScanned || 0}`),
+      h('span', { class: 'rs-chip ok' }, `可用 ${s.readableEntries || 0}`),
+      h('span', { class: 'rs-chip ok' }, `非 0：${s.nonZeroEntries || 0}`),
+      h('span', { class: 'rs-chip' }, `全 0：${s.zeroEntries || 0}`),
+      h('span', { class: s.errorSpans ? 'rs-chip err' : 'rs-chip' }, `异常段 ${s.errorSpans || 0}`),
+      h('span', { class: 'rs-chip' }, `请求 ${s.requests || 0}`),
+    );
+    sumEl.hidden = false;
+    const hits = brief.slaveHits || [];
+    if (hits.length) {
+      slEl.textContent = '阶段 1 发现站号：' + hits.map((x) => `Slave ${x.slave} (${Number(x.rttMs || 0).toFixed(1)}ms)`).join('、');
+      slEl.hidden = false;
+    } else {
+      slEl.hidden = true;
+    }
   }
 
   function syncFormFields() {
@@ -64,6 +95,7 @@
       }
       if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
       if (reqID !== lastFetchID) return;
+      lastData = data;
       renderResults(data);
     } catch (err) {
       if (err && err.name === 'AbortError') return;
@@ -195,6 +227,7 @@
       return;
     }
     syncControls(brief.running, brief.hasSnap);
+    renderSummary(brief);
     if (brief.progress) setStatus(brief.progress);
     setError(brief.error || '');
     if (dlg.open && brief.hasSnap && (!brief.running && (prevRunning || prevID !== brief.id))) {
@@ -204,6 +237,18 @@
 
   $('rs-auto-slave').addEventListener('change', syncFormFields);
   $('rs-mode').addEventListener('change', syncFormFields);
+  dlg.querySelectorAll('[data-rs-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const p = btn.getAttribute('data-rs-preset');
+      if (p === 'full') {
+        $('rs-mode').value = 'full';
+      } else {
+        $('rs-mode').value = 'segmented';
+        $('rs-range').value = p;
+      }
+      syncFormFields();
+    });
+  });
   syncFormFields();
 
   openBtn.addEventListener('click', () => {
@@ -236,6 +281,8 @@
       tryCommonScales: $('rs-scales').checked,
       hex: $('rs-hex') ? $('rs-hex').value.trim() : '',
       needle: $('rs-needle').value.trim(),
+      chunkRegs: $('rs-chunk') && $('rs-chunk').value.trim() !== '' ? Number($('rs-chunk').value) : 0,
+      requestDelayMs: $('rs-delay') && $('rs-delay').value.trim() !== '' ? Number($('rs-delay').value) : 0,
     };
     try {
       const brief = await api('POST', '/api/regsearch', payload);
@@ -272,14 +319,57 @@
     filterTimer = setTimeout(fetchResults, 150);
   });
 
-  $('rs-csv').addEventListener('click', () => {
-    const qs = new URLSearchParams({ format: 'csv', filter: $('rs-filter').value || 'nonzero' });
+  function exportUrl(format) {
+    const qs = new URLSearchParams({ format, filter: $('rs-filter').value || 'nonzero' });
     const text = $('rs-text').value.trim();
     if (text) qs.set('text', text);
-    window.location.href = '/api/regsearch/export?' + qs.toString();
+    return '/api/regsearch/export?' + qs.toString();
+  }
+
+  $('rs-csv').addEventListener('click', () => {
+    window.location.href = exportUrl('csv');
   });
+
+  if ($('rs-md')) {
+    $('rs-md').addEventListener('click', () => {
+      window.location.href = exportUrl('md');
+    });
+  }
 
   $('rs-json').addEventListener('click', () => {
     window.location.href = '/api/regsearch/export?format=json';
   });
+
+  if ($('rs-copy')) {
+    $('rs-copy').addEventListener('click', async () => {
+      if (!lastData || !lastData.hasSnap) return;
+      const filter = $('rs-filter').value || 'nonzero';
+      const lines = [];
+      if (filter === 'error') {
+        lines.push('站号\t区域\t区间\t数量\t状态\t异常码');
+        for (const sp of lastData.spans || []) {
+          const exc = sp.excCode ? '0x' + sp.excCode.toString(16).toUpperCase().padStart(2, '0') : '';
+          lines.push([sp.slave, sp.areaName || '', sp.refSpan || '', sp.count || 0, sp.state || '', exc].join('\t'));
+        }
+      } else {
+        const cands = lastData.candidates || [];
+        const entries = lastData.entries || [];
+        const useCands = cands.length > 0;
+        const list = useCands ? cands : entries;
+        lines.push('站号\t区域\t地址\t类型\t值\tHex');
+        for (const item of list) {
+          const typ = useCands ? ((item.type || 'UINT16') + (item.order ? ' ' + item.order : '')) : (item.areaName === '0x' || item.areaName === '1x' ? 'BOOL' : 'UINT16');
+          const val = useCands ? (item.valueText || '') : String(item.raw);
+          const hex = useCands ? (item.hex || '') : Number(item.raw || 0).toString(16).toUpperCase().padStart(4, '0');
+          lines.push([item.slave, item.areaName || '', item.ref || item.offset, typ, val, hex].join('\t'));
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(lines.join('\n') + '\n');
+        setStatus(`已复制 ${Math.max(0, lines.length - 1)} 条结果到剪贴板。`);
+      } catch (err) {
+        setError('复制失败：' + (err && err.message ? err.message : '浏览器未授权剪贴板'));
+      }
+    });
+  }
 })();

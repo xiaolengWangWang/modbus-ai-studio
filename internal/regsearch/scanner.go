@@ -593,6 +593,68 @@ func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, are
 		appendSpan(snap, slave, area, off, off+1, SpanIllegal, byte(modbus.ExceptionIllegalDataAddress), 0, 0)
 		return false, false, false, false, nil
 	}
+	// In exact mode, linearly scan small <=8-register 0x02 blocks rather than paying 2*qty-1
+	// binary-split overhead on empty sub-blocks.
+	if !fast && qty <= 8 {
+		allOK := true
+		for cur := off; cur < off+qty; cur++ {
+			if ctx.Err() != nil {
+				return found, false, false, false, nil
+			}
+			addr := uint16(cur)
+			if cache != nil {
+				if oc, hit := cache[addr]; hit {
+					if oc.ok {
+						recordSingleCached(snap, slave, area, addr, oc.raw)
+						found = true
+						continue
+					}
+					if oc.illegal {
+						allOK = false
+						appendSpan(snap, slave, area, cur, cur+1, SpanIllegal, byte(modbus.ExceptionIllegalDataAddress), 0, 0)
+						continue
+					}
+				}
+			}
+			resp, err := readOnce(ctx, c, slave, area, addr, 1, timeout, delay, &snap.Summary.Requests)
+			if ctx.Err() != nil {
+				return found, false, false, false, nil
+			}
+			if errors.Is(err, modbus.ErrConnection) {
+				return found, false, false, false, err
+			}
+			if err == nil {
+				*consecTimeouts = 0
+				recordReadable(snap, slave, area, cur, 1, resp, false)
+				found = true
+				continue
+			}
+			allOK = false
+			if ex, ok := modbus.AsException(err); ok {
+				*consecTimeouts = 0
+				switch ex.Code {
+				case modbus.ExceptionIllegalFunction:
+					return found, false, true, false, nil
+				case modbus.ExceptionIllegalDataAddress:
+					appendSpan(snap, slave, area, cur, cur+1, SpanIllegal, byte(ex.Code), 0, 0)
+				default:
+					appendSpan(snap, slave, area, cur, cur+1, SpanError, byte(ex.Code), 0, 0)
+				}
+				continue
+			}
+			if errors.Is(err, modbus.ErrTimeout) {
+				*consecTimeouts++
+				appendSpan(snap, slave, area, cur, cur+1, SpanTimeout, 0, 0, 0)
+				if *consecTimeouts >= maxTimeouts {
+					return found, false, false, true, nil
+				}
+				continue
+			}
+			*consecTimeouts = 0
+			appendSpan(snap, slave, area, cur, cur+1, SpanError, 0, 0, 0)
+		}
+		return found, allOK, false, false, nil
+	}
 	half := qty / 2
 	halves := [][2]uint32{{off, half}, {off + half, qty - half}}
 	directOKHalves := 0

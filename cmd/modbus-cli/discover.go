@@ -30,6 +30,7 @@ type discoverOutput struct {
 	Candidates []regsearch.Candidate       `json:"candidates"`
 	Saved      string                      `json:"saved,omitempty"`
 	CSV        string                      `json:"csv,omitempty"`
+	MD         string                      `json:"md,omitempty"`
 }
 
 func runDiscover(ctx context.Context, args []string) {
@@ -57,7 +58,8 @@ func runDiscover(ctx context.Context, args []string) {
 	refinePath := fs.String("refine", "", "对已有快照 JSON 执行二次筛选（仅重读候选地址）")
 	deltaArg := fs.String("delta", "changed", "二次筛选条件：any / eq / changed / unchanged / inc / dec")
 	viewPath := fs.String("view", "", "离线读取已有快照 JSON 并按 -filter 过滤或导出 CSV（不连设备）")
-	csvPath := fs.String("csv", "", "将当前筛选结果导出为点表草稿 CSV")
+	csvPath := fs.String("csv", "", "将当前筛选结果导出为点表草稿或异常段 CSV")
+	mdPath := fs.String("md", "", "将当前筛选结果与汇总统计导出为 Markdown 巡检报告")
 	maxCands := fs.Int("max-candidates", regsearch.DefaultMaxCandidates, "候选结果上限")
 	maxTimeouts := fs.Int("max-timeouts", regsearch.DefaultMaxConsecutiveTimeouts, "单站连续超时熔断阈值")
 	chunkRegs := fs.Int("chunk", 0, "单次批量读取寄存器数（默认 120，范围 1–125；遇设备限长会自动降载）")
@@ -81,7 +83,7 @@ func runDiscover(ctx context.Context, args []string) {
 		if err != nil {
 			fail("读取搜索快照：%v", err)
 		}
-		emitDiscover(snap, filter, "offline", *savePath, *csvPath)
+		emitDiscover(snap, filter, "offline", *savePath, *csvPath, *mdPath)
 		return
 	}
 
@@ -138,7 +140,7 @@ func runDiscover(ctx context.Context, args []string) {
 			}
 			fail("二次筛选失败：%v", err)
 		}
-		emitDiscover(snap, filter, "refine", *savePath, *csvPath)
+		emitDiscover(snap, filter, "refine", *savePath, *csvPath, *mdPath)
 		return
 	}
 
@@ -152,11 +154,11 @@ func runDiscover(ctx context.Context, args []string) {
 			if len(prev.Spec.Slaves) == 0 {
 				fail("该快照在阶段 1 中断且尚未发现可续扫站号，请重新执行 discover")
 			}
-			emitDiscover(prev, filter, "resume", *savePath, *csvPath)
+			emitDiscover(prev, filter, "resume", *savePath, *csvPath, *mdPath)
 			return
 		}
 		if prev.Cursor.Complete {
-			emitDiscover(prev, filter, "resume", *savePath, *csvPath)
+			emitDiscover(prev, filter, "resume", *savePath, *csvPath, *mdPath)
 			return
 		}
 		spec := prev.Spec
@@ -178,7 +180,7 @@ func runDiscover(ctx context.Context, args []string) {
 			}
 			fail("续扫失败：%v", err)
 		}
-		emitDiscover(merged, filter, string(spec.Mode), *savePath, *csvPath)
+		emitDiscover(merged, filter, string(spec.Mode), *savePath, *csvPath, *mdPath)
 		return
 	}
 
@@ -259,10 +261,10 @@ func runDiscover(ctx context.Context, args []string) {
 		}
 		fail("搜索失败：%v", err)
 	}
-	emitDiscover(snap, filter, string(snap.Spec.Mode), *savePath, *csvPath)
+	emitDiscover(snap, filter, string(snap.Spec.Mode), *savePath, *csvPath, *mdPath)
 }
 
-func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabel, savePath, csvPath string) {
+func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabel, savePath, csvPath, mdPath string) {
 	if savePath != "" {
 		if err := regsearch.SaveSnapshot(savePath, snap); err != nil {
 			fail("保存搜索快照：%v", err)
@@ -276,6 +278,9 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 		}
 		saveNew(csvPath, data)
 	}
+	if mdPath != "" {
+		saveNew(mdPath, regsearch.ExportMarkdownReport(snap, view))
+	}
 	out := discoverOutput{
 		OK:         true,
 		Mode:       modeLabel,
@@ -288,6 +293,7 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 		Candidates: view.Candidates,
 		Saved:      savePath,
 		CSV:        csvPath,
+		MD:         mdPath,
 	}
 	output(out, func() {
 		if len(snap.SlaveHits) > 0 {
@@ -346,7 +352,10 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 			}
 		}
 		if csvPath != "" {
-			fmt.Printf("已导出点表草稿：%s\n", csvPath)
+			fmt.Printf("已导出结果 CSV：%s\n", csvPath)
+		}
+		if mdPath != "" {
+			fmt.Printf("已导出报告 MD：%s\n", mdPath)
 		}
 	})
 }

@@ -404,7 +404,6 @@
         <label class="check"><input id="rs-auto-slave" type="checkbox" checked> 先搜索站号（阶段 1）</label>
         <label>起始站号 <input id="rs-from" type="number" min="1" max="255" value="1"></label>
         <label>结束站号 <input id="rs-to" type="number" min="1" max="255" value="32"></label>
-        <label>阶段1试探地址（可选） <input id="rs-probe-addr" placeholder="如 40101"></label>
         <label>指定站号（跳过阶段1） <input id="rs-slaves" value="1" placeholder="如 1,2,5"></label>
         <label>范围模式
           <select id="rs-mode">
@@ -420,12 +419,26 @@
           </select>
         </label>
         <label>数据区/功能码 <input id="rs-areas" value="3,4" placeholder="1/2/3/4 或 4x,3x"></label>
-        <label>目标数值（可选） <input id="rs-value" placeholder="如 23.5"></label>
-        <label>容差 <input id="rs-tol" type="number" step="any" min="0" value="0.05"></label>
-        <label class="check"><input id="rs-scales" type="checkbox"> 尝试常用倍率</label>
-        <label>Hex 字节（可选） <input id="rs-hex" placeholder="如 41700000"></label>
-        <label>ASCII 文本（可选） <input id="rs-needle" placeholder="如 SN123"></label>
       </div>
+      <div class="field-bar rs-presets">
+        <span class="muted small">快捷范围：</span>
+        <button type="button" class="ghost" data-rs-preset="0:200">0:200</button>
+        <button type="button" class="ghost" data-rs-preset="0:2000">0:2000</button>
+        <button type="button" class="ghost" data-rs-preset="full">全量 0–65535</button>
+      </div>
+      <details class="rs-adv">
+        <summary>高级匹配与链路参数（数值 / Hex / 文本 / 批量 / 节流）</summary>
+        <div class="fields">
+          <label>阶段1试探地址（可选） <input id="rs-probe-addr" placeholder="如 40101"></label>
+          <label>目标数值（可选） <input id="rs-value" placeholder="如 23.5"></label>
+          <label>容差 <input id="rs-tol" type="number" step="any" min="0" value="0.05"></label>
+          <label class="check"><input id="rs-scales" type="checkbox"> 尝试常用倍率</label>
+          <label>Hex 字节（可选） <input id="rs-hex" placeholder="如 41700000"></label>
+          <label>ASCII 文本（可选） <input id="rs-needle" placeholder="如 SN123"></label>
+          <label>单批寄存器数 <input id="rs-chunk" type="number" min="1" max="125" value="120"></label>
+          <label>请求间隔 ms <input id="rs-delay" type="number" min="0" max="5000" value="0"></label>
+        </div>
+      </details>
       <div class="field-bar">
         <button id="rs-start" type="submit" class="primary">开始搜索</button>
         <button id="rs-stop" type="button" hidden>停止</button>
@@ -439,7 +452,9 @@
         <button id="rs-refine" type="button" disabled>二次筛选</button>
       </div>
     </form>
-    <p id="rs-status" class="muted">仅执行只读 FC01–04 扫描；搜索完成后可本地零发包筛选“可用 / 非 0”。</p>
+    <div id="rs-summary" class="rs-summary" hidden></div>
+    <p id="rs-slaves-found" class="muted small" hidden></p>
+    <p id="rs-status" class="muted">仅执行只读 FC01–04 扫描；搜索完成后可本地零发包筛选“可用 / 非 0”并导出 CSV、Markdown 报告或快照。</p>
     <div id="rs-error" class="error" role="alert"></div>
     <div class="field-bar">
       <label>结果筛选
@@ -453,8 +468,13 @@
         </select>
       </label>
       <input id="rs-text" type="search" placeholder="按地址、值、Hex、站号筛选…" aria-label="筛选搜索结果">
-      <button id="rs-csv" type="button" disabled>导出点表草稿 CSV</button>
-      <button id="rs-json" type="button" disabled>下载快照 JSON</button>
+    </div>
+    <div class="field-bar rs-export-bar">
+      <span class="muted small">导出结果：</span>
+      <button id="rs-csv" type="button" class="primary" disabled>导出结果 CSV</button>
+      <button id="rs-md" type="button" disabled>导出报告 MD</button>
+      <button id="rs-json" type="button" disabled>导出快照 JSON</button>
+      <button id="rs-copy" type="button" disabled>复制结果</button>
     </div>
     <div id="rs-results" class="field-scroll"></div>
   </div>

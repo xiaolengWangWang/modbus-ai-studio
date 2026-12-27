@@ -533,8 +533,17 @@ func (s *Server) handleRegSearchExport(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		name = "regsearch-draft.csv"
+		if filter.ErrorsOnly {
+			name = "regsearch-errors.csv"
+		} else {
+			name = "regsearch-result.csv"
+		}
 		ctype = "text/csv; charset=utf-8"
+	case "md", "markdown":
+		view := regsearch.FilterSnapshot(snap, filter)
+		data = regsearch.ExportMarkdownReport(snap, view)
+		name = "regsearch-report.md"
+		ctype = "text/markdown; charset=utf-8"
 	case "json":
 		data, err = json.MarshalIndent(snap, "", "  ")
 		if err != nil {
@@ -545,7 +554,7 @@ func (s *Server) handleRegSearchExport(w http.ResponseWriter, r *http.Request) {
 		name = "regsearch-snapshot.json"
 		ctype = "application/json; charset=utf-8"
 	default:
-		writeError(w, http.StatusBadRequest, "format 仅支持 csv 或 json")
+		writeError(w, http.StatusBadRequest, "format 仅支持 csv、md 或 json")
 		return
 	}
 	w.Header().Set("Content-Type", ctype)

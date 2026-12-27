@@ -575,6 +575,14 @@ dialog h3 { font-size: 18px; }
 #regsearch-dialog table { width: 100%; border-spacing: 0; font-variant-numeric: tabular-nums; }
 #regsearch-dialog td, #regsearch-dialog th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 #regsearch-dialog th { position: sticky; top: 0; background: var(--head); color: var(--text); }
+#regsearch-dialog .rs-adv { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; background: var(--head); }
+#regsearch-dialog .rs-adv summary { cursor: pointer; font-weight: 600; font-size: 12.5px; color: var(--text); }
+#regsearch-dialog .rs-adv[open] summary { margin-bottom: 8px; }
+#regsearch-dialog .rs-presets > :last-child, #regsearch-dialog .rs-export-bar > :last-child { margin-left: 0; }
+#regsearch-dialog .rs-summary { display: flex; flex-wrap: wrap; gap: 6px; }
+#regsearch-dialog .rs-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--head); border: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
+#regsearch-dialog .rs-chip.ok { border-color: var(--ok); color: var(--ok); }
+#regsearch-dialog .rs-chip.err { border-color: var(--err); color: var(--err); }
 @media (max-width: 520px) {
   #regsearch-dialog > header, #regsearch-dialog .field-body { padding: 10px; }
   #regsearch-dialog .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

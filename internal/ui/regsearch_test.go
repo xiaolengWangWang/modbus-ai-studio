@@ -17,8 +17,13 @@ func TestRegSearchDialogMenuAndGuards(t *testing.T) {
 		if top == nil {
 			t.Fatal("expected regsearch dialog overlay")
 		}
-		if len(findButtons(top, "开始搜索")) == 0 || len(findButtons(top, "新建读取窗口")) == 0 {
-			t.Fatal("regsearch dialog missing expected action buttons")
+		if len(findButtons(top, "开始搜索")) == 0 ||
+			len(findButtons(top, "新建读取窗口")) == 0 ||
+			len(findButtons(top, "导出结果 CSV")) == 0 ||
+			len(findButtons(top, "导出报告 MD")) == 0 ||
+			len(findButtons(top, "导出快照 JSON")) == 0 ||
+			len(findButtons(top, "复制结果")) == 0 {
+			t.Fatal("regsearch dialog missing expected action or export buttons")
 		}
 		clearOverlays(ws)
 

@@ -23,14 +23,14 @@ import (
 )
 
 type regSearchRow struct {
-	text  string
+	cols  [7]string
 	cand  *regsearch.Candidate
 	entry *regsearch.RegisterEntry
 }
 
 // openRegSearchDialog opens the two-stage "搜索站号与寄存器" wizard:
 // Stage 1 discovers online Slave IDs (or uses presetSlaves), Stage 2 scans segmented or full (0–65535)
-// ranges strictly read-only, then filters results locally (usable / non-zero / zero / changed / error).
+// ranges strictly read-only, filters results locally (zero bus traffic), and exports CSV / Markdown / JSON / Clipboard.
 func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	if ws.rejectWhileProbing("搜索寄存器") {
 		return
@@ -44,6 +44,8 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	fromEntry := intEntry(1)
 	toEntry := intEntry(247)
 	slaveTmoEntry := intEntry(200)
+	probeAddrEntry := widget.NewEntry()
+	probeAddrEntry.SetPlaceHolder("可选：阶段1优先试探地址，如 40101")
 	slavesEntry := widget.NewEntry()
 	slavesEntry.SetPlaceHolder("例如 1, 2, 5")
 	if len(presetSlaves) > 0 {
@@ -63,7 +65,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	rangeEntry := widget.NewEntry()
 	rangeEntry.SetText("0:2000")
 	rangeEntry.SetPlaceHolder("如 40001:200, 41001:100 或 0-1999")
-	strategySel := widget.NewSelect([]string{"快速跃迁（推荐）", "精确全量（不漏点）"}, nil)
+	strategySel := widget.NewSelect([]string{"快速跃迁（推荐）", "精确全量（不漏点，较慢）"}, nil)
 	strategySel.SetSelected("快速跃迁（推荐）")
 
 	syncFields := func() {
@@ -72,11 +74,13 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			fromEntry.Disable()
 			toEntry.Disable()
 			slaveTmoEntry.Disable()
+			probeAddrEntry.Disable()
 			slavesEntry.Enable()
 		} else {
 			fromEntry.Enable()
 			toEntry.Enable()
 			slaveTmoEntry.Enable()
+			probeAddrEntry.Enable()
 			slavesEntry.Disable()
 		}
 		if rangeMode.Selected == "全量搜索 (0–65535)" {
@@ -98,16 +102,24 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	chkFC01 := widget.NewCheck("FC01 线圈(0x)", nil)
 	chkFC02 := widget.NewCheck("FC02 离散(1x)", nil)
 
+	// Advanced matching & link pacing fields (in collapsible accordion).
 	valEntry := widget.NewEntry()
-	valEntry.SetPlaceHolder("可选：目标数值（如 23.5）")
+	valEntry.SetPlaceHolder("可选：目标数值，如 23.5")
 	tolEntry := widget.NewEntry()
 	tolEntry.SetText("0.05")
-	tryScalesChk := widget.NewCheck("尝试常用倍率", nil)
+	tryScalesChk := widget.NewCheck("尝试常用倍率 (0.1/0.01…)", nil)
+	hexEntry := widget.NewEntry()
+	hexEntry.SetPlaceHolder("可选：Hex 字节，如 41BC147B")
 	strEntry := widget.NewEntry()
-	strEntry.SetPlaceHolder("可选：ASCII 文本")
+	strEntry.SetPlaceHolder("可选：ASCII 文本，如 SN123")
+	chunkEntry := intEntry(regsearch.DefaultChunkRegs)
+	delayEntry := intEntry(0)
 
-	statusLabel := widget.NewLabel("仅执行只读 FC01–04 扫描；搜索完成后可本地零发包筛选“可用 / 非 0”。")
+	statusLabel := widget.NewLabel("仅执行只读 FC01–04 扫描；搜索完成后可本地零发包筛选“可用 / 非 0”并导出 CSV、Markdown 报告或快照。")
 	statusLabel.Wrapping = fyne.TextWrapWord
+	slavesLabel := widget.NewLabel("")
+	slavesLabel.Wrapping = fyne.TextWrapWord
+	slavesLabel.Hide()
 	prog := widget.NewProgressBar()
 	prog.Min, prog.Max = 0, 1
 
@@ -123,45 +135,84 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	filterSel := widget.NewSelect(filterOptions, nil)
 	filterSel.SetSelected("可用且非 0")
 	keywordEntry := widget.NewEntry()
-	keywordEntry.SetPlaceHolder("按地址、值、Hex、站号即时筛选…")
+	keywordEntry.SetPlaceHolder("按地址、值、Hex、站号即时筛选（零发包）…")
+	countBadge := widget.NewLabel("0 项")
 
 	var (
 		hasSnap     bool
 		snap        regsearch.Snapshot
 		currentView regsearch.FilterView
 		rows        []regSearchRow
+		headers     = [7]string{"站号", "区域", "地址", "类型 / 字节序", "当前值", "Hex", "标记"}
 		selectedRow = -1
 		closed      bool
 		cancelRun   context.CancelFunc
 	)
 
-	list := widget.NewList(
-		func() int { return len(rows) },
+	tbl := widget.NewTable(
+		func() (int, int) { return len(rows), len(headers) },
 		func() fyne.CanvasObject {
 			lbl := widget.NewLabel("")
 			lbl.Truncation = fyne.TextTruncateEllipsis
 			return lbl
 		},
-		func(id widget.ListItemID, obj fyne.CanvasObject) {
-			if id < 0 || id >= len(rows) {
+		func(id widget.TableCellID, obj fyne.CanvasObject) {
+			lbl := obj.(*widget.Label)
+			if id.Row < 0 || id.Row >= len(rows) || id.Col < 0 || id.Col >= len(headers) {
+				lbl.SetText("")
 				return
 			}
-			obj.(*widget.Label).SetText(rows[id].text)
+			lbl.SetText(rows[id.Row].cols[id.Col])
 		},
 	)
-	list.OnSelected = func(id widget.ListItemID) { selectedRow = id }
-	list.OnUnselected = func(widget.ListItemID) { selectedRow = -1 }
+	tbl.ShowHeaderRow = true
+	tbl.CreateHeader = func() fyne.CanvasObject {
+		lbl := widget.NewLabel("")
+		lbl.TextStyle = fyne.TextStyle{Bold: true}
+		return lbl
+	}
+	tbl.UpdateHeader = func(id widget.TableCellID, obj fyne.CanvasObject) {
+		lbl := obj.(*widget.Label)
+		if id.Row == -1 && id.Col >= 0 && id.Col < len(headers) {
+			lbl.SetText(headers[id.Col])
+		} else {
+			lbl.SetText("")
+		}
+	}
+	colWidths := [7]float32{58, 52, 92, 132, 150, 128, 180}
+	for i, w := range colWidths {
+		tbl.SetColumnWidth(i, w)
+	}
+	tbl.OnSelected = func(id widget.TableCellID) {
+		if id.Row >= 0 && id.Row < len(rows) {
+			selectedRow = id.Row
+		}
+	}
+	tbl.OnUnselected = func(widget.TableCellID) { selectedRow = -1 }
 
-	var startBtn, stopBtn, refineBtn, openWinBtn, csvBtn, saveSnapBtn, loadSnapBtn *widget.Button
+	var startBtn, stopBtn, refineBtn, openWinBtn, csvBtn, mdBtn, saveSnapBtn, copyBtn, loadSnapBtn *widget.Button
 
 	refreshList := func() {
 		rows = nil
 		selectedRow = -1
-		list.UnselectAll()
+		tbl.UnselectAll()
 		if !hasSnap {
-			list.Refresh()
+			countBadge.SetText("0 项")
+			slavesLabel.Hide()
+			tbl.Refresh()
 			return
 		}
+		if len(snap.SlaveHits) > 0 {
+			parts := make([]string, 0, len(snap.SlaveHits))
+			for _, h := range snap.SlaveHits {
+				parts = append(parts, fmt.Sprintf("Slave %d (%.1fms)", h.Slave, h.RTTMS))
+			}
+			slavesLabel.SetText("阶段 1 发现站号：" + strings.Join(parts, "、"))
+			slavesLabel.Show()
+		} else {
+			slavesLabel.Hide()
+		}
+
 		preset := filterMap[filterSel.Selected]
 		f, err := regsearch.FilterFromPreset(preset)
 		if err != nil {
@@ -171,47 +222,87 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		currentView = regsearch.FilterSnapshot(snap, f)
 
 		if f.ErrorsOnly {
+			headers = [7]string{"站号", "区域", "地址区间", "数量", "状态", "异常码", "说明"}
 			for _, sp := range currentView.Spans {
+				exc := "—"
+				if sp.ExcCode != 0 {
+					exc = fmt.Sprintf("0x%02X", sp.ExcCode)
+				}
 				rows = append(rows, regSearchRow{
-					text: fmt.Sprintf("Slave %d · %s %s · %s (异常 0x%02X, 共 %d)", sp.Slave, sp.AreaName, sp.RefSpan, sp.State, sp.ExcCode, sp.Count),
+					cols: [7]string{
+						strconv.Itoa(int(sp.Slave)),
+						sp.AreaName,
+						sp.RefSpan,
+						strconv.Itoa(sp.Count),
+						string(sp.State),
+						exc,
+						fmt.Sprintf("起始偏移 %d", sp.Start),
+					},
 				})
 			}
 		} else if len(currentView.Candidates) > 0 {
+			headers = [7]string{"站号", "区域", "地址", "类型 / 字节序", "当前值", "Hex", "标记"}
 			for i := range currentView.Candidates {
 				c := &currentView.Candidates[i]
 				tag := ""
 				if c.Changed {
-					tag = fmt.Sprintf(" · 变化(%s→%s)", c.PrevValueText, c.ValueText)
+					tag = fmt.Sprintf("变化 (%s→%s)", c.PrevValueText, c.ValueText)
 				} else if c.BatchOnly && c.Zero {
-					tag = " · 批量全0"
+					tag = "批量全0"
+				} else if c.Scale != 0 && c.Scale != 1 {
+					tag = fmt.Sprintf("倍率 ×%g", c.Scale)
+				}
+				typOrd := string(c.Type)
+				if c.Order != "" {
+					typOrd += " " + string(c.Order)
 				}
 				rows = append(rows, regSearchRow{
-					text: fmt.Sprintf("Slave %d · %s %-7s · %-7s %-4s = %-12s (Hex %s)%s",
-						c.Slave, c.AreaName, c.Ref, c.Type, c.Order, c.ValueText, c.Hex, tag),
+					cols: [7]string{
+						strconv.Itoa(int(c.Slave)),
+						c.AreaName,
+						c.Ref,
+						typOrd,
+						c.ValueText,
+						c.Hex,
+						tag,
+					},
 					cand: c,
 				})
 			}
 		} else {
+			headers = [7]string{"站号", "区域", "地址", "类型", "原始值", "Hex", "标记"}
 			for i := range currentView.Entries {
 				e := &currentView.Entries[i]
 				tag := ""
 				if e.Changed {
-					tag = " · 变化"
+					tag = "变化"
 				} else if e.BatchOnly && e.Zero {
-					tag = " · 批量全0"
+					tag = "批量全0"
+				}
+				dt := "UINT16"
+				if e.Area == modbus.AreaCoils || e.Area == modbus.AreaDiscreteInputs {
+					dt = "BOOL"
 				}
 				rows = append(rows, regSearchRow{
-					text: fmt.Sprintf("Slave %d · %s %-7s = %-6d (Hex %04X)%s",
-						e.Slave, e.AreaName, e.Ref, e.Raw, e.Raw, tag),
+					cols: [7]string{
+						strconv.Itoa(int(e.Slave)),
+						e.AreaName,
+						e.Ref,
+						dt,
+						strconv.FormatUint(uint64(e.Raw), 10),
+						fmt.Sprintf("%04X", e.Raw),
+						tag,
+					},
 					entry: e,
 				})
 			}
 		}
+		countBadge.SetText(fmt.Sprintf("%d 项", len(rows)))
 		statusLabel.SetText(fmt.Sprintf("已扫描站号 %d · 请求 %d · 可用 %d（非0 %d / 全0 %d）· 异常段 %d · 当前筛选[%s]：%d 项",
 			snap.Summary.SlavesScanned, snap.Summary.Requests, snap.Summary.ReadableEntries,
 			snap.Summary.NonZeroEntries, snap.Summary.ZeroEntries, snap.Summary.ErrorSpans,
 			filterSel.Selected, len(rows)))
-		list.Refresh()
+		tbl.Refresh()
 	}
 
 	setRunning := func(running bool) {
@@ -228,12 +319,16 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 				refineBtn.Enable()
 				openWinBtn.Enable()
 				csvBtn.Enable()
+				mdBtn.Enable()
 				saveSnapBtn.Enable()
+				copyBtn.Enable()
 			} else {
 				refineBtn.Disable()
 				openWinBtn.Disable()
 				csvBtn.Disable()
+				mdBtn.Disable()
 				saveSnapBtn.Disable()
+				copyBtn.Disable()
 			}
 		}
 	}
@@ -272,14 +367,21 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			dialog.ShowError(errors.New("请至少勾选一个数据区（FC01–04）"), ws.win)
 			return
 		}
+		chunkVal := atoi(chunkEntry)
+		if strings.TrimSpace(chunkEntry.Text) == "" {
+			chunkVal = regsearch.DefaultChunkRegs
+		}
+		delayMS := atoi(delayEntry)
 		spec := regsearch.SearchSpec{
-			Areas:   areas,
-			Mode:    regsearch.ModeSegmented,
-			Timeout: 500 * time.Millisecond,
+			Areas:        areas,
+			Mode:         regsearch.ModeSegmented,
+			Timeout:      500 * time.Millisecond,
+			ChunkRegs:    chunkVal,
+			RequestDelay: time.Duration(delayMS) * time.Millisecond,
 		}
 		if rangeMode.Selected == "全量搜索 (0–65535)" {
 			spec.Mode = regsearch.ModeFull
-			if strategySel.Selected == "精确全量（不漏点）" {
+			if strings.HasPrefix(strategySel.Selected, "精确全量") {
 				spec.Strategy = regsearch.StrategyExact
 			} else {
 				spec.Strategy = regsearch.StrategyFast
@@ -293,11 +395,22 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			spec.Ranges = rngs
 		}
 
-		// Optional value / string matching query.
+		// Optional value / hex / string matching query.
 		valText := strings.TrimSpace(valEntry.Text)
+		hexText := strings.TrimSpace(hexEntry.Text)
 		strText := strings.TrimSpace(strEntry.Text)
-		if valText != "" && strText != "" {
-			dialog.ShowError(errors.New("目标数值与 ASCII 文本一次只能填一项"), ws.win)
+		qCount := 0
+		if valText != "" {
+			qCount++
+		}
+		if hexText != "" {
+			qCount++
+		}
+		if strText != "" {
+			qCount++
+		}
+		if qCount > 1 {
+			dialog.ShowError(errors.New("目标数值、Hex 字节与 ASCII 文本一次只能填一项"), ws.win)
 			return
 		}
 		if valText != "" {
@@ -317,6 +430,8 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 				Tolerance:       tol,
 				TryCommonScales: tryScalesChk.Checked,
 			}
+		} else if hexText != "" {
+			spec.Query = regsearch.Query{Kind: regsearch.QueryHex, Hex: hexText}
 		} else if strText != "" {
 			spec.Query = regsearch.Query{Kind: regsearch.QueryString, Needle: strText}
 		}
@@ -352,6 +467,14 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			dspec.FromSlave = from
 			dspec.ToSlave = to
 			dspec.SlaveTimeout = stmo
+			if pa := strings.TrimSpace(probeAddrEntry.Text); pa != "" {
+				p, err := slavescan.ParseProbe(pa)
+				if err != nil {
+					dialog.ShowError(fmt.Errorf("试探地址 %s：%v", pa, err), ws.win)
+					return
+				}
+				dspec.SlaveProbes = []slavescan.Probe{p}
+			}
 		}
 		if err := dspec.Validate(); err != nil {
 			dialog.ShowError(err, ws.win)
@@ -435,6 +558,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			})
 		}()
 	})
+	startBtn.Importance = widget.HighImportance
 
 	stopBtn = widget.NewButton("停止", func() {
 		if cancelRun != nil {
@@ -596,7 +720,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	})
 	openWinBtn.Disable()
 
-	csvBtn = widget.NewButton("导出点表草稿 CSV", func() {
+	csvBtn = widget.NewButton("导出结果 CSV", func() {
 		if !hasSnap {
 			return
 		}
@@ -605,11 +729,25 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			dialog.ShowError(err, ws.win)
 			return
 		}
-		ws.saveDiagnosticFile("regsearch-draft.csv", data)
+		name := "regsearch-result.csv"
+		if currentView.Filter.ErrorsOnly {
+			name = "regsearch-errors.csv"
+		}
+		ws.saveDiagnosticFile(name, data)
 	})
+	csvBtn.Importance = widget.HighImportance
 	csvBtn.Disable()
 
-	saveSnapBtn = widget.NewButton("保存快照 JSON", func() {
+	mdBtn = widget.NewButton("导出报告 MD", func() {
+		if !hasSnap {
+			return
+		}
+		data := regsearch.ExportMarkdownReport(snap, currentView)
+		ws.saveDiagnosticFile("regsearch-report.md", data)
+	})
+	mdBtn.Disable()
+
+	saveSnapBtn = widget.NewButton("导出快照 JSON", func() {
 		if !hasSnap {
 			return
 		}
@@ -621,6 +759,18 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		ws.saveDiagnosticFile("regsearch-snapshot.json", append(b, '\n'))
 	})
 	saveSnapBtn.Disable()
+
+	copyBtn = widget.NewButton("复制结果", func() {
+		if !hasSnap {
+			return
+		}
+		txt := regsearch.FormatClipboardText(currentView)
+		if ws.app != nil && ws.app.Clipboard() != nil {
+			ws.app.Clipboard().SetContent(txt)
+			statusLabel.SetText(fmt.Sprintf("已复制当前筛选的 %d 条结果到剪贴板（可直接粘贴至 Excel 或工单）。", len(rows)))
+		}
+	})
+	copyBtn.Disable()
 
 	loadSnapBtn = widget.NewButton("打开快照…", func() {
 		showFileOpen(ws.win, "打开寄存器搜索快照 JSON", []string{".json"}, func(f fyne.URIReadCloser, err error) {
@@ -656,29 +806,70 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		})
 	})
 
+	// Quick range preset buttons for common site workflows.
+	preset200 := widget.NewButton("0:200", func() { rangeMode.SetSelected("分段搜索"); rangeEntry.SetText("0:200") })
+	preset2000 := widget.NewButton("0:2000", func() { rangeMode.SetSelected("分段搜索"); rangeEntry.SetText("0:2000") })
+	presetFull := widget.NewButton("全量", func() { rangeMode.SetSelected("全量搜索 (0–65535)") })
+
+	advContent := container.NewVBox(
+		container.NewGridWithColumns(4,
+			widget.NewLabel("目标数值"), valEntry,
+			widget.NewLabel("容差 (±)"), tolEntry,
+		),
+		container.NewGridWithColumns(4,
+			widget.NewLabel("Hex 字节"), hexEntry,
+			widget.NewLabel("ASCII 文本"), strEntry,
+		),
+		container.NewGridWithColumns(4,
+			widget.NewLabel("阶段1试探地址"), probeAddrEntry,
+			tryScalesChk, widget.NewLabel(""),
+		),
+		container.NewGridWithColumns(4,
+			widget.NewLabel("单批寄存器数 (1–125)"), chunkEntry,
+			widget.NewLabel("请求间隔 (ms)"), delayEntry,
+		),
+	)
+	advAccordion := widget.NewAccordion(widget.NewAccordionItem("高级匹配与链路参数（数值 / Hex / 文本 / 批量 / 节流）", advContent))
+
 	stageBox := container.NewVBox(
-		container.NewGridWithColumns(2, widget.NewLabel("发现方式"), stageMode),
-		container.NewGridWithColumns(4, widget.NewLabel("站号起/止/ms"), fromEntry, toEntry, slaveTmoEntry),
-		container.NewGridWithColumns(2, widget.NewLabel("指定站号（跳过阶段1）"), slavesEntry),
-		container.NewGridWithColumns(3, rangeMode, rangeEntry, strategySel),
-		container.NewHBox(chkFC03, chkFC04, chkFC01, chkFC02),
-		container.NewGridWithColumns(4, valEntry, tolEntry, tryScalesChk, strEntry),
-		container.NewHBox(startBtn, stopBtn, refineBtn, loadSnapBtn),
+		container.NewGridWithColumns(4,
+			widget.NewLabel("发现方式"), stageMode,
+			widget.NewLabel("指定站号"), slavesEntry,
+		),
+		container.NewGridWithColumns(6,
+			widget.NewLabel("起始站号"), fromEntry,
+			widget.NewLabel("结束站号"), toEntry,
+			widget.NewLabel("站号超时ms"), slaveTmoEntry,
+		),
+		container.NewBorder(nil, nil,
+			container.NewHBox(widget.NewLabel("搜索范围"), rangeMode),
+			container.NewHBox(strategySel, preset200, preset2000, presetFull),
+			rangeEntry,
+		),
+		container.NewBorder(nil, nil,
+			container.NewHBox(widget.NewLabel("数据区"), chkFC03, chkFC04, chkFC01, chkFC02),
+			container.NewHBox(startBtn, stopBtn, refineBtn, loadSnapBtn),
+		),
+		advAccordion,
 		prog,
 		statusLabel,
+		slavesLabel,
 	)
 
 	filterBar := container.NewBorder(nil, nil,
 		container.NewHBox(widget.NewLabel("结果筛选"), filterSel),
-		nil,
+		countBadge,
 		keywordEntry,
 	)
-	actionsBar := container.NewHBox(openWinBtn, csvBtn, saveSnapBtn)
+	actionsBar := container.NewBorder(nil, nil,
+		openWinBtn,
+		container.NewHBox(widget.NewLabel("导出："), csvBtn, mdBtn, saveSnapBtn, copyBtn),
+	)
 	body := container.NewBorder(
 		container.NewVBox(stageBox, widget.NewSeparator(), filterBar),
 		actionsBar,
 		nil, nil,
-		list,
+		tbl,
 	)
 
 	d := dialog.NewCustom("搜索站号与寄存器（只读）", "关闭", body, ws.win)
@@ -689,7 +880,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		}
 	})
 	size := ws.win.Canvas().Size()
-	d.Resize(fyne.NewSize(min(960, size.Width*0.95), min(680, size.Height*0.92)))
+	d.Resize(fyne.NewSize(min(1040, size.Width*0.96), min(720, size.Height*0.94)))
 	d.Show()
 }
 

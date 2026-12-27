@@ -374,6 +374,24 @@ func TestResumeMergeSnapshotAndCSVExport(t *testing.T) {
 	if _, err := os.Stat(snapPath); err != nil {
 		t.Fatal(err)
 	}
+
+	// Verify Markdown report, clipboard TSV, and error-span CSV export.
+	errView := FilterView{
+		Filter: FilterSpec{Preset: "error", ErrorsOnly: true},
+		Spans:  []AddressSpan{{Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x", Start: 10, End: 19, Count: 10, RefSpan: "40011–40020", State: SpanIllegal, ExcCode: 0x02}},
+	}
+	errCSV, err := ExportDraftCSV(errView)
+	if err != nil || !strings.Contains(string(errCSV), "起始地址,结束地址") || !strings.Contains(string(errCSV), "0x02") {
+		t.Fatalf("error-span CSV export failed: err=%v csv=%q", err, string(errCSV))
+	}
+	md := string(ExportMarkdownReport(merged, FilterSnapshot(merged, FilterSpec{Preset: "nonzero", Usable: true, NonZero: true})))
+	if !strings.Contains(md, "# Modbus 站号与寄存器只读搜索报告") || !strings.Contains(md, "## 汇总统计") {
+		t.Fatalf("markdown report missing sections: %q", md[:min(len(md), 200)])
+	}
+	tsv := FormatClipboardText(FilterSnapshot(merged, FilterSpec{Preset: "nonzero", Usable: true, NonZero: true}))
+	if !strings.Contains(tsv, "站号\t区域\t地址") {
+		t.Fatalf("clipboard TSV missing header: %q", tsv[:min(len(tsv), 120)])
+	}
 }
 
 func TestStringAndScaleMatching(t *testing.T) {
