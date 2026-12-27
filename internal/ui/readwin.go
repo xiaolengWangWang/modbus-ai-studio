@@ -55,6 +55,7 @@ type readWindow struct {
 	consecutiveFailures           int
 	recoveredAt                   time.Time
 	failedRequest, failedResponse modbus.Packet
+	lastRequestID                 uint64
 
 	inner      *container.InnerWindow // 多文档区域里的子窗口，标题栏显示窗口编号、地址和格式（mdi.go）
 	pos        fyne.Position          // 子窗口不最大化时的位置和大小
@@ -553,6 +554,7 @@ func (w *readWindow) reset() {
 	w.lastStart, w.actualScan = time.Time{}, 0
 	w.consecutiveFailures = 0
 	w.failedRequest, w.failedResponse = modbus.Packet{}, modbus.Packet{}
+	w.lastRequestID = 0
 	w.mu.Unlock()
 	w.lastObservedTx = 0
 	w.refresh()
@@ -837,6 +839,9 @@ func (w *readWindow) run(ctx context.Context, c *modbus.Client, d readDef, gen i
 			w.consecutiveFailures = 0
 			w.changed = diffRegs(w.regs, vals)
 			w.regs, w.lastOK, w.err = vals, time.Now(), nil
+			if reqID != 0 {
+				w.lastRequestID = reqID
+			}
 			logOK = w.fault != ""
 			w.fault = ""
 		} else {

@@ -212,14 +212,22 @@ func extract(f *zip.File, dst string) error {
 	return w.Close()
 }
 
-// cleanupDir removes only known package backups with an existing regular target.
+// cleanupDir removes only known package backups with an existing regular target
+// for the current Windows edition.
 func cleanupDir(dir string) {
+	cleanupDirForEdition(dir, edition.Compat)
+}
+
+func cleanupDirForEdition(dir string, allowCompat bool) {
 	release, err := acquireInstallLock(dir)
 	if err != nil {
 		return
 	}
 	defer release()
 	for _, name := range windowsPackageFiles {
+		if !allowedWindowsFile(name, allowCompat) {
+			continue
+		}
 		target := filepath.Join(dir, name)
 		info, err := os.Lstat(target)
 		if err != nil || !info.Mode().IsRegular() {

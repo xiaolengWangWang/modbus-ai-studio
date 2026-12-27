@@ -84,13 +84,15 @@ func (w *readWindow) latestDiagnosticPacketID(fault error) int64 {
 	if w == nil {
 		return 0
 	}
-	if fault != nil {
-		w.mu.Lock()
-		reqID := w.failedRequest.RequestID
-		w.mu.Unlock()
-		if reqID > 0 {
-			return int64(reqID)
-		}
+	w.mu.Lock()
+	failedReqID := w.failedRequest.RequestID
+	lastReqID := w.lastRequestID
+	w.mu.Unlock()
+	if fault != nil && failedReqID > 0 {
+		return int64(failedReqID)
+	}
+	if fault == nil && lastReqID > 0 {
+		return int64(lastReqID)
 	}
 	if w.ws == nil {
 		return 0
@@ -109,8 +111,20 @@ func (w *readWindow) latestDiagnosticPacketID(fault error) int64 {
 	for i := count - 1; i >= 0; i-- {
 		idx := (w.ws.ring.n - count + i) % total
 		p := w.ws.ring.buf[idx]
-		if p.RequestID > 0 && p.Slave == d.Slave && p.Function == d.Function {
+		if p.RequestID > 0 && p.Slave == d.Slave && p.Function == d.Function &&
+			p.Address == d.Start && int(p.Count) == d.Qty {
 			return int64(p.RequestID)
+		}
+	}
+	if w.smartPoll {
+		end := int(d.Start) + d.Qty
+		for i := count - 1; i >= 0; i-- {
+			idx := (w.ws.ring.n - count + i) % total
+			p := w.ws.ring.buf[idx]
+			if p.RequestID > 0 && p.Slave == d.Slave && p.Function == d.Function &&
+				p.Count > 0 && p.Address >= d.Start && int(p.Address)+int(p.Count) <= end {
+				return int64(p.RequestID)
+			}
 		}
 	}
 	return 0

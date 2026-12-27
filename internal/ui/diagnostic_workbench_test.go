@@ -132,3 +132,53 @@ func TestCSVPreviewApplyAndCancel(t *testing.T) {
 		clearOverlays(ws)
 	})
 }
+
+func TestDiagnosticWorkbenchPacketIDMatchesWindowAddressAndCount(t *testing.T) {
+	ws := openWS(t, test.NewTempApp(t), false)
+	now := time.Now()
+	locked(func() {
+		d1 := defaultDef()
+		d1.Slave, d1.Function, d1.Start, d1.Qty = 1, modbus.FuncReadHoldingRegisters, 0, 10
+		d2 := defaultDef()
+		d2.Slave, d2.Function, d2.Start, d2.Qty = 1, modbus.FuncReadHoldingRegisters, 100, 5
+		d3 := defaultDef()
+		d3.Slave, d3.Function, d3.Start, d3.Qty = 1, modbus.FuncReadHoldingRegisters, 200, 4
+
+		w1 := ws.addWindow(d1)
+		w2 := ws.addWindow(d2)
+		w3 := ws.addWindow(d3)
+
+		for _, w := range []*readWindow{w1, w2, w3} {
+			w.mu.Lock()
+			w.regs = make([]uint16, w.def.Qty)
+			w.lastOK = now
+			w.mu.Unlock()
+		}
+
+		ws.ring.mu.Lock()
+		ws.ring.buf[ws.ring.n%len(ws.ring.buf)] = modbus.Packet{
+			Time: now, RequestID: 101, Dir: modbus.DirRX, Mode: modbus.ModeTCP,
+			Slave: 1, Function: modbus.FuncReadHoldingRegisters, Address: 0, Count: 10, Status: modbus.StatusSuccess,
+		}
+		ws.ring.n++
+		ws.ring.buf[ws.ring.n%len(ws.ring.buf)] = modbus.Packet{
+			Time: now.Add(50 * time.Millisecond), RequestID: 102, Dir: modbus.DirRX, Mode: modbus.ModeTCP,
+			Slave: 1, Function: modbus.FuncReadHoldingRegisters, Address: 100, Count: 5, Status: modbus.StatusSuccess,
+		}
+		ws.ring.n++
+		ws.ring.mu.Unlock()
+
+		items1, _, _ := w1.diagnosticItems()
+		items2, _, _ := w2.diagnosticItems()
+		items3, _, _ := w3.diagnosticItems()
+		if len(items1) == 0 || items1[0].PacketID != 101 {
+			t.Fatalf("window 1 selected wrong packet: got %+v, want PacketID=101", items1)
+		}
+		if len(items2) == 0 || items2[0].PacketID != 102 {
+			t.Fatalf("window 2 selected wrong packet: got %+v, want PacketID=102", items2)
+		}
+		if len(items3) == 0 || items3[0].PacketID != 0 {
+			t.Fatalf("window 3 with no matching address selected wrong packet: got %+v, want PacketID=0", items3)
+		}
+	})
+}
