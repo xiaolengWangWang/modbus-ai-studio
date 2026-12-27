@@ -496,3 +496,127 @@ func TestAuditFixesValidationResumeBoundaryAndRefineMultiWord(t *testing.T) {
 		t.Fatalf("string refine corrupted ValueText: err=%v cands=%+v", err, refS.Candidates)
 	}
 }
+
+type cappedClient struct {
+	maxQty   uint16
+	excCode  modbus.ExceptionCode
+	busyOnce bool
+	regs     map[uint16]uint16
+	requests int
+}
+
+func (c *cappedClient) Do(ctx context.Context, req modbus.Request) (*modbus.Response, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	c.requests++
+	if c.busyOnce {
+		c.busyOnce = false
+		return nil, &modbus.ExceptionError{Function: req.Function, Code: modbus.ExceptionSlaveDeviceBusy}
+	}
+	if c.maxQty > 0 && req.Quantity > c.maxQty {
+		return nil, &modbus.ExceptionError{Function: req.Function, Code: c.excCode}
+	}
+	out := make([]uint16, req.Quantity)
+	for i := 0; i < int(req.Quantity); i++ {
+		off := uint16(int(req.Address) + i)
+		v, ok := c.regs[off]
+		if !ok {
+			return nil, &modbus.ExceptionError{Function: req.Function, Code: modbus.ExceptionIllegalDataAddress}
+		}
+		out[i] = v
+	}
+	return &modbus.Response{Function: req.Function, Registers: out}, nil
+}
+
+func TestPerformanceAndStabilityAdaptiveChunkBusyAndSilentDrop(t *testing.T) {
+	regs300 := make(map[uint16]uint16, 300)
+	for i := uint16(0); i < 300; i++ {
+		regs300[i] = i + 1
+	}
+
+	// A. Device capping reads at 64 regs with 0x03 Illegal Data Value must adapt and read all 300 regs.
+	cap03 := &cappedClient{maxQty: 64, excCode: modbus.ExceptionIllegalDataValue, regs: regs300}
+	snap03, err := Scan(context.Background(), cap03, SearchSpec{
+		Slaves: []byte{1}, Areas: []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode: ModeSegmented, Ranges: []AddrRange{{Start: 0, Count: 300}},
+	}, nil)
+	if err != nil || snap03.Summary.ReadableEntries != 300 || snap03.Summary.Requests > 8 {
+		t.Fatalf("0x03 adaptive chunk failed: err=%v readable=%d reqs=%d", err, snap03.Summary.ReadableEntries, snap03.Summary.Requests)
+	}
+
+	// B. Device capping reads at 60 regs with 0x02 Illegal Data Address must learn chunk=60 after first split.
+	cap02 := &cappedClient{maxQty: 60, excCode: modbus.ExceptionIllegalDataAddress, regs: regs300}
+	snap02, err := Scan(context.Background(), cap02, SearchSpec{
+		Slaves: []byte{1}, Areas: []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode: ModeSegmented, Ranges: []AddrRange{{Start: 0, Count: 300}},
+	}, nil)
+	if err != nil || snap02.Summary.ReadableEntries != 300 || snap02.Summary.Requests > 7 {
+		t.Fatalf("0x02 adaptive chunk failed: err=%v readable=%d reqs=%d", err, snap02.Summary.ReadableEntries, snap02.Summary.Requests)
+	}
+
+	// C. Transient 0x06 Slave Device Busy must back off and succeed without dropping registers.
+	busyC := &cappedClient{busyOnce: true, regs: regs300}
+	snapBusy, err := Scan(context.Background(), busyC, SearchSpec{
+		Slaves: []byte{1}, Areas: []modbus.Area{modbus.AreaHoldingRegisters},
+		Mode: ModeSegmented, Ranges: []AddrRange{{Start: 0, Count: 10}},
+	}, nil)
+	if err != nil || snapBusy.Summary.ReadableEntries != 10 || snapBusy.Summary.ErrorSpans != 0 || snapBusy.Summary.Requests != 2 {
+		t.Fatalf("0x06 busy retry failed: err=%v summary=%+v", err, snapBusy.Summary)
+	}
+
+	// D. Confirmed-live silent-drop slave (times out on offsets >= 15) must rescue offsets 0..14 via chunk halving.
+	silentRegs := map[uint16]uint16{}
+	timeoutAt := map[uint16]bool{}
+	for i := uint16(0); i < 15; i++ {
+		silentRegs[i] = 100 + i
+	}
+	for i := uint16(15); i < 120; i++ {
+		timeoutAt[i] = true
+	}
+	silentC := &fakeClient{
+		slaves: map[byte]*fakeSlave{
+			1: {
+				regs:      map[modbus.Area]map[uint16]uint16{modbus.AreaHoldingRegisters: silentRegs},
+				timeoutAt: timeoutAt,
+			},
+		},
+	}
+	snapSilent, err := Discover(context.Background(), silentC, DiscoverSpec{
+		AutoScanSlaves: true, FromSlave: 1, ToSlave: 1, SlaveTimeout: 20 * time.Millisecond,
+		Search: SearchSpec{
+			Areas:                  []modbus.Area{modbus.AreaHoldingRegisters},
+			Mode:                   ModeSegmented,
+			Ranges:                 []AddrRange{{Start: 0, Count: 120}},
+			MaxConsecutiveTimeouts: 6,
+		},
+	}, nil)
+	if err != nil || snapSilent.Summary.ReadableEntries != 15 {
+		t.Fatalf("silent-drop live slave failed to rescue 0..14: err=%v summary=%+v", err, snapSilent.Summary)
+	}
+
+	// E. Validation rejects out-of-range ChunkRegs and RequestDelay.
+	if _, err := Scan(context.Background(), cap03, SearchSpec{Slaves: []byte{1}, ChunkRegs: 126}, nil); err == nil {
+		t.Fatal("expected ChunkRegs > 125 rejected")
+	}
+	if _, err := Scan(context.Background(), cap03, SearchSpec{Slaves: []byte{1}, RequestDelay: -time.Millisecond}, nil); err == nil {
+		t.Fatal("expected negative RequestDelay rejected")
+	}
+}
+
+func BenchmarkMatchEntriesFull65536(b *testing.B) {
+	entries := make([]RegisterEntry, 65536)
+	for i := range entries {
+		entries[i] = RegisterEntry{
+			Slave: 1, Area: modbus.AreaHoldingRegisters, AreaName: "4x",
+			Offset: uint16(i), Ref: modbus.Reference(modbus.AreaHoldingRegisters, uint16(i)),
+			Status: "ok", Raw: uint16(i), Zero: i == 0,
+		}
+	}
+	q := Query{Kind: QueryNumber, Target: 23.51, Tolerance: 0.01, TryCommonScales: true}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		MatchEntries(entries, q, DefaultMaxCandidates)
+	}
+}

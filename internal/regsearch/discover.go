@@ -84,6 +84,10 @@ func Discover(ctx context.Context, c Client, spec DiscoverSpec, progress func(Pr
 				RecommendedArea: modbus.AreaOf(h.Probe.Function),
 			})
 			searchSpec.Slaves = append(searchSpec.Slaves, byte(h.ID))
+			if searchSpec.knownOnline == nil {
+				searchSpec.knownOnline = make(map[byte]bool, len(res.Hits))
+			}
+			searchSpec.knownOnline[byte(h.ID)] = true
 		}
 		if err != nil {
 			return Snapshot{

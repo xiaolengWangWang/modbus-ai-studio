@@ -29,6 +29,8 @@ type regSearchRequest struct {
 	Range          string   `json:"range"`    // e.g. "0:2000" or "40001:200"
 	Strategy       string   `json:"strategy"` // "fast" | "exact"
 	TimeoutMS      int      `json:"timeoutMs"`
+	ChunkRegs      int      `json:"chunkRegs"`
+	RequestDelayMS int      `json:"requestDelayMs"`
 	Value          string   `json:"value"`
 	Tolerance      float64  `json:"tolerance"`
 	TryScales      bool     `json:"tryCommonScales"`
@@ -121,11 +123,17 @@ func (s *Server) handleRegSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		tmo = time.Duration(in.TimeoutMS) * time.Millisecond
 	}
+	if in.RequestDelayMS < 0 || in.RequestDelayMS > 5000 {
+		writeError(w, http.StatusBadRequest, "请求间隔应为 0–5000 ms")
+		return
+	}
 	spec := regsearch.SearchSpec{
-		Areas:    areas,
-		Mode:     regsearch.RangeMode(strings.ToLower(strings.TrimSpace(in.Mode))),
-		Strategy: regsearch.FullStrategy(strings.ToLower(strings.TrimSpace(in.Strategy))),
-		Timeout:  tmo,
+		Areas:        areas,
+		Mode:         regsearch.RangeMode(strings.ToLower(strings.TrimSpace(in.Mode))),
+		Strategy:     regsearch.FullStrategy(strings.ToLower(strings.TrimSpace(in.Strategy))),
+		Timeout:      tmo,
+		ChunkRegs:    in.ChunkRegs,
+		RequestDelay: time.Duration(in.RequestDelayMS) * time.Millisecond,
 	}
 	if spec.Mode == "" {
 		spec.Mode = regsearch.ModeSegmented
@@ -448,16 +456,46 @@ func (s *Server) handleRegSearchResults(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"brief": brief, "hasSnap": false, "entries": []any{}, "candidates": []any{}, "spans": []any{}})
 		return
 	}
+	limit := 0
+	if lv := strings.TrimSpace(r.URL.Query().Get("limit")); lv != "" {
+		n, err := strconv.Atoi(lv)
+		if err != nil || n < 0 || n > 50000 {
+			writeError(w, http.StatusBadRequest, "limit 应为 0–50000 的整数")
+			return
+		}
+		limit = n
+	}
 	view := regsearch.FilterSnapshot(snap, filter)
+	totalEntries, totalCands, totalSpans := len(view.Entries), len(view.Candidates), len(view.Spans)
+	truncatedView := false
+	entries, cands, spans := view.Entries, view.Candidates, view.Spans
+	if limit > 0 {
+		if len(entries) > limit {
+			entries = entries[:limit]
+			truncatedView = true
+		}
+		if len(cands) > limit {
+			cands = cands[:limit]
+			truncatedView = true
+		}
+		if len(spans) > limit {
+			spans = spans[:limit]
+			truncatedView = true
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"brief":      brief,
-		"hasSnap":    true,
-		"slaveHits":  snap.SlaveHits,
-		"summary":    snap.Summary,
-		"filter":     view.Filter,
-		"entries":    view.Entries,
-		"candidates": view.Candidates,
-		"spans":      view.Spans,
+		"brief":           brief,
+		"hasSnap":         true,
+		"slaveHits":       snap.SlaveHits,
+		"summary":         snap.Summary,
+		"filter":          view.Filter,
+		"entries":         entries,
+		"candidates":      cands,
+		"spans":           spans,
+		"totalEntries":    totalEntries,
+		"totalCandidates": totalCands,
+		"totalSpans":      totalSpans,
+		"truncatedView":   truncatedView,
 	})
 }
 

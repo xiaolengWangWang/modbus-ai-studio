@@ -79,6 +79,22 @@ func MatchEntries(entries []RegisterEntry, q Query, maxCandidates int) ([]Candid
 	if q.TryCommonScales {
 		scales = CommonScales
 	}
+	// Precompute allowed byte orders per numeric type once outside the per-register hot loop.
+	type typeOrders struct {
+		dt     modbus.DataType
+		width  int
+		orders []modbus.ByteOrder
+	}
+	numericPlans := make([]typeOrders, 0, len(types))
+	for _, dt := range types {
+		if w := dt.Registers(); w > 0 {
+			numericPlans = append(numericPlans, typeOrders{
+				dt:     dt,
+				width:  w,
+				orders: ordersFor(dt, q.Orders),
+			})
+		}
+	}
 
 	var out []Candidate
 	truncated := false
@@ -195,17 +211,16 @@ func MatchEntries(entries []RegisterEntry, q Query, maxCandidates int) ([]Candid
 					if truncated {
 						break
 					}
-					for _, dt := range types {
-						w := dt.Registers()
-						if w <= 0 || i+w > len(run) {
+					for _, plan := range numericPlans {
+						w := plan.width
+						if i+w > len(run) {
 							continue
 						}
 						sliceRegs := regs[i : i+w]
-						orders := ordersFor(dt, q.Orders)
-						allZero, anyChanged, anyBatch := spanFlags(run[i : i+w])
-						hexStr := formatRegsHex(sliceRegs)
-						for _, ord := range orders {
-							rawVal, err := modbus.DecodeRaw(dt, ord, sliceRegs)
+						var hexStr string
+						var flagsReady, allZero, anyChanged, anyBatch bool
+						for _, ord := range plan.orders {
+							rawVal, err := modbus.DecodeRaw(plan.dt, ord, sliceRegs)
 							if err != nil || math.IsNaN(rawVal) || math.IsInf(rawVal, 0) {
 								continue
 							}
@@ -218,10 +233,15 @@ func MatchEntries(entries []RegisterEntry, q Query, maxCandidates int) ([]Candid
 								if delta > q.Tolerance {
 									continue
 								}
-								valText := formatValueText(dt, ord, sliceRegs, scaled, sc)
+								if !flagsReady {
+									allZero, anyChanged, anyBatch = spanFlags(run[i : i+w])
+									hexStr = formatRegsHex(sliceRegs)
+									flagsReady = true
+								}
+								valText := formatValueText(plan.dt, ord, sliceRegs, scaled, sc)
 								if !add(Candidate{
 									Slave: run[i].Slave, Area: run[i].Area, AreaName: areaName(run[i].Area),
-									Offset: run[i].Offset, Ref: run[i].Ref, Type: dt, Order: ord, Scale: sc,
+									Offset: run[i].Offset, Ref: run[i].Ref, Type: plan.dt, Order: ord, Scale: sc,
 									Value: scaled, HasNumeric: true, ValueText: valText, Hex: hexStr,
 									Delta: delta, Zero: allZero, Changed: anyChanged, BatchOnly: anyBatch,
 								}) {

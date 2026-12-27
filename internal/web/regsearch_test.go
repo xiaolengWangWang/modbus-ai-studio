@@ -23,11 +23,13 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 	}
 	e.wait("示例读出数据", func(st stateView) bool { return len(st.Tables) > 0 && st.Tables[0].Status == "ok" })
 
-	// Broadcast slave 0, invalid Stage 2 strategy with auto-slave, and odd hex must all return 400 upfront.
+	// Broadcast slave 0, invalid Stage 2 strategy with auto-slave, odd hex, and out-of-range chunk/delay must return 400 upfront.
 	for _, bad := range []regSearchRequest{
 		{Slaves: []int{0}, Areas: "3", Range: "0:10"},
 		{AutoScanSlaves: true, From: 1, To: 2, Areas: "3", Mode: "full", Strategy: "bogus"},
 		{AutoScanSlaves: true, From: 1, To: 2, Areas: "3", Range: "0:10", Hex: "ABC"},
+		{Slaves: []int{1}, Areas: "3", Range: "0:10", ChunkRegs: 200},
+		{Slaves: []int{1}, Areas: "3", Range: "0:10", RequestDelayMS: -1},
 	} {
 		if code := e.call("POST", "/api/regsearch", bad, nil); code != http.StatusBadRequest {
 			t.Fatalf("非法参数 %+v 应返回 400，实际 %d", bad, code)
@@ -66,6 +68,16 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 	nzEntries, _ := nzRes["entries"].([]any)
 	if len(usableEntries) == 0 || len(nzEntries) > len(usableEntries) {
 		t.Fatalf("筛选数量不合理：usable=%d nonzero=%d", len(usableEntries), len(nzEntries))
+	}
+
+	// Result limit pagination must bound response size while preserving true totals.
+	var limRes map[string]any
+	if c := e.call("GET", "/api/regsearch/results?filter=usable&limit=2", nil, &limRes); c != http.StatusOK {
+		t.Fatalf("查询 limit=2 失败：%d", c)
+	}
+	limEntries, _ := limRes["entries"].([]any)
+	if len(limEntries) != 2 || limRes["truncatedView"] != true || limRes["totalEntries"] != float64(len(usableEntries)) {
+		t.Fatalf("limit 分页响应异常：%+v", limRes)
 	}
 
 	// Invalid Refine delta must return 400 AND preserve the existing snapshot.

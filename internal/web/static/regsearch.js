@@ -7,6 +7,8 @@
 
   let lastBrief = null;
   let lastFetchID = 0;
+  let fetchCtrl = null;
+  let filterTimer = null;
 
   function setError(msg) {
     $('rs-error').textContent = msg || '';
@@ -47,14 +49,24 @@
   async function fetchResults() {
     const filter = $('rs-filter').value || 'nonzero';
     const text = $('rs-text').value.trim();
-    const qs = new URLSearchParams({ filter });
+    const qs = new URLSearchParams({ filter, limit: '500' });
     if (text) qs.set('text', text);
     const reqID = ++lastFetchID;
+    if (fetchCtrl) fetchCtrl.abort();
+    fetchCtrl = new AbortController();
     try {
-      const data = await api('GET', '/api/regsearch/results?' + qs.toString());
+      const r = await fetch('/api/regsearch/results?' + qs.toString(), { signal: fetchCtrl.signal });
+      let data = null;
+      try { data = await r.json(); } catch { /* non-JSON */ }
+      if (r.status === 401) {
+        if (typeof showLogin === 'function') showLogin('登录已过期，请重新登录');
+        throw new Error('请先登录');
+      }
+      if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
       if (reqID !== lastFetchID) return;
       renderResults(data);
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
       if (reqID === lastFetchID) setError(err.message);
     }
   }
@@ -160,8 +172,9 @@
       );
     });
 
-    if (list.length > 500) {
-      box.append(h('p', { class: 'muted' }, `共 ${list.length} 项，页面展示前 500 项，完整内容请导出 CSV 或缩小筛选范围。`));
+    const totalShown = useCands ? (data.totalCandidates || list.length) : (data.totalEntries || list.length);
+    if (data.truncatedView || totalShown > list.length) {
+      box.append(h('p', { class: 'muted' }, `共 ${totalShown} 项，页面展示前 ${list.length} 项，完整内容请导出 CSV 或缩小筛选范围。`));
     }
     box.append(h('table', null,
       h('thead', null, h('tr', null,
@@ -253,7 +266,11 @@
   });
 
   $('rs-filter').addEventListener('change', () => { if (lastBrief && lastBrief.hasSnap) fetchResults(); });
-  $('rs-text').addEventListener('input', () => { if (lastBrief && lastBrief.hasSnap) fetchResults(); });
+  $('rs-text').addEventListener('input', () => {
+    if (!lastBrief || !lastBrief.hasSnap) return;
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(fetchResults, 150);
+  });
 
   $('rs-csv').addEventListener('click', () => {
     const qs = new URLSearchParams({ format: 'csv', filter: $('rs-filter').value || 'nonzero' });

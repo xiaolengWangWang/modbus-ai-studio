@@ -46,10 +46,20 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 	totalUnits := perSlaveUnits * len(spec.Slaves)
 	doneUnits := 0
 
-	emit := func(slave byte, area modbus.Area, off uint32, note string) {
+	var (
+		lastEmit  time.Time
+		lastSlave byte
+		lastArea  modbus.Area
+	)
+	emit := func(slave byte, area modbus.Area, off uint32, note string, force bool) {
 		if progress == nil {
 			return
 		}
+		now := time.Now()
+		if !force && slave == lastSlave && area == lastArea && now.Sub(lastEmit) < 100*time.Millisecond {
+			return
+		}
+		lastEmit, lastSlave, lastArea = now, slave, area
 		progress(Progress{
 			Stage:      "regsearch",
 			Slave:      slave,
@@ -83,6 +93,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 		snap.Summary.SlavesScanned++
 		consecTimeouts := 0
 		slaveAborted := false
+		slaveHadResponse := spec.knownOnline[slave]
 
 		for _, area := range spec.Areas {
 			if ctx.Err() != nil {
@@ -103,6 +114,9 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 			}
 
 			chunk := uint32(DefaultChunkRegs)
+			if spec.ChunkRegs > 0 {
+				chunk = uint32(spec.ChunkRegs)
+			}
 			if isBitArea(area) {
 				chunk = uint32(DefaultChunkBits)
 			}
@@ -151,7 +165,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 						if probeOff >= segEnd {
 							probeOff = segEnd - 1
 						}
-						resp, err := readOnce(ctx, c, slave, area, uint16(probeOff), 1, spec.Timeout, &snap.Summary.Requests)
+						resp, err := readOnce(ctx, c, slave, area, uint16(probeOff), 1, spec.Timeout, spec.RequestDelay, &snap.Summary.Requests)
 						if ctx.Err() != nil {
 							snap.Summary.Canceled = true
 							snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
@@ -163,6 +177,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 							break
 						}
 						if ex, ok := modbus.AsException(err); ok && ex.Code == modbus.ExceptionIllegalFunction {
+							slaveHadResponse = true
 							consecTimeouts = 0
 							appendSpan(&snap, slave, area, off, segEnd, SpanUnsupported, byte(ex.Code), 0, 0)
 							doneUnits += int(segEnd - off)
@@ -170,6 +185,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 							break
 						}
 						if ex, ok := modbus.AsException(err); ok && ex.Code == modbus.ExceptionIllegalDataAddress {
+							slaveHadResponse = true
 							consecTimeouts = 0
 							appendSpan(&snap, slave, area, off, probeOff+1, SpanIllegal, byte(ex.Code), 0, 0)
 							doneUnits += int(probeOff + 1 - off)
@@ -178,7 +194,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 							if jumpIdx+1 < len(fastJumpSteps) {
 								jumpIdx++
 							}
-							emit(slave, area, off, "快速跳过空段")
+							emit(slave, area, off, "快速跳过空段", false)
 							continue
 						}
 						if errors.Is(err, modbus.ErrTimeout) {
@@ -190,15 +206,76 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 								break
 							}
 						} else if err == nil && resp != nil {
+							slaveHadResponse = true
+							consecTimeouts = 0
+						} else if _, ok := modbus.AsException(err); ok {
+							slaveHadResponse = true
 							consecTimeouts = 0
 						}
-						// Probe did not return 0x02: rewind and scan from off with exact chunks.
+						// Probe did not return 0x02: bisect [off, probeOff] to skip remaining empty desert quickly.
+						if !slaveAborted && !areaPruned && probeOff > off && probeOff-off > chunk {
+							lo, hi := off, probeOff
+							for hi-lo > chunk {
+								if ctx.Err() != nil {
+									snap.Summary.Canceled = true
+									snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: lo}
+									break
+								}
+								mid := lo + (hi-lo)/2
+								_, merr := readOnce(ctx, c, slave, area, uint16(mid), 1, spec.Timeout, spec.RequestDelay, &snap.Summary.Requests)
+								if ctx.Err() != nil {
+									snap.Summary.Canceled = true
+									snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: lo}
+									break
+								}
+								if errors.Is(merr, modbus.ErrConnection) {
+									connErr = merr
+									snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: lo}
+									break
+								}
+								if mex, ok := modbus.AsException(merr); ok {
+									slaveHadResponse = true
+									consecTimeouts = 0
+									if mex.Code == modbus.ExceptionIllegalFunction {
+										appendSpan(&snap, slave, area, lo, segEnd, SpanUnsupported, byte(mex.Code), 0, 0)
+										doneUnits += int(segEnd - lo)
+										areaPruned = true
+										break
+									}
+									if mex.Code == modbus.ExceptionIllegalDataAddress {
+										appendSpan(&snap, slave, area, lo, mid+1, SpanIllegal, byte(mex.Code), 0, 0)
+										doneUnits += int(mid + 1 - lo)
+										lo = mid + 1
+										snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: lo}
+										continue
+									}
+									hi = mid
+									continue
+								}
+								if errors.Is(merr, modbus.ErrTimeout) {
+									consecTimeouts++
+									if consecTimeouts >= spec.MaxConsecutiveTimeouts {
+										appendSpan(&snap, slave, area, lo, segEnd, SpanTimeout, 0, 0, 0)
+										snap.Summary.SkippedSlaves = append(snap.Summary.SkippedSlaves, slave)
+										slaveAborted = true
+									}
+									break
+								}
+								slaveHadResponse = true
+								consecTimeouts = 0
+								hi = mid
+							}
+							off = lo
+							if snap.Summary.Canceled || connErr != nil || slaveAborted || areaPruned {
+								break
+							}
+						}
 						consecEmptyChunks = 0
 						jumpIdx = 0
 					}
 
 					qty := min(chunk, segEnd-off)
-					resp, err := readOnce(ctx, c, slave, area, uint16(off), uint16(qty), spec.Timeout, &snap.Summary.Requests)
+					resp, err := readOnce(ctx, c, slave, area, uint16(off), uint16(qty), spec.Timeout, spec.RequestDelay, &snap.Summary.Requests)
 					if ctx.Err() != nil {
 						snap.Summary.Canceled = true
 						snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
@@ -210,6 +287,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 						break
 					}
 					if err == nil {
+						slaveHadResponse = true
 						consecTimeouts = 0
 						consecEmptyChunks = 0
 						jumpIdx = 0
@@ -217,24 +295,42 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 						doneUnits += int(qty)
 						off += qty
 						snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-						emit(slave, area, off, "")
+						emit(slave, area, off, "", false)
 						continue
 					}
 
 					if ex, ok := modbus.AsException(err); ok {
+						slaveHadResponse = true
 						consecTimeouts = 0
 						switch ex.Code {
 						case modbus.ExceptionIllegalFunction:
 							appendSpan(&snap, slave, area, off, segEnd, SpanUnsupported, byte(ex.Code), 0, 0)
 							doneUnits += int(segEnd - off)
 							areaPruned = true
-							emit(slave, area, segEnd, "功能码不支持（01），已跳过本区")
+							emit(slave, area, segEnd, "功能码不支持（01），已跳过本区", true)
+							continue
+						case modbus.ExceptionIllegalDataValue:
+							// Many PLCs return 0x03 when batch quantity exceeds device max registers per read.
+							if qty > 1 {
+								nextChunk := max(qty/2, 1)
+								if nextChunk < chunk {
+									chunk = nextChunk
+								}
+								emit(slave, area, off, fmt.Sprintf("设备限制单次长度（03），降载至 %d 重试", chunk), true)
+								continue
+							}
+							appendSpan(&snap, slave, area, off, off+qty, SpanError, byte(ex.Code), 0, 0)
+							doneUnits += int(qty)
+							off += qty
+							snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
+							emit(slave, area, off, "", false)
 							continue
 						case modbus.ExceptionIllegalDataAddress:
 							fast := spec.Mode == ModeFull && spec.Strategy == StrategyFast && !isBitArea(area)
+							probeCache := make(map[uint16]probeOutcome, 16)
 							if fast && qty > 3 {
 								// Check start, mid, end-1 before paying binary-split cost on an empty chunk.
-								probeFound, pruned, timedOut, cErr := checkChunkEndpoints(ctx, c, slave, area, off, qty, spec.Timeout, &snap.Summary.Requests, &consecTimeouts, spec.MaxConsecutiveTimeouts)
+								probeFound, pruned, timedOut, cErr := checkChunkEndpoints(ctx, c, slave, area, off, qty, spec.Timeout, spec.RequestDelay, &snap.Summary.Requests, &consecTimeouts, spec.MaxConsecutiveTimeouts, probeCache)
 								if ctx.Err() != nil {
 									snap.Summary.Canceled = true
 									snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
@@ -263,11 +359,11 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 									off += qty
 									consecEmptyChunks++
 									snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-									emit(slave, area, off, "")
+									emit(slave, area, off, "", false)
 									continue
 								}
 							}
-							foundInChunk, pruned, timedOut, cErr := splitIllegal(ctx, c, &snap, slave, area, off, qty, spec.Timeout, &consecTimeouts, spec.MaxConsecutiveTimeouts, fast)
+							foundInChunk, bothFullOK, pruned, timedOut, cErr := splitIllegal(ctx, c, &snap, slave, area, off, qty, spec.Timeout, spec.RequestDelay, &consecTimeouts, spec.MaxConsecutiveTimeouts, fast, probeCache)
 							if ctx.Err() != nil {
 								snap.Summary.Canceled = true
 								snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
@@ -290,6 +386,13 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 								slaveAborted = true
 								continue
 							}
+							// If both halves succeeded intact, the device likely caps max registers per read via 0x02.
+							if bothFullOK && !isBitArea(area) && qty > 16 {
+								adapted := max(qty/2, 16)
+								if adapted < chunk {
+									chunk = adapted
+								}
+							}
 							if foundInChunk {
 								consecEmptyChunks = 0
 								jumpIdx = 0
@@ -299,31 +402,45 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 							doneUnits += int(qty)
 							off += qty
 							snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-							emit(slave, area, off, "")
+							emit(slave, area, off, "", false)
 							continue
 						default:
 							appendSpan(&snap, slave, area, off, off+qty, SpanError, byte(ex.Code), 0, 0)
 							doneUnits += int(qty)
 							off += qty
 							snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-							emit(slave, area, off, "")
+							emit(slave, area, off, "", false)
 							continue
 						}
 					}
 
 					if errors.Is(err, modbus.ErrTimeout) {
 						consecTimeouts++
+						if consecTimeouts >= spec.MaxConsecutiveTimeouts {
+							appendSpan(&snap, slave, area, off, off+qty, SpanTimeout, 0, 0, 0)
+							doneUnits += int(qty)
+							off += qty
+							snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
+							snap.Summary.SkippedSlaves = append(snap.Summary.SkippedSlaves, slave)
+							slaveAborted = true
+							emit(slave, area, off, "连续超时，已跳过当前站号", true)
+							break
+						}
+						// On a confirmed-live slave, a multi-register batch timeout often indicates a
+						// silent-drop unmapped hole or oversized read; halve chunk and retry before skipping.
+						if slaveHadResponse && qty > 1 {
+							nextChunk := max(qty/2, 1)
+							if nextChunk < chunk {
+								chunk = nextChunk
+							}
+							emit(slave, area, off, fmt.Sprintf("批量读取超时，降载至 %d 重试", chunk), true)
+							continue
+						}
 						appendSpan(&snap, slave, area, off, off+qty, SpanTimeout, 0, 0, 0)
 						doneUnits += int(qty)
 						off += qty
 						snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-						if consecTimeouts >= spec.MaxConsecutiveTimeouts {
-							snap.Summary.SkippedSlaves = append(snap.Summary.SkippedSlaves, slave)
-							slaveAborted = true
-							emit(slave, area, off, "连续超时，已跳过当前站号")
-							break
-						}
-						emit(slave, area, off, "")
+						emit(slave, area, off, "", false)
 						continue
 					}
 
@@ -333,7 +450,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 					doneUnits += int(qty)
 					off += qty
 					snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-					emit(slave, area, off, "")
+					emit(slave, area, off, "", false)
 				}
 				if connErr != nil {
 					break
@@ -364,25 +481,72 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 	return snap, connErr
 }
 
-func readOnce(ctx context.Context, c Client, slave byte, area modbus.Area, addr, qty uint16, timeout time.Duration, reqCount *int) (*modbus.Response, error) {
-	*reqCount++
-	return c.Do(ctx, modbus.Request{
-		Slave:    slave,
-		Function: area.ReadFunction(),
-		Address:  addr,
-		Quantity: qty,
-		Timeout:  timeout,
-		NoRetry:  true,
-	})
+type probeOutcome struct {
+	ok      bool
+	raw     uint16
+	illegal bool
 }
 
-func checkChunkEndpoints(ctx context.Context, c Client, slave byte, area modbus.Area, off, qty uint32, timeout time.Duration, reqCount *int, consecTimeouts *int, maxTimeouts int) (found, pruned, timedOut bool, connErr error) {
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func readOnce(ctx context.Context, c Client, slave byte, area modbus.Area, addr, qty uint16, timeout, delay time.Duration, reqCount *int) (*modbus.Response, error) {
+	const maxBusyRetries = 2
+	for attempt := 0; ; attempt++ {
+		if delay > 0 && !sleepCtx(ctx, delay) {
+			return nil, ctx.Err()
+		}
+		*reqCount++
+		resp, err := c.Do(ctx, modbus.Request{
+			Slave:    slave,
+			Function: area.ReadFunction(),
+			Address:  addr,
+			Quantity: qty,
+			Timeout:  timeout,
+			NoRetry:  true,
+		})
+		if ex, ok := modbus.AsException(err); ok &&
+			(ex.Code == modbus.ExceptionSlaveDeviceBusy || ex.Code == modbus.ExceptionAcknowledge) &&
+			attempt < maxBusyRetries {
+			backoff := time.Duration(attempt+1) * 50 * time.Millisecond
+			if !sleepCtx(ctx, backoff) {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		return resp, err
+	}
+}
+
+func checkChunkEndpoints(ctx context.Context, c Client, slave byte, area modbus.Area, off, qty uint32, timeout, delay time.Duration, reqCount *int, consecTimeouts *int, maxTimeouts int, cache map[uint16]probeOutcome) (found, pruned, timedOut bool, connErr error) {
 	pts := []uint32{off, off + qty/2, off + qty - 1}
 	for _, p := range pts {
 		if ctx.Err() != nil {
 			return false, false, false, nil
 		}
-		_, err := readOnce(ctx, c, slave, area, uint16(p), 1, timeout, reqCount)
+		addr := uint16(p)
+		if cache != nil {
+			if oc, hit := cache[addr]; hit {
+				if oc.ok {
+					return true, false, false, nil
+				}
+				if oc.illegal {
+					continue
+				}
+			}
+		}
+		resp, err := readOnce(ctx, c, slave, area, addr, 1, timeout, delay, reqCount)
 		if ctx.Err() != nil {
 			return false, false, false, nil
 		}
@@ -391,6 +555,9 @@ func checkChunkEndpoints(ctx context.Context, c Client, slave byte, area modbus.
 		}
 		if err == nil {
 			*consecTimeouts = 0
+			if cache != nil {
+				cache[addr] = probeOutcome{ok: true, raw: extractSingle(area, resp, 0)}
+			}
 			return true, false, false, nil
 		}
 		if ex, ok := modbus.AsException(err); ok {
@@ -399,6 +566,9 @@ func checkChunkEndpoints(ctx context.Context, c Client, slave byte, area modbus.
 				return false, true, false, nil
 			}
 			if ex.Code == modbus.ExceptionIllegalDataAddress {
+				if cache != nil {
+					cache[addr] = probeOutcome{illegal: true}
+				}
 				continue
 			}
 			return true, false, false, nil
@@ -415,62 +585,78 @@ func checkChunkEndpoints(ctx context.Context, c Client, slave byte, area modbus.
 	return false, false, false, nil
 }
 
-func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, area modbus.Area, off, qty uint32, timeout time.Duration, consecTimeouts *int, maxTimeouts int, fast bool) (found, pruned, timedOut bool, connErr error) {
+func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, area modbus.Area, off, qty uint32, timeout, delay time.Duration, consecTimeouts *int, maxTimeouts int, fast bool, cache map[uint16]probeOutcome) (found, bothFullOK, pruned, timedOut bool, connErr error) {
 	if ctx.Err() != nil {
-		return false, false, false, nil
+		return false, false, false, false, nil
 	}
 	if qty == 1 {
 		appendSpan(snap, slave, area, off, off+1, SpanIllegal, byte(modbus.ExceptionIllegalDataAddress), 0, 0)
-		return false, false, false, nil
+		return false, false, false, false, nil
 	}
 	half := qty / 2
 	halves := [][2]uint32{{off, half}, {off + half, qty - half}}
+	directOKHalves := 0
 	for _, h := range halves {
 		if ctx.Err() != nil {
-			return found, false, false, nil
+			return found, false, false, false, nil
 		}
 		hOff, hQty := h[0], h[1]
-		resp, err := readOnce(ctx, c, slave, area, uint16(hOff), uint16(hQty), timeout, &snap.Summary.Requests)
+		if hQty == 1 && cache != nil {
+			if oc, hit := cache[uint16(hOff)]; hit {
+				if oc.ok {
+					recordSingleCached(snap, slave, area, uint16(hOff), oc.raw)
+					found = true
+					directOKHalves++
+					continue
+				}
+				if oc.illegal {
+					appendSpan(snap, slave, area, hOff, hOff+1, SpanIllegal, byte(modbus.ExceptionIllegalDataAddress), 0, 0)
+					continue
+				}
+			}
+		}
+		resp, err := readOnce(ctx, c, slave, area, uint16(hOff), uint16(hQty), timeout, delay, &snap.Summary.Requests)
 		if ctx.Err() != nil {
-			return found, false, false, nil
+			return found, false, false, false, nil
 		}
 		if errors.Is(err, modbus.ErrConnection) {
-			return found, false, false, err
+			return found, false, false, false, err
 		}
 		if err == nil {
 			*consecTimeouts = 0
 			recordReadable(snap, slave, area, hOff, hQty, resp, hQty > 1)
 			found = true
+			directOKHalves++
 			continue
 		}
 		if ex, ok := modbus.AsException(err); ok {
 			*consecTimeouts = 0
 			switch ex.Code {
 			case modbus.ExceptionIllegalFunction:
-				return found, true, false, nil
-			case modbus.ExceptionIllegalDataAddress:
-				if fast && hQty > 6 {
-					probeFound, subPruned, subTimeout, subConn := checkChunkEndpoints(ctx, c, slave, area, hOff, hQty, timeout, &snap.Summary.Requests, consecTimeouts, maxTimeouts)
+				return found, false, true, false, nil
+			case modbus.ExceptionIllegalDataAddress, modbus.ExceptionIllegalDataValue:
+				if ex.Code == modbus.ExceptionIllegalDataAddress && fast && hQty > 6 {
+					probeFound, subPruned, subTimeout, subConn := checkChunkEndpoints(ctx, c, slave, area, hOff, hQty, timeout, delay, &snap.Summary.Requests, consecTimeouts, maxTimeouts, cache)
 					if ctx.Err() != nil {
-						return found, false, false, nil
+						return found, false, false, false, nil
 					}
 					if subConn != nil {
-						return found, false, false, subConn
+						return found, false, false, false, subConn
 					}
 					if subPruned || subTimeout {
-						return found, subPruned, subTimeout, nil
+						return found, false, subPruned, subTimeout, nil
 					}
 					if !probeFound {
 						appendSpan(snap, slave, area, hOff, hOff+hQty, SpanIllegal, byte(ex.Code), 0, 0)
 						continue
 					}
 				}
-				subFound, subPruned, subTimeout, subConn := splitIllegal(ctx, c, snap, slave, area, hOff, hQty, timeout, consecTimeouts, maxTimeouts, fast)
+				subFound, _, subPruned, subTimeout, subConn := splitIllegal(ctx, c, snap, slave, area, hOff, hQty, timeout, delay, consecTimeouts, maxTimeouts, fast, cache)
 				if subFound {
 					found = true
 				}
 				if subPruned || subTimeout || subConn != nil {
-					return found, subPruned, subTimeout, subConn
+					return found, false, subPruned, subTimeout, subConn
 				}
 			default:
 				appendSpan(snap, slave, area, hOff, hOff+hQty, SpanError, byte(ex.Code), 0, 0)
@@ -481,14 +667,38 @@ func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, are
 			*consecTimeouts++
 			appendSpan(snap, slave, area, hOff, hOff+hQty, SpanTimeout, 0, 0, 0)
 			if *consecTimeouts >= maxTimeouts {
-				return found, false, true, nil
+				return found, false, false, true, nil
 			}
 			continue
 		}
 		*consecTimeouts = 0
 		appendSpan(snap, slave, area, hOff, hOff+hQty, SpanError, 0, 0, 0)
 	}
-	return found, false, false, nil
+	return found, directOKHalves == 2, false, false, nil
+}
+
+func recordSingleCached(snap *Snapshot, slave byte, area modbus.Area, addr uint16, raw uint16) {
+	nonZero, zero := 0, 0
+	if raw != 0 {
+		nonZero = 1
+	} else {
+		zero = 1
+	}
+	snap.Entries = append(snap.Entries, RegisterEntry{
+		Slave:     slave,
+		Area:      area,
+		AreaName:  areaName(area),
+		Offset:    addr,
+		Ref:       modbus.Reference(area, addr),
+		Status:    "ok",
+		Raw:       raw,
+		Zero:      raw == 0,
+		BatchOnly: false,
+	})
+	snap.Summary.ReadableEntries++
+	snap.Summary.NonZeroEntries += nonZero
+	snap.Summary.ZeroEntries += zero
+	appendSpan(snap, slave, area, uint32(addr), uint32(addr)+1, SpanReadable, 0, nonZero, zero)
 }
 
 func recordReadable(snap *Snapshot, slave byte, area modbus.Area, off, qty uint32, resp *modbus.Response, batchOnly bool) {
@@ -757,6 +967,9 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 		slices.Sort(offs)
 
 		maxSpan := DefaultChunkRegs
+		if prev.Spec.ChunkRegs > 0 {
+			maxSpan = prev.Spec.ChunkRegs
+		}
 		if isBitArea(gk.area) {
 			maxSpan = DefaultChunkBits
 		}
@@ -780,7 +993,7 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 				}
 			}
 			targetSet := needed[gk]
-			resp, err := readOnce(ctx, c, gk.slave, gk.area, uint16(start), uint16(end-start), timeout, &out.Summary.Requests)
+			resp, err := readOnce(ctx, c, gk.slave, gk.area, uint16(start), uint16(end-start), timeout, prev.Spec.RequestDelay, &out.Summary.Requests)
 			if errors.Is(err, modbus.ErrConnection) {
 				connErr = err
 				break
@@ -793,7 +1006,7 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 						break
 					}
 					o := offs[k]
-					sr, serr := readOnce(ctx, c, gk.slave, gk.area, o, 1, timeout, &out.Summary.Requests)
+					sr, serr := readOnce(ctx, c, gk.slave, gk.area, o, 1, timeout, prev.Spec.RequestDelay, &out.Summary.Requests)
 					if errors.Is(serr, modbus.ErrConnection) {
 						connErr = serr
 						break

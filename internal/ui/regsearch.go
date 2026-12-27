@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -375,16 +377,31 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			)
 			if ctx.Err() == nil {
 				ran = true
+				var (
+					progMu      sync.Mutex
+					latestProg  regsearch.Progress
+					progPending atomic.Bool
+				)
 				res, err = regsearch.Discover(ctx, s.client, dspec, func(p regsearch.Progress) {
+					progMu.Lock()
+					latestProg = p
+					progMu.Unlock()
+					if !progPending.CompareAndSwap(false, true) {
+						return
+					}
 					uiDo(func() {
+						progPending.Store(false)
 						if closed || ws.closed {
 							return
 						}
-						if p.TotalUnits > 0 {
-							prog.SetValue(float64(p.DoneUnits) / float64(p.TotalUnits))
+						progMu.Lock()
+						cur := latestProg
+						progMu.Unlock()
+						if cur.TotalUnits > 0 {
+							prog.SetValue(float64(cur.DoneUnits) / float64(cur.TotalUnits))
 						}
 						statusLabel.SetText(fmt.Sprintf("[%s] Slave %d 偏移 %d · 可用 %d（非0 %d）· 请求 %d %s",
-							p.Stage, p.Slave, p.Offset, p.Hits, p.NonZero, p.Requests, p.Note))
+							cur.Stage, cur.Slave, cur.Offset, cur.Hits, cur.NonZero, cur.Requests, cur.Note))
 					})
 				})
 			}

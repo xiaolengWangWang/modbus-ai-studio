@@ -60,6 +60,8 @@ func runDiscover(ctx context.Context, args []string) {
 	csvPath := fs.String("csv", "", "将当前筛选结果导出为点表草稿 CSV")
 	maxCands := fs.Int("max-candidates", regsearch.DefaultMaxCandidates, "候选结果上限")
 	maxTimeouts := fs.Int("max-timeouts", regsearch.DefaultMaxConsecutiveTimeouts, "单站连续超时熔断阈值")
+	chunkRegs := fs.Int("chunk", 0, "单次批量读取寄存器数（默认 120，范围 1–125；遇设备限长会自动降载）")
+	reqDelay := fs.Duration("delay", 0, "每次总线请求前的节流间隔（如 20ms，用于脆弱 RS485/DTU 链路）")
 
 	if err := fs.Parse(args); err != nil {
 		fail("discover 参数错误：%v", err)
@@ -190,6 +192,8 @@ func runDiscover(ctx context.Context, args []string) {
 		Mode:                   regsearch.ModeSegmented,
 		Strategy:               regsearch.FullStrategy(strings.ToLower(strings.TrimSpace(*strategyArg))),
 		Timeout:                scanTimeout,
+		ChunkRegs:              *chunkRegs,
+		RequestDelay:           *reqDelay,
 		MaxConsecutiveTimeouts: *maxTimeouts,
 		MaxCandidates:          *maxCands,
 	}

@@ -24,7 +24,9 @@ const (
 	SnapshotVersion               = 1
 	MaxSnapshotBytes              = 16 << 20
 	DefaultChunkRegs              = 120
+	MaxChunkRegs                  = 125
 	DefaultChunkBits              = 2000
+	MaxRequestDelay               = 5 * time.Second
 	DefaultMaxConsecutiveTimeouts = 5
 	DefaultMaxCandidates          = 5000
 	DefaultSegmentedCount         = 2000
@@ -284,9 +286,12 @@ type SearchSpec struct {
 	Strategy               FullStrategy  `json:"strategy,omitempty"`
 	Query                  Query         `json:"query,omitempty"`
 	Timeout                time.Duration `json:"timeout,omitempty"`
+	ChunkRegs              int           `json:"chunkRegs,omitempty"`
+	RequestDelay           time.Duration `json:"requestDelay,omitempty"`
 	MaxConsecutiveTimeouts int           `json:"maxConsecutiveTimeouts,omitempty"`
 	MaxCandidates          int           `json:"maxCandidates,omitempty"`
 	Resume                 *Cursor       `json:"resume,omitempty"`
+	knownOnline            map[byte]bool // populated internally by Stage 1 Discover
 }
 
 func (s *SearchSpec) Normalize() error {
@@ -364,6 +369,12 @@ func (s *SearchSpec) normalize(requireSlaves bool) error {
 	if err := s.Query.Normalize(); err != nil {
 		return err
 	}
+	if s.ChunkRegs < 0 || s.ChunkRegs > MaxChunkRegs {
+		return fmt.Errorf("单次批量寄存器数量应为 1–%d", MaxChunkRegs)
+	}
+	if s.RequestDelay < 0 || s.RequestDelay > MaxRequestDelay {
+		return fmt.Errorf("请求间隔应在 0–%d ms", MaxRequestDelay.Milliseconds())
+	}
 	if s.MaxConsecutiveTimeouts <= 0 {
 		s.MaxConsecutiveTimeouts = DefaultMaxConsecutiveTimeouts
 	}
@@ -434,6 +445,9 @@ func (s SearchSpec) EstimateMinRequests() int {
 	total := 0
 	for _, a := range spec.Areas {
 		chunk := DefaultChunkRegs
+		if spec.ChunkRegs > 0 {
+			chunk = spec.ChunkRegs
+		}
 		if isBitArea(a) {
 			chunk = DefaultChunkBits
 		}
