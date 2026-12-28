@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -107,6 +108,23 @@ func (w *readWindow) latestDiagnosticPacketID(fault error) int64 {
 	count := w.ws.ring.n
 	if count > total {
 		count = total
+	}
+	// A failed full read may precede successful split reads. Prefer the
+	// newest successful response when the cached request ID is unavailable.
+	if runtime.GOOS == "windows" && w.smartPoll && fault == nil {
+		for i := w.ws.ring.n - 1; i >= w.ws.ring.n-count; i-- {
+			p := w.ws.ring.buf[i%total]
+			if p.RequestID == 0 || p.Dir != modbus.DirRX || p.Status != modbus.StatusSuccess ||
+				p.IsControl() || p.Slave != d.Slave || p.Function != d.Function ||
+				p.Count == 0 || p.Address < d.Start || int(p.Address)+int(p.Count) > int(d.Start)+d.Qty {
+				continue
+			}
+			if s := w.ws.session; s != nil && s.client != nil && p.ConnectionID != s.client.ConnectionID() {
+				continue
+			}
+			return int64(p.RequestID)
+		}
+		return 0
 	}
 	for i := count - 1; i >= 0; i-- {
 		idx := (w.ws.ring.n - count + i) % total

@@ -8,6 +8,8 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
+
+	"modbus-ai-studio/internal/modbus"
 )
 
 func TestWorkspaceStacksDetailsWhenNarrow(t *testing.T) {
@@ -98,5 +100,32 @@ func TestWindowsTrendExportName(t *testing.T) {
 		if got := ws.trendExportName(at, tc.format); got != tc.want {
 			t.Errorf("trend export for %q = %q, want %q", tc.version, got, tc.want)
 		}
+	}
+}
+
+func TestWindowsSmartPollDiagnosticFallback(t *testing.T) {
+	ws := &Workspace{}
+	d := defaultDef()
+	d.Start, d.Qty, d.Function = 0, 10, modbus.FuncReadHoldingRegisters
+	w := &readWindow{ws: ws, def: d, smartPoll: true}
+	for i, p := range []modbus.Packet{
+		{Count: 10, Status: modbus.StatusException},
+		{Count: 5, Status: modbus.StatusSuccess},
+		{Address: 5, Count: 5, Status: modbus.StatusSuccess},
+		{Address: 200, Count: 5, Status: modbus.StatusSuccess},
+		{Count: 10, Status: modbus.StatusSuccess, ControlGroup: "write"},
+	} {
+		p.RequestID, p.Slave, p.Function, p.Dir = uint64(i+1), d.Slave, d.Function, modbus.DirRX
+		ws.ring.push(p)
+		if i == 0 && w.latestDiagnosticPacketID(nil) != 0 {
+			t.Fatal("failed request attached to successful snapshot")
+		}
+	}
+	if got := w.latestDiagnosticPacketID(nil); got != 3 {
+		t.Fatalf("expected last successful split read 3, got %d", got)
+	}
+	w.lastRequestID = 2
+	if got := w.latestDiagnosticPacketID(nil); got != 2 {
+		t.Fatalf("cached request ID lost: %d", got)
 	}
 }

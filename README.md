@@ -2,7 +2,7 @@
 
 Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 TCP、RTU 和 ASCII。可在 Windows、macOS 桌面上使用，也可通过浏览器访问部署在 Linux 网关或服务器上的 Web 版。
 
-[下载最新正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/latest) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v3.2.3 更新说明](dist/v3.2.3/release-3.2.3-summary.md)
+[下载最新正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/latest) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v3.2.4 更新说明](dist/v3.2.4/release-3.2.4-summary.md)
 
 ![主界面](assets/screenshots/main.png)
 
@@ -58,12 +58,12 @@ Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 
 
 ## 下载
 
-下表按 v3.2.3 列出文件名。下载时请核对发布页中的版本、架构及 SHA-256。各平台附件以 GitHub 发布页为准。
+本次 v3.2.4 仅更新 Windows 桌面标准版和兼容版。其余平台和命令行包继续使用 [v3.2.3](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v3.2.3)。下载时请核对发布页中的版本、架构及 SHA-256。各平台附件以 GitHub 发布页为准。
 
 | 文件 | 适用 |
 | --- | --- |
-| `ModbusAIStudio-3.2.3-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
-| `ModbusAIStudio-3.2.3-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
+| `ModbusAIStudio-3.2.4-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
+| `ModbusAIStudio-3.2.4-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
 | `ModbusAIStudio-3.2.3-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
 | `ModbusAIStudio-3.2.3-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
 | `ModbusAIStudio-Web-3.2.3-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
