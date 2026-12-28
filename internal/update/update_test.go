@@ -509,3 +509,41 @@ func TestDownloadUsesMirror(t *testing.T) {
 		t.Error("从镜像下载的内容不对")
 	}
 }
+
+func TestPlatformRelease(t *testing.T) {
+	const suffix = "-macOS-AppleSilicon.dmg"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/releases" {
+			http.NotFound(w, r)
+			return
+		}
+		var list []map[string]any
+		for _, v := range []string{"3.2.2", "3.2.3", "3.2.4", "3.2.5", "3.2.6", "3.2.9"} {
+			name := "ModbusAIStudio-" + v + suffix
+			body := "## SHA-256\n" + strings.Repeat("a", 64) + "  " + name
+			if v == "3.2.6" {
+				body = ""
+			}
+			list = append(list, map[string]any{
+				"tag_name": "v" + v, "body": body, "draft": v == "3.2.4", "prerelease": v == "3.2.5",
+				"assets": []Asset{{Name: name, URL: "https://github.com/" + name}},
+			})
+		}
+		json.NewEncoder(w).Encode(list)
+	}))
+	defer srv.Close()
+	src := Source{Name: "GitHub", LatestURL: srv.URL + "/releases/latest", PageURL: srv.URL + "/releases/latest", Authoritative: true}
+	useSources(t, src)
+	latest := Release{Tag: "v3.2.7", Assets: []Asset{{Name: "ModbusAIStudio-3.2.7-Windows-x64.zip"}}}
+	ctx := context.Background()
+	got, err := platformRelease(ctx, src, latest, suffix)
+	if err != nil || got.Tag != "v3.2.3" || got.Page != srv.URL+"/releases/tag/v3.2.3" || got.Source != src.Name {
+		t.Fatalf("wrong fallback: %+v %v", got, err)
+	}
+	if _, err := platformRelease(ctx, src, latest, CompatSuffix); err == nil {
+		t.Fatal("standard Windows release selected for compatibility edition")
+	}
+	if got, err := platformRelease(ctx, src, latest, "-Windows-x64.zip"); err != nil || got.Tag != latest.Tag {
+		t.Fatalf("Windows release changed: %+v %v", got, err)
+	}
+}

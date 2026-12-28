@@ -117,7 +117,7 @@ func TestParitySourceDocuments(t *testing.T) {
 		if strings.Contains(name, "-Linux-") {
 			template = "linux-web.md"
 		}
-		b, err := os.ReadFile(filepath.Join("..", "..", "docs", "platform-parity", template))
+		b, err := readText(filepath.Join("..", "..", "docs", "platform-parity", template))
 		if err != nil {
 			t.Fatal(err)
 		}

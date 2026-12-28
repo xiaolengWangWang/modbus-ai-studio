@@ -2,7 +2,7 @@
 
 Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 TCP、RTU 和 ASCII。可在 Windows、macOS 桌面上使用，也可通过浏览器访问部署在 Linux 网关或服务器上的 Web 版。
 
-[下载最新正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/latest) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v3.2.4 更新说明](dist/v3.2.4/release-3.2.4-summary.md)
+[Windows v3.2.4](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v3.2.4) · [macOS、Linux Web 和 CLI v3.2.3](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v3.2.3) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v3.2.4 更新说明](dist/v3.2.4/release-3.2.4-summary.md)
 
 ![主界面](assets/screenshots/main.png)
 

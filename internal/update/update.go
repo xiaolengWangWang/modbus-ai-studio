@@ -206,6 +206,13 @@ func Latest(ctx context.Context) (Release, error) {
 		}
 	}
 	rel := results[best].r
+	if Sources[best].Authoritative {
+		var err error
+		rel, err = platformRelease(ctx, Sources[best], rel, assetSuffix(runtime.GOOS, runtime.GOARCH))
+		if err != nil {
+			return Release{}, err
+		}
+	}
 	for i, res := range results {
 		if i == best || res.err != nil || res.r.Version() != rel.Version() {
 			continue
@@ -244,31 +251,75 @@ func latestFrom(ctx context.Context, src Source) (Release, error) {
 	return r, err
 }
 
+// 单平台发布缺少当前安装包时，只在同一权威源查找更早的正式版。
+func platformRelease(ctx context.Context, src Source, latest Release, suffix string) (Release, error) {
+	if _, ok := latest.Find(suffix); suffix == "" || ok || !strings.HasSuffix(src.LatestURL, "/releases/latest") {
+		return latest, nil
+	}
+	var history []struct {
+		Release
+		Draft      bool `json:"draft"`
+		Prerelease bool `json:"prerelease"`
+	}
+	url := strings.TrimSuffix(src.LatestURL, "/latest") + "?per_page=30"
+	if _, err := fetchJSON(ctx, url, &history); err != nil {
+		return Release{}, fmt.Errorf("查询平台发布记录失败：%w", err)
+	}
+	var best Release
+	for _, item := range history {
+		v, valid := parseVersion(item.Version())
+		if item.Draft || item.Prerelease || !valid || v.pre != "" ||
+			!Newer(latest.Version(), item.Version()) || !Newer(item.Version(), best.Version()) {
+			continue
+		}
+		a, ok := item.Find(suffix)
+		if !ok || a.Name != "ModbusAIStudio-"+item.Version()+suffix || a.URL == "" {
+			continue
+		}
+		if _, ok := item.Checksum(a.Name); ok {
+			best = item.Release
+		}
+	}
+	if best.Tag == "" {
+		return Release{}, errors.New("最近的正式版中没有当前平台的可校验安装包")
+	}
+	best.Source = src.Name
+	best.Page = strings.TrimSuffix(src.PageURL, "/latest") + "/tag/" + best.Tag
+	return best, nil
+}
+
 func latestOnce(ctx context.Context, rawURL string) (r Release, retry bool, err error) {
-	if err := allowedUpdateURL(rawURL); err != nil {
-		return r, false, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return r, false, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "ModbusAIStudio")
-	resp, err := client.Do(req)
-	if err != nil {
-		return r, ctx.Err() == nil, fmt.Errorf("连不上：%w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return r, resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, fmt.Errorf("返回 %s", resp.Status)
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&r); err != nil {
-		return r, ctx.Err() == nil, fmt.Errorf("发布信息没有读完整：%w", err)
+	if retry, err = fetchJSON(ctx, rawURL, &r); err != nil {
+		return r, retry, err
 	}
 	if r.Version() == "" {
 		return r, false, errors.New("发布信息里没有版本号")
 	}
 	return r, false, nil
+}
+
+func fetchJSON(ctx context.Context, rawURL string, dst any) (retry bool, err error) {
+	if err := allowedUpdateURL(rawURL); err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "ModbusAIStudio")
+	resp, err := client.Do(req)
+	if err != nil {
+		return ctx.Err() == nil, fmt.Errorf("连不上：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, fmt.Errorf("返回 %s", resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(dst); err != nil {
+		return ctx.Err() == nil, fmt.Errorf("发布信息没有读完整：%w", err)
+	}
+	return false, nil
 }
 
 // Newer 判断版本 a 是否比 b 新。版本是 x.y.z，可带 -dev 这类后缀，带后缀的比同号正式版旧；
