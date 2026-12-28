@@ -56,7 +56,9 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
-### 3.2.4 智能轮询诊断修复
+### 3.2.5 桌面更新检查修复
+
+当 GitHub 最新正式版未提供本机安装包时，更新器会在近期正式版中查找对应平台及版本类型的安装包和校验值。
 
 智能轮询拆分读取成功后，诊断工作台优先使用当前窗口记录的请求编号。编号缺失时，按时间倒序匹配读取范围内的成功响应，排除失败请求和控制报文。
 
