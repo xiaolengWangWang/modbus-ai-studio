@@ -280,6 +280,31 @@ func describe(x *run) string {
 	return x.Conclusion
 }
 
+// GitHub can mark a whole run as failure when a hosted runner was never
+// assigned. Only retry if every non-successful job was cancelled or timed out.
+func onlyInterruptedJobs(ctx context.Context, gh *api, id int64) bool {
+	var res struct {
+		Total int `json:"total_count"`
+		Jobs  []struct {
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := gh.call(ctx, "GET", fmt.Sprintf("/actions/runs/%d/jobs?filter=latest&per_page=100", id), nil, &res); err != nil || len(res.Jobs) != res.Total {
+		return false
+	}
+	interrupted := false
+	for _, j := range res.Jobs {
+		switch j.Conclusion {
+		case "success", "skipped":
+		case "cancelled", "timed_out":
+			interrupted = true
+		default:
+			return false
+		}
+	}
+	return interrupted
+}
+
 // waitCI 等 test 和 package 两个工作流在 head 上都成功，返回 package 那次运行。
 // 还没打过包就触发 package 工作流；macOS runner 排不上时任务会被取消，自动重跑失败的任务，最多两次。
 func (r *release) waitCI(ctx context.Context, gh *api, head string) (run, error) {
@@ -291,7 +316,7 @@ func (r *release) waitCI(ctx context.Context, gh *api, head string) (run, error)
 			return false, nil
 		case x.Conclusion == "success":
 			return true, nil
-		case x.Conclusion != "cancelled" && x.Conclusion != "timed_out" || x.Attempt >= 3:
+		case x.Attempt >= 3 || (x.Conclusion != "cancelled" && x.Conclusion != "timed_out" && !(x.Conclusion == "failure" && onlyInterruptedJobs(ctx, gh, x.ID))):
 			return false, permanent("%s没有通过（%s）：%s", name, x.Conclusion, x.HTMLURL)
 		case reran[x.ID] == x.Attempt:
 			return false, nil // 已经要求重跑，等它开始
@@ -593,13 +618,20 @@ func (r *release) pushGitee(ctx context.Context, commit string) error {
 
 func (r *release) giteeBranchRef() string { return "refs/heads/" + r.branch }
 
-// askpass 回答 git 推送 Gitee 时的提问：用户名是仓库所有者，密码是 Gitee 私人令牌。
+func giteeUsername() string {
+	if login := strings.TrimSpace(os.Getenv("GITEE_USERNAME")); login != "" {
+		return login
+	}
+	owner, _, _ := strings.Cut(update.GiteeRepo, "/")
+	return owner
+}
+
+// askpass 使用令牌所属账号，未指定时默认使用仓库所有者。
 func askpass() {
 	prompt := strings.Join(os.Args[1:], " ")
 	switch {
 	case strings.HasPrefix(prompt, "Username"):
-		owner, _, _ := strings.Cut(update.GiteeRepo, "/")
-		fmt.Println(owner)
+		fmt.Println(giteeUsername())
 	case strings.HasPrefix(prompt, "Password"):
 		token, err := giteeToken()
 		if err != nil {

@@ -59,6 +59,7 @@ jobs:
       - name: Upload installers for release verification
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          compression-level: 0
           name: installers-${{ runner.os }}
           path: |
             dist/v${{ inputs.version }}/ModbusAIStudio-*-Windows-x64.zip
@@ -96,7 +97,7 @@ jobs:
           go-version-file: go.mod
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          pattern: installers-*
+          pattern: ${{ runner.os == 'macOS' && 'installers-*' || 'installers-Linux' }}
           path: dist/v${{ inputs.version }}
           merge-multiple: true
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6

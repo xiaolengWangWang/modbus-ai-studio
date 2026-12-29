@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -969,6 +970,10 @@ func TestWindowsOnlyUsesDedicatedWorkflow(t *testing.T) {
 
 func TestWindowsOnlyRejectsFailedDedicatedWorkflow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/actions/runs/42/jobs" {
+			io.WriteString(w, `{"total_count":1,"jobs":[{"conclusion":"failure"}]}`)
+			return
+		}
 		if req.URL.Path != "/actions/workflows/package-windows.yml/runs" {
 			t.Errorf("unexpected request: %s", req.URL.Path)
 			http.NotFound(w, req)
@@ -1014,5 +1019,38 @@ func TestGiteeBranchRef(t *testing.T) {
 	r.branch = "maintenance/v2.0"
 	if got := r.giteeBranchRef(); got != "refs/heads/maintenance/v2.0" {
 		t.Fatalf("Gitee branch ref = %q", got)
+	}
+}
+
+func TestOnlyInterruptedJobs(t *testing.T) {
+	for _, tc := range []struct {
+		second string
+		total  int
+		want   bool
+	}{
+		{"cancelled", 2, true}, {"timed_out", 2, true}, {"failure", 2, false}, {"success", 2, false}, {"cancelled", 3, false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/actions/runs/42/jobs" || r.URL.Query().Get("filter") != "latest" {
+				t.Error(r.URL)
+			}
+			fmt.Fprintf(w, `{"total_count":%d,"jobs":[{"conclusion":"success"},{"conclusion":"%s"}]}`, tc.total, tc.second)
+		}))
+		got := onlyInterruptedJobs(context.Background(), &api{base: srv.URL}, 42)
+		srv.Close()
+		if got != tc.want {
+			t.Errorf("%+v got %t", tc, got)
+		}
+	}
+}
+
+func TestGiteeUsername(t *testing.T) {
+	t.Setenv("GITEE_USERNAME", " ")
+	if giteeUsername() == "" {
+		t.Fatal("missing default username")
+	}
+	t.Setenv("GITEE_USERNAME", " contributor ")
+	if giteeUsername() != "contributor" {
+		t.Fatal("expected token owner's username")
 	}
 }
