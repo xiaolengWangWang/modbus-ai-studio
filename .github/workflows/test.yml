@@ -81,7 +81,7 @@ jobs:
           bash build/test-ui-shard.sh all 4
       - name: Upload Apple Silicon screenshots, timings and manifests
         if: always() && runner.os == 'macOS' && runner.arch == 'ARM64'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-snapshots-macos-15
           path: ${{ runner.temp }}/snapshots
@@ -89,7 +89,7 @@ jobs:
           retention-days: 7
       - name: Upload Intel macOS snapshots
         if: always() && runner.os == 'macOS' && runner.arch == 'X64'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-snapshots-${{ runner.arch }}
           path: ${{ runner.temp }}/snapshots
@@ -103,7 +103,7 @@ jobs:
           go test -vet=off -count=1 -timeout 25m ./...
       - name: Upload Windows snapshots
         if: always() && runner.os == 'Windows'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-snapshots
           path: ${{ runner.temp }}/snapshots
@@ -143,7 +143,7 @@ jobs:
           bash build/test-ui-shard.sh "${{ matrix.shard }}" "${{ matrix.total }}"
       - name: Upload UI screenshots and test manifest
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-snapshots-${{ matrix.os }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/snapshots
