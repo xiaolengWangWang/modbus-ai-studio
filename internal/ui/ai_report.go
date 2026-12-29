@@ -49,7 +49,7 @@ func (t *aiTool) setOutput(text string) {
 	}
 }
 
-var aiCitationPattern = regexp.MustCompile(`\[(E[0-9]+(?:,\s*E[0-9]+)*)\]`)
+var aiCitationPattern = regexp.MustCompile(`\[([ET][0-9]+(?:,\s*[ET][0-9]+)*)\]`)
 
 func aiReportEvidenceSegments(text string, snapshot ai.Snapshot, open func(string)) []widget.RichTextSegment {
 	known := map[string]bool{}

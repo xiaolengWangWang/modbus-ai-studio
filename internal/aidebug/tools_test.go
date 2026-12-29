@@ -1,0 +1,83 @@
+package aidebug
+
+import (
+	"context"
+	"encoding/json"
+	"modbus-ai-studio/internal/ai"
+	"modbus-ai-studio/internal/modbus"
+	"strings"
+	"testing"
+)
+
+type demo struct {
+	values   []uint16
+	requests int
+}
+
+func (d *demo) Mode() modbus.Mode { return modbus.ModeTCP }
+func (d *demo) Do(_ context.Context, r modbus.Request) (*modbus.Response, error) {
+	d.requests++
+	if r.Slave != 1 {
+		return nil, modbus.ErrTimeout
+	}
+	if int(r.Address)+int(r.Quantity) > len(d.values) {
+		return nil, &modbus.ExceptionError{Function: r.Function, Code: modbus.ExceptionIllegalDataAddress}
+	}
+	return &modbus.Response{Registers: d.values[int(r.Address) : int(r.Address)+int(r.Quantity)]}, nil
+}
+func TestDiscoveryAndVerifiedTarget(t *testing.T) {
+	dev := &demo{values: []uint16{653, 0, 653}}
+	tools := New(Scope{From: 1, To: 2, Start: 0, End: 3, Function: 3, Values: true}, dev)
+	run := func(call ai.ToolCall) string {
+		t.Helper()
+		v, err := tools.Run(context.Background(), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	off := 0
+	if x := run(ai.ToolCall{Tool: "stations", Offset: &off, Count: 1}); !strings.Contains(x, "no_response") {
+		t.Fatal(x)
+	}
+	for _, name := range []string{"search", "probe", "verify"} {
+		x := run(ai.ToolCall{Tool: name, Slave: 1, Offset: &off, Count: 4})
+		if !strings.Contains(x, "02") {
+			t.Fatal(x)
+		}
+	}
+	target := 65.3
+	q := ai.ToolCall{Tool: "find", Slave: 1, Target: &target, Tolerance: 0.01}
+	run(q)
+	if !strings.Contains(tools.Report(), "多个地址吻合") {
+		t.Fatal(tools.Report())
+	}
+	dev.values[2] = 29
+	x := run(q)
+	if !strings.Contains(x, "40001") || strings.Contains(x, "40003") {
+		t.Fatal(x)
+	}
+	dev.values[0] = 13
+	if x := run(q); strings.Contains(x, "40001") {
+		t.Fatal("stale snapshot misreported")
+	}
+}
+func TestScopeAndPrivacy(t *testing.T) {
+	dev := &demo{values: []uint16{54321}}
+	tools := New(Scope{From: 1, To: 1, Start: 0, End: 0, Function: 3}, dev)
+	off := 0
+	for _, call := range []ai.ToolCall{{Tool: "read", Slave: 2, Offset: &off, Count: 1}, {Tool: "compare", Slave: 1, Offset: &off, Count: 1}, {Tool: "search", Slave: 1, Offset: &off, Count: 2}, {Tool: "apply"}} {
+		if _, err := tools.Run(context.Background(), call); err == nil {
+			t.Fatal("unexpected action")
+		}
+	}
+	if dev.requests != 0 {
+		t.Fatal("sent unauthorized request")
+	}
+	v, err := tools.Run(context.Background(), ai.ToolCall{Tool: "read", Slave: 1, Offset: &off, Count: 1})
+	b, _ := json.Marshal(v)
+	if err != nil || strings.Contains(string(b), "54321") {
+		t.Fatal(string(b), err)
+	}
+}

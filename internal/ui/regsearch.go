@@ -53,6 +53,7 @@ type regSearchRow struct {
 }
 
 type regSearchTool struct {
+	snapshot     func() regsearch.Snapshot
 	ws           *Workspace
 	win          fyne.Window
 	applyPresets func([]byte)
@@ -1590,7 +1591,15 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	)
 
 	actionsBar := container.NewBorder(nil, nil,
-		container.NewHBox(openWinBtn, batchWinBtn, importPointsBtn),
+		container.NewHBox(widget.NewButton("AI 寻点", func() {
+			if ws.ai != nil && ws.ai.busy {
+				return
+			}
+			ws.openAIFrom(aiTarget{}, nil)
+			if ws.ai != nil {
+				ws.ai.question.SetText("没有点表。请从本地搜索结果查找变化地址和翻转位，复核候选寄存器。现场仪表值和容差为：")
+			}
+		}), openWinBtn, batchWinBtn, importPointsBtn),
 		container.NewHBox(widget.NewLabel("导出："), csvBtn, mdBtn, saveSnapBtn, copyBtn),
 	)
 	bottomArea := container.NewVBox(decodeCard, widget.NewSeparator(), actionsBar)
@@ -1610,6 +1619,12 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 				cancelRun()
 			}
 		},
+	}
+	tool.snapshot = func() regsearch.Snapshot {
+		if !hasSnap || closed {
+			return regsearch.Snapshot{}
+		}
+		return snap
 	}
 	ws.regSearch = tool
 	win.SetContent(body)

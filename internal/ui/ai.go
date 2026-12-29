@@ -21,6 +21,8 @@ import (
 )
 
 type aiTool struct {
+	debugBtn                                                            *widget.Button
+	debugWrite                                                          bool
 	ws                                                                  *Workspace
 	win                                                                 fyne.Window
 	tabs                                                                *container.AppTabs
@@ -153,6 +155,7 @@ func (t *aiTool) build() fyne.CanvasObject {
 		t.question.SetText("请解释这份寄存器检测结果，区分非法地址、未响应、无法判断和未检测，并给出下一步人工检查。")
 	}
 	t.send = widget.NewButtonWithIcon("开始分析", theme.SearchIcon(), func() { t.start(false) })
+	t.debugBtn = widget.NewButton("自主调试", t.confirmDebug)
 	t.send.Importance = widget.HighImportance
 	t.cancelBtn = widget.NewButton("取消", t.cancelRequest)
 	t.cancelBtn.Disable()
@@ -249,7 +252,7 @@ func (t *aiTool) build() fyne.CanvasObject {
 	t.quickQuestion.PlaceHolder = "快速提问"
 	t.progress = widget.NewProgressBarInfinite()
 	t.progress.Hide()
-	footer := container.New(toolbarLayout{}, t.question, container.New(flowLayout{}, t.quickQuestion, t.send, t.cancelBtn), t.progress, t.state)
+	footer := container.New(toolbarLayout{}, t.question, container.New(flowLayout{}, t.quickQuestion, t.send, t.debugBtn, t.cancelBtn), t.progress, t.state)
 	return container.New(panelLayout{header: header}, header, t.tabs, footer)
 }
 
@@ -379,6 +382,12 @@ func (t *aiTool) showRedactedPreview(s ai.Snapshot) {
 }
 func (t *aiTool) setBusy(busy bool) {
 	t.busy = busy
+	if busy {
+		t.debugBtn.Disable()
+	} else {
+		t.debugBtn.Enable()
+		t.debugWrite = false
+	}
 	if busy {
 		t.progress.Start()
 		t.progress.Show()
@@ -510,8 +519,14 @@ func (t *aiTool) fetchModels() {
 	}()
 }
 
-func (t *aiTool) start(testOnly bool) {
+func (t *aiTool) start(testOnly bool) { t.startAnalysis(testOnly, nil) }
+func (t *aiTool) startAnalysis(testOnly bool, debug *debugRun) {
 	if t.closed || t.busy || t.ws.closed {
+		return
+	}
+	if !testOnly && debug == nil && strings.HasPrefix(t.snapshot.ID, "debug-") {
+		t.showRedactedPreview(t.captured)
+		t.state.SetText("已恢复普通分析的证据，请检查预览后再次点击分析")
 		return
 	}
 	if !testOnly && (t.invalidSource || t.snapshot.ID == "") {
@@ -526,6 +541,9 @@ func (t *aiTool) start(testOnly bool) {
 	}
 	client := &ai.Client{Endpoint: t.endpoint, Key: key, Model: strings.TrimSpace(t.model.Text)}
 	snapshot := t.snapshot
+	if debug != nil {
+		snapshot = debug.snapshot
+	}
 	question := ai.RedactQuestion(t.question.Text, key)
 	if testOnly {
 		snapshot = ai.Snapshot{ID: "connection-test", Evidence: []ai.Evidence{{ID: "E1", Kind: "synthetic", Data: []byte(`{"connection_test":true,"device_data":false}`)}}}
@@ -538,7 +556,13 @@ func (t *aiTool) start(testOnly bool) {
 	t.generation++
 	t.testOnly = testOnly
 	generation := t.generation
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	parent := context.Background()
+	limit := 60 * time.Second
+	if debug != nil {
+		parent = debug.owner.ctx
+		limit = 180 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
 	t.cancel = cancel
 	t.setBusy(true)
 	t.state.SetText("正在请求 DeepSeek，可随时取消（最长 60 秒）")
@@ -550,9 +574,19 @@ func (t *aiTool) start(testOnly bool) {
 			t.state.SetText("正在重新分析（最长 60 秒）；上次报告仍可复制和导出")
 		}
 	}
+	if debug != nil {
+		t.state.SetText("正在自主调试，最长 180 秒，可随时取消")
+		t.debugWrite = debug.grant != nil
+	}
 	go func() {
 		defer cancel()
-		response, err := client.Analyze(ctx, snapshot, question)
+		var response ai.Response
+		var err error
+		if debug == nil {
+			response, err = client.Analyze(ctx, snapshot, question)
+		} else {
+			response, snapshot, err = client.Debug(ctx, snapshot, question, debug.run)
+		}
 		uiDo(func() {
 			if t.closed || t.ws.closed || generation != t.generation {
 				return
@@ -565,7 +599,10 @@ func (t *aiTool) start(testOnly bool) {
 					message = "请求已取消"
 				}
 				if errors.Is(err, context.DeadlineExceeded) {
-					message = "请求超过 60 秒，请稍后手动重试"
+					message = fmt.Sprintf("请求超过 %d 秒，请稍后手动重试", int(limit.Seconds()))
+				}
+				if debug != nil && debug.grant != nil && debug.grant.used {
+					message += "。已尝试授权控制，请核对回读结果，勿盲目重试。"
 				}
 				if !testOnly && t.exportText == "" {
 					t.setOutput("分析失败：" + message)
@@ -581,6 +618,15 @@ func (t *aiTool) start(testOnly bool) {
 				return
 			}
 			report := fmt.Sprintf("# AI 诊断报告\n\n对象：%s\n快照：%s\n时间：%s\n服务：https://api.deepseek.com\n%s\n\n问题：%s\n\n%s\n模型判断需要现场核实；检查步骤不会自动执行。\n", snapshot.Source, snapshot.ID, snapshot.CapturedAt, usage, question, response.Result.Markdown())
+			if debug != nil {
+				t.snapshot = snapshot
+				t.source.SetText(snapshot.Source)
+				t.updateEvidenceBrowser()
+				data, _ := snapshot.JSON()
+				t.preview.SetText(string(data))
+				t.captureInfo.SetText(fmt.Sprintf("本轮调试 · %d 条证据", len(snapshot.Evidence)))
+				report = debug.report() + "\n\n" + report
+			}
 			t.setOutput(report)
 			evidence, _ := snapshot.JSON()
 			t.exportText = report + "\n## 发送时冻结证据\n\n```json\n" + string(evidence) + "\n```\n"

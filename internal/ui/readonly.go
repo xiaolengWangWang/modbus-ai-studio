@@ -36,6 +36,9 @@ func readOnlyPDU(pdu []byte) bool {
 
 func (ws *Workspace) setReadOnly(on bool) {
 	ws.readOnly = on
+	if on && ws.ai != nil && ws.ai.debugWrite {
+		ws.ai.cancelRequest()
+	}
 	if ws.readOnlyCheck != nil && ws.readOnlyCheck.Checked != on {
 		ws.readOnlyCheck.SetChecked(on)
 	}

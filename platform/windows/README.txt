@@ -56,6 +56,10 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
+### 3.4.0 自主调试预览
+- 桌面端支持 AI 在指定站号和地址范围内读取、比对与复核候选点位。默认只读，单次写入需另行授权。
+- 无需配置 AI 即可手动使用搜索寄存器和调试工具。
+
 ### 3.3.0 搜索寄存器与现场寻点
 
 在“调试 → 搜索站号与寄存器…”指定站号，选“无点表快搜”或“全量点位”，再开始搜索。快搜可能遗漏孤立地址。精确扫描会拆分非法地址段，耗时随设备响应和空洞数量增加。
