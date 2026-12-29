@@ -414,8 +414,8 @@
         <label>分段范围 <input id="rs-range" value="0:2000" placeholder="40001:200,41001:100"></label>
         <label>全量策略
           <select id="rs-strategy">
-            <option value="fast">快速跃迁（推荐）</option>
-            <option value="exact">精确全量（不漏点）</option>
+            <option value="fast">快速探查（可能漏点）</option>
+            <option value="exact">精确全量（较慢）</option>
           </select>
         </label>
         <label>数据区/功能码 <input id="rs-areas" value="3,4" placeholder="1/2/3/4 或 4x,3x"></label>
@@ -424,7 +424,8 @@
         <span class="muted small">快捷范围：</span>
         <button type="button" class="ghost" data-rs-preset="0:200">0:200</button>
         <button type="button" class="ghost" data-rs-preset="0:2000">0:2000</button>
-        <button type="button" class="ghost" data-rs-preset="full">全量 0–65535</button>
+        <button type="button" class="ghost" data-rs-preset="fast">无点表快搜</button>
+        <button type="button" class="ghost" data-rs-preset="full">全量点位</button>
       </div>
       <details class="rs-adv">
         <summary>高级匹配与链路参数（数值 / Hex / 文本 / 批量 / 节流）</summary>
@@ -436,6 +437,7 @@
           <label>Hex 字节（可选） <input id="rs-hex" placeholder="如 41700000"></label>
           <label>ASCII 文本（可选） <input id="rs-needle" placeholder="如 SN123"></label>
           <label>单批寄存器数 <input id="rs-chunk" type="number" min="1" max="125" value="120"></label>
+          <label>寻点单次超时 ms <input id="rs-timeout" type="number" min="20" max="10000" value="500"></label>
           <label>请求间隔 ms <input id="rs-delay" type="number" min="0" max="5000" value="0"></label>
         </div>
       </details>
@@ -444,6 +446,16 @@
         <button id="rs-start" type="submit" class="primary">开始搜索</button>
         <button id="rs-stop" type="button" hidden>停止</button>
         <button id="rs-resume" type="button" disabled>断点续扫</button>
+      </div>
+      <div class="field-bar" role="group" aria-label="现场寻点">
+        <strong>现场寻点 · 操作后重读</strong>
+        <label>反馈等待 ms <input id="rs-wait" class="rs-num" type="number" min="0" max="60000" value="0"></label>
+        <button type="button" data-rs-delta="inc" disabled>增大</button>
+        <button type="button" data-rs-delta="dec" disabled>减小</button>
+        <button type="button" data-rs-delta="unchanged" disabled>保持不变</button>
+        <button type="button" data-rs-delta="initial" disabled>回到初值</button>
+        <button type="button" data-rs-delta="toggle" disabled>同一位翻转</button>
+        <button id="rs-undo" type="button" disabled>撤销上轮</button>
         <button id="rs-quick-changed" type="button" disabled>立刻找变化点</button>
         <select id="rs-delta" aria-label="二次筛选条件">
           <option value="changed">变化了</option>
@@ -462,8 +474,8 @@
     <div class="field-bar rs-filter-bar">
       <label>结果筛选
         <select id="rs-filter">
-          <option value="nonzero" selected>可用且非 0</option>
-          <option value="usable">全部可用</option>
+          <option value="nonzero">可用且非 0</option>
+          <option value="usable" selected>全部可用</option>
           <option value="zero">仅全 0</option>
           <option value="changed">仅变化中</option>
           <option value="error">仅异常段</option>
@@ -490,6 +502,12 @@
       <button id="rs-md" type="button" disabled>导出报告 MD</button>
       <button id="rs-json" type="button" disabled>导出快照 JSON</button>
       <button id="rs-copy" type="button" disabled>复制结果</button>
+    </div>
+    <div id="rs-pages" class="field-bar" hidden>
+      <button type="button" id="rs-prev">上一页</button>
+      <label>第 <input id="rs-page" class="rs-num" type="number" min="1" value="1"> 页</label>
+      <button type="button" id="rs-next">下一页</button>
+      <span id="rs-page-count" class="muted" aria-live="polite"></span>
     </div>
     <div id="rs-results" class="field-scroll"></div>
     <div id="rs-decode-box" class="rs-decode-box" hidden></div>

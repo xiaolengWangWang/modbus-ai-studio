@@ -56,7 +56,8 @@ func runDiscover(ctx context.Context, args []string) {
 	savePath := fs.String("save", "", "将完整原始搜索快照另存为 JSON 文件")
 	resumePath := fs.String("resume", "", "从之前中断的快照 JSON 断点续扫")
 	refinePath := fs.String("refine", "", "对已有快照 JSON 执行二次筛选（仅重读候选地址）")
-	deltaArg := fs.String("delta", "changed", "二次筛选条件：any / eq / changed / unchanged / inc / dec")
+	feedbackWait := fs.Duration("wait", 0, "二次筛选前等待设备反馈（0–60s）")
+	deltaArg := fs.String("delta", "changed", "二次筛选条件：any / eq / changed / unchanged / inc / dec / initial / toggle")
 	viewPath := fs.String("view", "", "离线读取已有快照 JSON 并按 -filter 过滤或导出 CSV（不连设备）")
 	csvPath := fs.String("csv", "", "将当前筛选结果导出为点表草稿或异常段 CSV")
 	mdPath := fs.String("md", "", "将当前筛选结果与汇总统计导出为 Markdown 巡检报告")
@@ -130,6 +131,12 @@ func runDiscover(ctx context.Context, args []string) {
 		}
 		if err := regsearch.ValidateRefineSpec(rspec); err != nil {
 			fail("%v", err)
+		}
+		if *feedbackWait < 0 || *feedbackWait > time.Minute {
+			fail("等待时间应为 0–60s")
+		}
+		if !regsearch.WaitForFeedback(ctx, int(feedbackWait.Milliseconds())) {
+			fail("等待设备反馈时取消")
 		}
 		c := connect(ctx, 0)
 		defer c.Close()
@@ -316,7 +323,7 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 			snap.Summary.SlavesScanned, snap.Summary.Requests, snap.Summary.ReadableEntries,
 			snap.Summary.NonZeroEntries, snap.Summary.ZeroEntries, snap.Summary.ErrorSpans,
 			filter.Preset, shownCount)
-		if snap.Summary.Truncated {
+		if snap.Summary.Truncated && snap.Spec.Query.Kind != regsearch.QueryAny {
 			fmt.Print("（候选已截断）")
 		}
 		if snap.Summary.Canceled {
@@ -331,7 +338,9 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 		} else if len(view.Candidates) > 0 {
 			for _, c := range view.Candidates {
 				extra := ""
-				if c.Changed {
+				if c.ToggleMask != 0 {
+					extra = " [" + regsearch.BitLabel(c.ToggleMask) + "]"
+				} else if c.Changed {
 					extra = fmt.Sprintf(" [变化 <- %s]", c.PrevValueText)
 				} else if c.BatchOnly && c.Zero {
 					extra = " [批量可读全0]"
@@ -342,7 +351,9 @@ func emitDiscover(snap regsearch.Snapshot, filter regsearch.FilterSpec, modeLabe
 		} else {
 			for _, e := range view.Entries {
 				extra := ""
-				if e.Changed {
+				if e.ToggleMask != 0 {
+					extra = " [" + regsearch.BitLabel(e.ToggleMask) + "]"
+				} else if e.Changed {
 					extra = " [变化]"
 				} else if e.BatchOnly && e.Zero {
 					extra = " [批量可读全0]"

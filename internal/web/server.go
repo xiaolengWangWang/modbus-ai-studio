@@ -137,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/slavescan/stop", s.handleScanStop)
 	api("POST /api/regsearch", s.handleRegSearch)
 	api("POST /api/regsearch/resume", s.handleRegSearchResume)
+	api("POST /api/regsearch/undo", s.handleRegSearchUndo)
 	api("POST /api/regsearch/refine", s.handleRegSearchRefine)
 	api("POST /api/regsearch/stop", s.handleRegSearchStop)
 	api("GET /api/regsearch/results", s.handleRegSearchResults)

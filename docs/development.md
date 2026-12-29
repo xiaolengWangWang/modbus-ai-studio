@@ -161,7 +161,7 @@ macOS 与 Linux Web 的差异源文件在 `docs/platform-parity/`。每次优化
 
 标准版和兼容版使用同一份 [Windows 说明模板](../platform/windows/README.txt)。构建时 [windows.sh](../build/windows.sh) 替换版本占位符，并在文件末尾附加完整的 [MIT 许可证](../LICENSE)。兼容版另保留 `Mesa-LICENSE.txt`。
 
-为兼容 Windows 3.0.x 更新器，3.1.0 起 ZIP 将 MIT 全文放入 `README.txt`；3.1.0 及以上更新器也能接受独立的 `LICENSE` 文件。跨版本升级时的处理办法见[本版说明](../dist/v3.2.5/release-3.2.5-summary.md)。
+为兼容 Windows 3.0.x 更新器，3.1.0 起 ZIP 将 MIT 全文放入 `README.txt`；3.1.0 及以上更新器也能接受独立的 `LICENSE` 文件。跨版本升级时的处理办法见[本版说明](../dist/v3.3.0/release-3.3.0-summary.md)。
 
 在 Windows 上运行安装包和更新器的回归测试。
 

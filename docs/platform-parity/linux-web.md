@@ -3,7 +3,7 @@
 目标版本：{{VERSION}}
 Windows 基准版本：{{VERSION}}
 对应安装包：{{PACKAGE}}
-检查日期：2026-12-19
+检查日期：2026-12-29
 
 Windows 基准包括标准版和兼容版。Linux Web 是在网关或服务器运行、由浏览器访问的产品形态。
 
@@ -14,7 +14,7 @@ Windows 基准包括标准版和兼容版。Linux Web 是在网关或服务器�
 | 生态配置导出 | 支持 | 支持 | 支持 | 使用已有读取窗口，同一站号一次最多 10000 点，支持 Telegraf、viSCADA、Node-RED | 不适用 | `internal/export/ecosystem.go`、`internal/web/field_linux_test.go` |
 | 采集和控制分组、分层抓包 | 支持 | 支持 | 支持 | TCP 网络层依赖本机抓包工具与权限，缺失时保留应用层收发 | 不适用 | 桌面模拟器及 Web 浏览器已验证两类报文分开；网卡捕获需现场验证 |
 | Modbus 连接、读取、写入回读、协议识别与寄存器检测 | 支持 | 支持 | 支持 | Web 接口调用共用协议与检测逻辑 | 不适用 | `internal/web/server.go`、`internal/web/probe.go` |
-| 搜索站号与寄存器（两阶段只读发现、分段/全量与本地筛选） | 支持 | 支持 | 支持 | 桌面与 Web 共用 `internal/regsearch`，支持两阶段发现、可用/非 0 筛选、二次筛选与导出 | 不适用 | `internal/regsearch/`、`internal/web/regsearch_test.go` |
+| 搜索站号与寄存器（无点表快搜、全量点位、等待反馈、按位寻点及撤销上轮） | 支持 | 支持 | 支持 | 桌面与 Web 共用 `internal/regsearch`，支持两阶段发现、可用/非 0 筛选、二次筛选与导出 | 不适用 | `internal/regsearch/`、`internal/web/regsearch_test.go` |
 | DeepSeek AI 桌面诊断助手 | 支持 | 支持 | 未提供 | Web 服务没有桌面 AI 助手页面或对应接口 | 暂缓 | `internal/ui/ai.go`、`internal/web/server.go` |
 | 多个桌面主窗口、系统托盘与工作区文件 | 支持 | 支持 | 未提供 | 浏览器服务没有桌面窗口、托盘和工作区文件 | 不适用 | `internal/ui/app.go`、`internal/web/server.go` |
 | 应用内自动更新 | 支持 | 支持 | 未提供；更换服务程序后重启 | Web 包不参加桌面安装包的更新选择 | 暂缓 | `internal/update/update.go`、`build/linux-web.sh` |

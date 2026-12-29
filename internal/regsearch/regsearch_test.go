@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -636,5 +637,49 @@ func BenchmarkMatchEntriesFull65536(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		MatchEntries(entries, q, DefaultMaxCandidates)
+	}
+}
+
+func TestFieldSearchFromZero(t *testing.T) {
+	hold := map[uint16]uint16{0: 0, 1: 7, 2: 0}
+	area := modbus.AreaHoldingRegisters
+	c := &fakeClient{slaves: map[byte]*fakeSlave{1: {regs: map[modbus.Area]map[uint16]uint16{area: hold}}}}
+	base, err := Scan(context.Background(), c, SearchSpec{MaxCandidates: 2, Slaves: []byte{1}, Areas: []modbus.Area{area}, Mode: ModeSegmented, Ranges: []AddrRange{{Start: 0, Count: 3}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refine := func(s Snapshot, d RefineDelta) Snapshot {
+		t.Helper()
+		got, err := Refine(context.Background(), c, s, RefineSpec{Filter: FilterSpec{Usable: true}, Delta: d}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	hold[0], hold[2] = 33, 1
+	first := refine(base, DeltaToggle)
+	if !base.Summary.Truncated || len(first.Candidates) != 2 || first.Candidates[1].Offset != 2 || first.Candidates[1].ToggleMask != 1 {
+		t.Fatalf("missing zero baseline: %+v", first.Candidates)
+	}
+	hold[0], hold[2] = 1, 3
+	data, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loaded Snapshot
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	second := refine(loaded, DeltaToggle)
+	if len(second.Entries) != 1 || len(second.Candidates) != 1 || second.Candidates[0].ToggleMask != 32 || second.Candidates[0].Offset != 0 {
+		t.Fatalf("expected only Bit 5: %+v", second)
+	}
+	hold[0] = 0
+	restored := refine(second, DeltaInitial)
+	if len(restored.Candidates) != 1 || restored.Candidates[0].Value != 0 || len(refine(first, DeltaInitial).Entries) != 1 {
+		t.Fatal("must compare against initial raw value, including zero")
+	}
+	if len(base.Entries) != 3 || base.Entries[0].Raw != 0 || base.Entries[0].ToggleMask != 0 {
+		t.Fatal("baseline mutated")
 	}
 }

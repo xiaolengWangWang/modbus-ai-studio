@@ -123,10 +123,13 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	rangeEntry := widget.NewEntry()
 	rangeEntry.SetText(prefs.StringWithFallback(prefRSRange, "0:2000"))
 	rangeEntry.SetPlaceHolder("如 40001:200, 41001:100 或 0-1999")
-	strategySel := widget.NewSelect([]string{"快速跃迁（推荐）", "精确全量（不漏点，较慢）"}, nil)
-	savedStrat := prefs.StringWithFallback(prefRSStrategy, "快速跃迁（推荐）")
-	if savedStrat != "快速跃迁（推荐）" && savedStrat != "精确全量（不漏点，较慢）" {
-		savedStrat = "快速跃迁（推荐）"
+	strategySel := widget.NewSelect([]string{"快速探查（可能漏点）", "精确全量（较慢）"}, nil)
+	savedStrat := prefs.StringWithFallback(prefRSStrategy, "快速探查（可能漏点）")
+	if strings.HasPrefix(savedStrat, "精确全量") {
+		savedStrat = "精确全量（较慢）"
+	}
+	if savedStrat != "快速探查（可能漏点）" && savedStrat != "精确全量（较慢）" {
+		savedStrat = "快速探查（可能漏点）"
 	}
 	strategySel.SetSelected(savedStrat)
 
@@ -219,7 +222,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		"全部":     "all",
 	}
 	filterSel := widget.NewSelect(filterOptions, nil)
-	filterSel.SetSelected("可用且非 0")
+	filterSel.SetSelected("全部可用")
 
 	slaveFilterSel := widget.NewSelect([]string{"全部站号"}, nil)
 	slaveFilterSel.SetSelected("全部站号")
@@ -268,6 +271,9 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	decodeCard := container.NewVBox(widget.NewSeparator(), decodeTitle, decodeBody)
 
 	var (
+		undoSnap        *regsearch.Snapshot
+		undoBtn         *widget.Button
+		fieldButtons    []*widget.Button
 		hasSnap         bool
 		snap            regsearch.Snapshot
 		currentView     regsearch.FilterView
@@ -488,6 +494,13 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		currentView = regsearch.FilterSnapshot(snap, f)
 		regsearch.SortFilterView(&currentView, sortMap[sortSel.Selected], sortDesc)
 
+		rowCount := len(currentView.Entries)
+		if f.ErrorsOnly {
+			rowCount = len(currentView.Spans)
+		} else if len(currentView.Candidates) > 0 {
+			rowCount = len(currentView.Candidates)
+		}
+		rows = make([]regSearchRow, 0, rowCount)
 		if f.ErrorsOnly {
 			headers = [8]string{"选", "站号", "区域", "地址区间", "数量", "状态", "异常码", "说明"}
 			for i := range currentView.Spans {
@@ -518,7 +531,9 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			for i := range currentView.Candidates {
 				c := &currentView.Candidates[i]
 				tag := ""
-				if c.Changed {
+				if c.ToggleMask != 0 {
+					tag = regsearch.BitLabel(c.ToggleMask)
+				} else if c.Changed {
 					tag = fmt.Sprintf("变化 (%s→%s)", c.PrevValueText, c.ValueText)
 				} else if c.BatchOnly && c.Zero {
 					tag = "批量全0"
@@ -551,8 +566,10 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			for i := range currentView.Entries {
 				e := &currentView.Entries[i]
 				tag := ""
-				if e.Changed {
-					tag = "变化"
+				if e.ToggleMask != 0 {
+					tag = regsearch.BitLabel(e.ToggleMask)
+				} else if e.PrevRaw != nil {
+					tag = fmt.Sprintf("%d → %d", *e.PrevRaw, e.Raw)
 				} else if e.BatchOnly && e.Zero {
 					tag = "批量全0"
 				}
@@ -602,6 +619,18 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	}
 
 	setRunning := func(running bool) {
+		for _, b := range fieldButtons {
+			if running || !hasSnap || len(snap.Entries) == 0 {
+				b.Disable()
+			} else {
+				b.Enable()
+			}
+		}
+		if running || undoSnap == nil {
+			undoBtn.Disable()
+		} else {
+			undoBtn.Enable()
+		}
 		if running {
 			scanSlavesBtn.Disable()
 			startBtn.Disable()
@@ -904,6 +933,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 						res.SlaveHits = prevHits
 					}
 					hasSnap = true
+					undoSnap = nil
 					snap = res
 					checkedKeys = make(map[string]bool)
 					prog.SetValue(1)
@@ -1064,6 +1094,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 					return
 				}
 				if ran {
+					undoSnap = nil
 					snap = merged
 					hasSnap = true
 					prog.SetValue(1)
@@ -1083,6 +1114,30 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	})
 	resumeBtn.Disable()
 
+	showRound := func() {
+		checkedKeys = make(map[string]bool)
+		syncDynamicFilterDropdowns()
+		syncingFilters = true
+		filterSel.SetSelected("全部可用")
+		minValEntry.SetText("")
+		maxValEntry.SetText("")
+		keywordEntry.SetText("")
+		syncingFilters = false
+		refreshList()
+	}
+	undoBtn = widget.NewButton("撤销上轮", func() {
+		if undoSnap == nil || ws.scanRunning {
+			return
+		}
+		snap = *undoSnap
+		undoSnap = nil
+		showRound()
+		setRunning(false)
+	})
+	undoBtn.Disable()
+
+	feedbackDelay := intEntry(0)
+	responseTimeout := intEntry(500)
 	runRefine := func(rspec regsearch.RefineSpec) {
 		if !hasSnap || ws.scanRunning || ws.closed {
 			return
@@ -1092,6 +1147,13 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			dialog.ShowError(errors.New("请先连接设备后再执行二次筛选"), win)
 			return
 		}
+		waitMS, waitErr := strconv.Atoi(strings.TrimSpace(feedbackDelay.Text))
+		timeoutMS, timeoutErr := strconv.Atoi(strings.TrimSpace(responseTimeout.Text))
+		if waitErr != nil || waitMS < 0 || waitMS > 60000 || timeoutErr != nil || timeoutMS < 20 || timeoutMS > 10000 {
+			dialog.ShowError(errors.New("反馈等待应为 0–60000 ms，单次超时应为 20–10000 ms"), win)
+			return
+		}
+		rspec.Timeout = time.Duration(timeoutMS) * time.Millisecond
 		if err := regsearch.ValidateRefineSpec(rspec); err != nil {
 			dialog.ShowError(err, win)
 			return
@@ -1103,12 +1165,13 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 			w.refreshState()
 		}
 		prog.SetValue(0)
-		statusLabel.SetText("正在重读当前候选地址进行二次筛选…")
+		statusLabel.SetText(fmt.Sprintf("等待设备反馈 %d ms 后重读候选地址…", waitMS))
 		setRunning(true)
 		started := time.Now()
 		prevSnap := snap
 
 		go func() {
+			regsearch.WaitForFeedback(ctx, waitMS)
 			ws.pollGate.Lock()
 			var (
 				res regsearch.Snapshot
@@ -1131,16 +1194,10 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 					return
 				}
 				if ran && err == nil && !res.Summary.Canceled {
+					undoSnap = &prevSnap
 					snap = res
-					hasSnap = true
-					checkedKeys = make(map[string]bool)
 					prog.SetValue(1)
-					syncDynamicFilterDropdowns()
-					if filterSel.Selected != "全部可用" {
-						filterSel.SetSelected("全部可用")
-					} else {
-						refreshList()
-					}
+					showRound()
 				} else {
 					statusLabel.SetText("二次筛选未完成，已保留原搜索快照。")
 				}
@@ -1156,6 +1213,21 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		}()
 	}
 
+	fieldRow := container.NewHBox(widget.NewLabel("现场寻点 · 操作后重读"))
+	for _, action := range []struct {
+		label string
+		delta regsearch.RefineDelta
+	}{
+		{"增大", regsearch.DeltaInc}, {"减小", regsearch.DeltaDec}, {"保持不变", regsearch.DeltaUnchanged},
+		{"回到初值", regsearch.DeltaInitial}, {"同一位翻转", regsearch.DeltaToggle},
+	} {
+		b := widget.NewButton(action.label, func() {
+			runRefine(regsearch.RefineSpec{Filter: currentView.Filter, Delta: action.delta, Timeout: 500 * time.Millisecond})
+		})
+		b.Disable()
+		fieldButtons = append(fieldButtons, b)
+		fieldRow.Add(b)
+	}
 	quickChangedBtn = widget.NewButton("立刻找变化点", func() {
 		runRefine(regsearch.RefineSpec{
 			Filter:  currentView.Filter,
@@ -1213,6 +1285,9 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		}, win)
 	})
 	refineBtn.Disable()
+	fieldRow.Add(quickChangedBtn)
+	fieldRow.Add(refineBtn)
+	fieldRow.Add(undoBtn)
 
 	selectAllBtn = widget.NewButton("全选当前", func() {
 		for _, r := range rows {
@@ -1372,12 +1447,12 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		if !hasSnap {
 			return
 		}
-		b, err := json.MarshalIndent(snap, "", "  ")
+		b, err := regsearch.EncodeSnapshot(snap)
 		if err != nil {
 			dialog.ShowError(err, win)
 			return
 		}
-		ws.saveDiagnosticFileTo(win, "regsearch-snapshot.json", append(b, '\n'))
+		ws.saveDiagnosticFileTo(win, "regsearch-snapshot.json", b)
 	})
 	saveSnapBtn.Disable()
 
@@ -1413,7 +1488,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 				return
 			}
 			if len(data) > regsearch.MaxSnapshotBytes {
-				dialog.ShowError(errors.New("搜索快照超过 16 MiB 上限"), win)
+				dialog.ShowError(errors.New("搜索快照超过 64 MiB 上限"), win)
 				return
 			}
 			var loaded regsearch.Snapshot
@@ -1421,6 +1496,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 				dialog.ShowError(errors.New("无效的寄存器搜索快照文件"), win)
 				return
 			}
+			undoSnap = nil
 			snap = loaded
 			hasSnap = true
 			checkedKeys = make(map[string]bool)
@@ -1432,9 +1508,27 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 
 	preset200 := widget.NewButton("0:200", func() { rangeMode.SetSelected("分段搜索"); rangeEntry.SetText("0:200") })
 	preset2000 := widget.NewButton("0:2000", func() { rangeMode.SetSelected("分段搜索"); rangeEntry.SetText("0:2000") })
-	presetFull := widget.NewButton("全量", func() { rangeMode.SetSelected("全量搜索 (0–65535)") })
+	fullPoints := func(strategy string) {
+		rangeMode.SetSelected("全量搜索 (0–65535)")
+		strategySel.SetSelected(strategy)
+		for _, chk := range []*widget.Check{chkFC01, chkFC02, chkFC03, chkFC04} {
+			chk.SetChecked(true)
+		}
+		syncingFilters = true
+		for _, e := range []*widget.Entry{valEntry, hexEntry, strEntry, minValEntry, maxValEntry, keywordEntry} {
+			e.SetText("")
+		}
+		filterSel.SetSelected("全部可用")
+		slaveFilterSel.SetSelected("全部站号")
+		areaFilterSel.SetSelected("全部区域")
+		syncingFilters = false
+		refreshList()
+	}
+	presetFull := widget.NewButton("全量点位", func() { fullPoints("精确全量（较慢）") })
+	presetFast := widget.NewButton("无点表快搜", func() { fullPoints("快速探查（可能漏点）") })
 
 	advContent := container.NewVBox(
+		container.NewBorder(nil, nil, widget.NewLabel("寻点单次超时 ms"), nil, responseTimeout),
 		container.NewGridWithColumns(4,
 			widget.NewLabel("目标数值"), valEntry,
 			widget.NewLabel("容差 (±)"), tolEntry,
@@ -1466,13 +1560,14 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 		),
 		container.NewBorder(nil, nil,
 			container.NewHBox(widget.NewLabel("搜索范围"), rangeMode),
-			container.NewHBox(strategySel, preset200, preset2000, presetFull),
+			container.NewHBox(strategySel, preset200, preset2000, presetFast, presetFull),
 			rangeEntry,
 		),
 		container.NewBorder(nil, nil,
 			container.NewHBox(widget.NewLabel("数据区"), chkFC03, chkFC04, chkFC01, chkFC02),
-			container.NewHBox(scanSlavesBtn, startBtn, stopBtn, resumeBtn, quickChangedBtn, refineBtn, loadSnapBtn),
+			container.NewHBox(scanSlavesBtn, startBtn, stopBtn, resumeBtn, loadSnapBtn),
 		),
+		fieldRow,
 		advAccordion,
 		prog,
 		statusLabel,
@@ -1491,7 +1586,7 @@ func (ws *Workspace) openRegSearchDialog(presetSlaves ...byte) {
 	filterRow2 := container.NewGridWithColumns(6,
 		widget.NewLabel("数值下限"), minValEntry,
 		widget.NewLabel("数值上限"), maxValEntry,
-		widget.NewLabel("提示：点表头左列 ☐ 可勾选多行局部导出"), widget.NewLabel(""),
+		widget.NewLabel("反馈等待 ms"), feedbackDelay,
 	)
 
 	actionsBar := container.NewBorder(nil, nil,

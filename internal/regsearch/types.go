@@ -22,7 +22,7 @@ import (
 
 const (
 	SnapshotVersion               = 1
-	MaxSnapshotBytes              = 16 << 20
+	MaxSnapshotBytes              = 64 << 20
 	DefaultChunkRegs              = 120
 	MaxChunkRegs                  = 125
 	DefaultChunkBits              = 2000
@@ -64,6 +64,8 @@ const (
 type RefineDelta string
 
 const (
+	DeltaInitial   RefineDelta = "initial"
+	DeltaToggle    RefineDelta = "toggle"
 	DeltaAny       RefineDelta = "any"
 	DeltaEq        RefineDelta = "eq"
 	DeltaChanged   RefineDelta = "changed"
@@ -76,6 +78,7 @@ type SpanState string
 
 const (
 	SpanReadable    SpanState = "readable"
+	SpanSampled     SpanState = "sampled"
 	SpanIllegal     SpanState = "illegal_02"
 	SpanUnsupported SpanState = "unsupported_01"
 	SpanTimeout     SpanState = "timeout"
@@ -426,7 +429,7 @@ func ValidateRefineSpec(spec RefineSpec) error {
 		delta = DeltaChanged
 	}
 	switch delta {
-	case DeltaAny, DeltaEq, DeltaChanged, DeltaUnchanged, DeltaInc, DeltaDec:
+	case DeltaInitial, DeltaToggle, DeltaAny, DeltaEq, DeltaChanged, DeltaUnchanged, DeltaInc, DeltaDec:
 	default:
 		return fmt.Errorf("不支持的二次筛选条件 %q", spec.Delta)
 	}
@@ -513,19 +516,21 @@ type SlaveHitSummary struct {
 
 // RegisterEntry stores a single readable register or bit value observed on the bus.
 type RegisterEntry struct {
-	Slave     byte        `json:"slave"`
-	Area      modbus.Area `json:"area"`
-	AreaName  string      `json:"areaName"`
-	Offset    uint16      `json:"offset"`
-	Ref       string      `json:"ref"`
-	Status    string      `json:"status"` // "ok", "exception", "timeout", "error"
-	ExcCode   byte        `json:"excCode,omitempty"`
-	Error     string      `json:"error,omitempty"`
-	Raw       uint16      `json:"raw"`
-	PrevRaw   *uint16     `json:"prevRaw,omitempty"`
-	Changed   bool        `json:"changed,omitempty"`
-	Zero      bool        `json:"zero"`
-	BatchOnly bool        `json:"batchOnly,omitempty"`
+	Slave      byte        `json:"slave"`
+	Area       modbus.Area `json:"area"`
+	AreaName   string      `json:"areaName"`
+	Offset     uint16      `json:"offset"`
+	Ref        string      `json:"ref"`
+	Status     string      `json:"status"` // "ok", "exception", "timeout", "error"
+	ExcCode    byte        `json:"excCode,omitempty"`
+	Error      string      `json:"error,omitempty"`
+	Raw        uint16      `json:"raw"`
+	InitialRaw *uint16     `json:"initialRaw,omitempty"`
+	ToggleMask uint16      `json:"toggleMask,omitempty"`
+	PrevRaw    *uint16     `json:"prevRaw,omitempty"`
+	Changed    bool        `json:"changed,omitempty"`
+	Zero       bool        `json:"zero"`
+	BatchOnly  bool        `json:"batchOnly,omitempty"`
 }
 
 // Candidate stores an interpreted value match (single or multi-register / bit / string).
@@ -545,6 +550,7 @@ type Candidate struct {
 	Delta         float64          `json:"delta,omitempty"`
 	Zero          bool             `json:"zero"`
 	Changed       bool             `json:"changed,omitempty"`
+	ToggleMask    uint16           `json:"toggleMask,omitempty"`
 	PrevValueText string           `json:"prevValueText,omitempty"`
 	BatchOnly     bool             `json:"batchOnly,omitempty"`
 }

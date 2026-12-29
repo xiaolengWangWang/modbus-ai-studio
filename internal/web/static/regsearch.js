@@ -67,6 +67,8 @@
     $('rs-stop').hidden = !running;
     if ($('rs-resume')) $('rs-resume').disabled = !!running || !canResume;
     if ($('rs-quick-changed')) $('rs-quick-changed').disabled = !!running || !hasSnap;
+    for (const btn of dlg.querySelectorAll('[data-rs-delta]')) btn.disabled = !!running || !hasSnap;
+    $('rs-undo').disabled = !!running || !lastBrief?.canUndo;
     $('rs-refine').disabled = !!running || !hasSnap;
     if ($('rs-batch-tables')) $('rs-batch-tables').disabled = !!running || !hasSnap;
     if ($('rs-import-points')) $('rs-import-points').disabled = !!running || !hasSnap;
@@ -142,6 +144,7 @@
       h('span', { class: s.errorSpans ? 'rs-chip err' : 'rs-chip' }, `异常段 ${s.errorSpans || 0}`),
       h('span', { class: 'rs-chip' }, `请求 ${s.requests || 0}`),
     ];
+    if (s.strategy === 'fast') chips.push(h('span', {class:'rs-chip'}, '快速探查可能遗漏孤立地址'));
     if (brief.canResume) {
       chips.push(h('span', { class: 'rs-chip err' }, '可断点续扫'));
     }
@@ -250,9 +253,15 @@
     }
   }
 
-  async function fetchResults() {
+  const pageSize = 500;
+  let currentPage = 1;
+  $('rs-prev').onclick = () => fetchResults(currentPage - 1);
+  $('rs-next').onclick = () => fetchResults(currentPage + 1);
+  $('rs-page').onchange = () => fetchResults(Math.min(Number($('rs-page').max), Math.max(1, Math.floor(Number($('rs-page').value) || 1))));
+  async function fetchResults(page = 1) {
     const qs = currentFilterParams();
-    qs.set('limit', '500');
+    qs.set('limit', String(pageSize));
+    qs.set('offset', String((page - 1) * pageSize));
     const reqID = ++lastFetchID;
     if (fetchCtrl) fetchCtrl.abort();
     fetchCtrl = new AbortController();
@@ -266,6 +275,17 @@
       }
       if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
       if (reqID !== lastFetchID) return;
+      const total = $('rs-filter').value === 'error' ? data.totalSpans : (data.totalCandidates || data.totalEntries || 0);
+      const pages = Math.max(1, Math.ceil(total / pageSize));
+      if (page > pages) return fetchResults(pages);
+      currentPage = page;
+      $('rs-pages').hidden = pages <= 1;
+      $('rs-page').max = String(pages);
+      $('rs-page').value = String(page);
+      $('rs-prev').disabled = page <= 1;
+      $('rs-next').disabled = page >= pages;
+      $('rs-page-count').textContent = '共 ' + pages + ' 页 · ' + total + ' 项 · 勾选仅限本页，未勾选时导出全部筛选结果';
+      $('rs-results').scrollTop = 0;
       lastData = data;
       updateSlaveDropdown(data.availableSlaves || []);
       renderResults(data);
@@ -399,7 +419,7 @@
     const cands = data.candidates || [];
     const entries = data.entries || [];
     const useCands = cands.length > 0;
-    const list = (useCands ? cands : entries).slice(0, 500);
+    const list = useCands ? cands : entries;
     const kind = useCands ? 'c' : 'e';
     const liveKeys = new Set(list.map((it) => rowKeyOf(kind, it)));
     for (const k of Array.from(selectedKeys)) if (!liveKeys.has(k)) selectedKeys.delete(k);
@@ -425,8 +445,9 @@
       const order = useCands ? (item.order || '') : '';
       const valText = useCands ? (item.valueText || '') : String(item.raw);
       const hexText = useCands ? (item.hex || '') : Number(item.raw || 0).toString(16).toUpperCase().padStart(4, '0');
-      const note = item.changed
-        ? (item.prevValueText ? `变化 (${item.prevValueText}→${valText})` : '变化')
+      const bits = Array.from({length:16}, (_,i) => i).filter(i => item.toggleMask & (1 << i));
+      const note = bits.length ? 'Bit ' + bits.join(',') : item.changed
+        ? (item.prevValueText ? `变化 (${item.prevValueText}→${valText})` : (item.prevRaw != null ? item.prevRaw + '→' + valText : '变化'))
         : (item.batchOnly && item.zero ? '批量全0' : '');
       const cb = h('input', {
         type: 'checkbox',
@@ -467,10 +488,6 @@
       return tr;
     });
 
-    const totalShown = useCands ? (data.totalCandidates || list.length) : (data.totalEntries || list.length);
-    if (data.truncatedView || totalShown > list.length) {
-      box.append(h('p', { class: 'muted' }, `共 ${totalShown} 项，页面展示前 ${list.length} 项，完整内容请导出 CSV 或缩小筛选范围。`));
-    }
     box.append(h('table', null,
       h('thead', null, h('tr', null,
         h('th', null, allCb),
@@ -499,6 +516,11 @@
     renderSummary(brief);
     if (brief.progress) setStatus(brief.progress);
     setError(brief.error || '');
+    if (!brief.running && !brief.error && !brief.stopped && (prevRunning || prevID !== brief.id)
+        && (brief.mode === 'refine' || brief.mode === 'undo')) {
+      $('rs-filter').value = 'usable';
+      for (const id of ['rs-min','rs-max','rs-text']) $(id).value = '';
+    }
     if (dlg.open && brief.hasSnap && (!brief.running && (prevRunning || prevID !== brief.id))) {
       selectedKeys.clear();
       fetchResults();
@@ -545,8 +567,13 @@
   dlg.querySelectorAll('[data-rs-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const p = btn.getAttribute('data-rs-preset');
-      if (p === 'full') {
+      if (p === 'full' || p === 'fast') {
         $('rs-mode').value = 'full';
+        $('rs-strategy').value = p === 'fast' ? 'fast' : 'exact';
+        $('rs-areas').value = '1,2,3,4';
+        $('rs-filter').value = 'usable';
+        for (const id of ['rs-text','rs-min','rs-max','rs-filter-area','rs-filter-slave','rs-value','rs-hex','rs-needle']) $(id).value = '';
+        if (lastBrief?.hasSnap) fetchResults();
       } else {
         $('rs-mode').value = 'segmented';
         $('rs-range').value = p;
@@ -591,32 +618,33 @@
     });
   }
 
-  if ($('rs-quick-changed')) {
-    $('rs-quick-changed').addEventListener('click', async () => {
-      setError('');
-      try {
-        const brief = await api('POST', '/api/regsearch/refine', {
-          filter: $('rs-filter').value || 'nonzero',
-          delta: 'changed',
-        });
-        window.onRegSearchState(brief);
-      } catch (err) {
-        setError(err.message);
-      }
-    });
-  }
-
-  $('rs-refine').addEventListener('click', async () => {
+  async function refine(delta) {
     setError('');
-    const payload = {
-      filter: $('rs-filter').value || 'nonzero',
-      delta: $('rs-delta').value || 'changed',
-      target: Number($('rs-value').value) || 0,
-      tolerance: Number($('rs-tol').value) || 0,
-    };
+    if (!$('rs-wait').reportValidity() || !$('rs-timeout').reportValidity()) return;
+    if (delta === 'eq' && !$('rs-value').value.trim()) {
+      setError('请先填写目标值');
+      return;
+    }
     try {
-      const brief = await api('POST', '/api/regsearch/refine', payload);
+      const brief = await api('POST', '/api/regsearch/refine?' + currentFilterParams(), {
+        filter: $('rs-filter').value, delta,
+        waitMs: Number($('rs-wait').value), timeoutMs: Number($('rs-timeout').value),
+        target: Number($('rs-value').value) || 0,
+        tolerance: Number($('rs-tol').value) || 0,
+      });
       window.onRegSearchState(brief);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+  for (const btn of dlg.querySelectorAll('[data-rs-delta]')) {
+    btn.addEventListener('click', () => refine(btn.dataset.rsDelta));
+  }
+  $('rs-quick-changed').addEventListener('click', () => refine('changed'));
+  $('rs-refine').addEventListener('click', () => refine($('rs-delta').value));
+  $('rs-undo').addEventListener('click', async () => {
+    try {
+      window.onRegSearchState(await api('POST', '/api/regsearch/undo', {id: lastBrief.id}));
     } catch (err) {
       setError(err.message);
     }
@@ -661,7 +689,7 @@
   function exportUrl(format) {
     const qs = currentFilterParams();
     qs.set('format', format);
-    if (selectedKeys.size > 0 && selectedKeys.size <= 200) {
+    if (selectedKeys.size > 0) {
       qs.set('keys', Array.from(selectedKeys).join(','));
     }
     return '/api/regsearch/export?' + qs.toString();

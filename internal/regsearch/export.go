@@ -14,18 +14,25 @@ import (
 	"modbus-ai-studio/internal/modbus"
 )
 
-// SaveSnapshot encodes snap to JSON (bounded by MaxSnapshotBytes) and writes it with mode 0600.
-func SaveSnapshot(path string, snap Snapshot) error {
+// EncodeSnapshot uses the same compact, bounded JSON on all three clients.
+func EncodeSnapshot(snap Snapshot) ([]byte, error) {
 	if snap.Version == 0 {
 		snap.Version = SnapshotVersion
 	}
-	b, err := json.MarshalIndent(snap, "", "  ")
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) >= MaxSnapshotBytes {
+		return nil, fmt.Errorf("搜索快照超过 %d MiB，请按站号或区域分批搜索", MaxSnapshotBytes>>20)
+	}
+	return append(b, '\n'), nil
+}
+
+func SaveSnapshot(path string, snap Snapshot) error {
+	b, err := EncodeSnapshot(snap)
 	if err != nil {
 		return err
-	}
-	b = append(b, '\n')
-	if len(b) > MaxSnapshotBytes {
-		return fmt.Errorf("搜索快照超过 %d 字节上限", MaxSnapshotBytes)
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -116,7 +123,9 @@ func ExportDraftCSV(view FilterView) ([]byte, error) {
 				rw = "RW"
 			}
 			note := ""
-			if c.BatchOnly && c.Zero {
+			if c.ToggleMask != 0 {
+				note = BitLabel(c.ToggleMask)
+			} else if c.BatchOnly && c.Zero {
 				note = "批量可读全0（建议逐点验证）"
 			} else if c.Changed {
 				note = "二次筛选变化"
@@ -169,7 +178,9 @@ func ExportDraftCSV(view FilterView) ([]byte, error) {
 				ord = ""
 			}
 			note := ""
-			if e.BatchOnly && e.Zero {
+			if e.ToggleMask != 0 {
+				note = BitLabel(e.ToggleMask)
+			} else if e.BatchOnly && e.Zero {
 				note = "批量可读全0（建议逐点验证）"
 			} else if e.Changed {
 				note = "二次筛选变化"
@@ -444,4 +455,15 @@ func FormatClipboardText(view FilterView) string {
 		fmt.Fprintf(&b, "%d\t%s\t%s\t%d\t%04X\t%s\n", e.Slave, clean(e.AreaName), clean(e.Ref), e.Raw, e.Raw, clean(note))
 	}
 	return b.String()
+}
+
+// BitLabel lists the surviving bits from least to most significant.
+func BitLabel(mask uint16) string {
+	var bits []string
+	for i := 0; i < 16; i++ {
+		if mask&(1<<i) != 0 {
+			bits = append(bits, strconv.Itoa(i))
+		}
+	}
+	return "Bit " + strings.Join(bits, ",")
 }

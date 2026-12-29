@@ -19,7 +19,7 @@ func TestRegSearchWindowMenuAndGuards(t *testing.T) {
 		root := ws.regSearch.win.Content()
 		for _, label := range []string{
 			"仅搜站号", "开始搜索", "断点续扫", "立刻找变化点", "二次筛选…",
-			"全选当前", "取消勾选",
+			"全量点位", "无点表快搜", "增大", "减小", "保持不变", "同一位翻转", "回到初值", "撤销上轮", "全选当前", "取消勾选",
 			"新建读取窗口", "批量新建窗口", "导入为点表…",
 			"导出结果 CSV", "导出报告 MD", "导出快照 JSON", "复制结果",
 		} {

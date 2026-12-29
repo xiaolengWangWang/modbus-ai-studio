@@ -80,6 +80,16 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 		t.Fatalf("limit 分页响应异常：%+v", limRes)
 	}
 
+	var page map[string]any
+	if c := e.call("GET", "/api/regsearch/results?filter=usable&limit=2&offset=2", nil, &page); c != http.StatusOK || page["offset"] != float64(2) || page["entries"].([]any)[0].(map[string]any)["offset"] != usableEntries[2].(map[string]any)["offset"] {
+		t.Fatal("result paging failed")
+	}
+	if c := e.call("GET", "/api/regsearch/results?filter=usable&offset=-1", nil, nil); c != http.StatusBadRequest {
+		t.Fatal("negative offset accepted")
+	}
+	if c := e.call("POST", "/api/regsearch/refine", regSearchRefineRequest{WaitMS: 60001}, nil); c != http.StatusBadRequest {
+		t.Fatal("invalid wait accepted")
+	}
 	// Invalid Refine delta must return 400 AND preserve the existing snapshot.
 	if c := e.call("POST", "/api/regsearch/refine", regSearchRefineRequest{Filter: "usable", Delta: "bogus"}, nil); c != http.StatusBadRequest {
 		t.Fatalf("非法 refine delta 应返回 400，实际 %d", c)
@@ -99,6 +109,16 @@ func TestRegSearchTwoStageFilterRefineAndExport(t *testing.T) {
 		t.Fatalf("二次筛选结果异常：%+v", refBrief)
 	}
 
+	if !refBrief.CanUndo {
+		t.Fatal("expected undo after refine")
+	}
+	var undo regSearchBrief
+	if c := e.call("POST", "/api/regsearch/undo", map[string]int{"id": refBrief.ID}, &undo); c != http.StatusOK || undo.CanUndo || !undo.HasSnap || undo.ID == refBrief.ID {
+		t.Fatalf("undo failed %d %+v", c, undo)
+	}
+	if c := e.call("POST", "/api/regsearch/undo", map[string]int{"id": refBrief.ID}, nil); c != http.StatusConflict {
+		t.Fatal("stale undo must be rejected")
+	}
 	// CSV export must contain UTF-8 BOM and header.
 	resp, err := e.c.Get(e.ts.URL + "/api/regsearch/export?format=csv&filter=nonzero")
 	if err != nil {

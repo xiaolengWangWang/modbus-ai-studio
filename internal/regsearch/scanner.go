@@ -44,6 +44,9 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 		}
 	}
 	totalUnits := perSlaveUnits * len(spec.Slaves)
+	if spec.Mode == ModeFull && spec.Resume == nil {
+		snap.Entries = make([]RegisterEntry, 0, min(totalUnits, 65536))
+	}
 	doneUnits := 0
 
 	var (
@@ -148,6 +151,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 				consecEmptyChunks := 0
 				jumpIdx := 0
 
+			scanChunk:
 				for off < segEnd {
 					if ctx.Err() != nil {
 						snap.Summary.Canceled = true
@@ -187,7 +191,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 						if ex, ok := modbus.AsException(err); ok && ex.Code == modbus.ExceptionIllegalDataAddress {
 							slaveHadResponse = true
 							consecTimeouts = 0
-							appendSpan(&snap, slave, area, off, probeOff+1, SpanIllegal, byte(ex.Code), 0, 0)
+							appendSpan(&snap, slave, area, off, probeOff+1, SpanSampled, byte(ex.Code), 0, 0)
 							doneUnits += int(probeOff + 1 - off)
 							off = probeOff + 1
 							snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
@@ -243,7 +247,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 										break
 									}
 									if mex.Code == modbus.ExceptionIllegalDataAddress {
-										appendSpan(&snap, slave, area, lo, mid+1, SpanIllegal, byte(mex.Code), 0, 0)
+										appendSpan(&snap, slave, area, lo, mid+1, SpanSampled, byte(mex.Code), 0, 0)
 										doneUnits += int(mid + 1 - lo)
 										lo = mid + 1
 										snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: lo}
@@ -326,20 +330,21 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 							emit(slave, area, off, "", false)
 							continue
 						case modbus.ExceptionIllegalDataAddress:
-							fast := spec.Mode == ModeFull && spec.Strategy == StrategyFast && !isBitArea(area)
-							probeCache := make(map[uint16]probeOutcome, 16)
+							fast := spec.Mode == ModeFull && spec.Strategy == StrategyFast
+							var probeCache map[uint16]probeOutcome
 							if fast && qty > 3 {
+								probeCache = make(map[uint16]probeOutcome, 16)
 								// Check start, mid, end-1 before paying binary-split cost on an empty chunk.
 								probeFound, pruned, timedOut, cErr := checkChunkEndpoints(ctx, c, slave, area, off, qty, spec.Timeout, spec.RequestDelay, &snap.Summary.Requests, &consecTimeouts, spec.MaxConsecutiveTimeouts, probeCache)
 								if ctx.Err() != nil {
 									snap.Summary.Canceled = true
 									snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-									break
+									break scanChunk
 								}
 								if cErr != nil {
 									connErr = cErr
 									snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-									break
+									break scanChunk
 								}
 								if pruned {
 									appendSpan(&snap, slave, area, off, segEnd, SpanUnsupported, byte(modbus.ExceptionIllegalFunction), 0, 0)
@@ -354,7 +359,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 									continue
 								}
 								if !probeFound {
-									appendSpan(&snap, slave, area, off, off+qty, SpanIllegal, byte(ex.Code), 0, 0)
+									appendSpan(&snap, slave, area, off, off+qty, SpanSampled, byte(ex.Code), 0, 0)
 									doneUnits += int(qty)
 									off += qty
 									consecEmptyChunks++
@@ -364,15 +369,24 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 								}
 							}
 							foundInChunk, bothFullOK, pruned, timedOut, cErr := splitIllegal(ctx, c, &snap, slave, area, off, qty, spec.Timeout, spec.RequestDelay, &consecTimeouts, spec.MaxConsecutiveTimeouts, fast, probeCache)
+							// Splitting visits subranges in order. Resume at the first unfinished address.
+							if ctx.Err() != nil || cErr != nil {
+								if n := len(snap.Spans); n > 0 {
+									last := snap.Spans[n-1]
+									if last.Slave == slave && last.Area == area && uint32(last.End) >= off && uint32(last.End) < off+qty {
+										off = uint32(last.End) + 1
+									}
+								}
+							}
 							if ctx.Err() != nil {
 								snap.Summary.Canceled = true
 								snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-								break
+								break scanChunk
 							}
 							if cErr != nil {
 								connErr = cErr
 								snap.Cursor = &Cursor{Slave: slave, Area: area, NextOffset: off}
-								break
+								break scanChunk
 							}
 							if pruned {
 								appendSpan(&snap, slave, area, off, segEnd, SpanUnsupported, byte(modbus.ExceptionIllegalFunction), 0, 0)
@@ -473,7 +487,7 @@ func Scan(ctx context.Context, c Client, spec SearchSpec, progress func(Progress
 	if !snap.Summary.Canceled && connErr == nil {
 		snap.Cursor = &Cursor{Complete: true}
 	}
-	cands, truncated := MatchEntries(snap.Entries, spec.Query, spec.MaxCandidates)
+	cands, truncated := scanCandidates(snap.Entries, spec.Query, spec.MaxCandidates)
 	snap.Candidates = cands
 	snap.Summary.Candidates = len(cands)
 	snap.Summary.Truncated = truncated
@@ -485,6 +499,11 @@ type probeOutcome struct {
 	ok      bool
 	raw     uint16
 	illegal bool
+}
+
+// WaitForFeedback waits once before taking the connection polling lock.
+func WaitForFeedback(ctx context.Context, delayMS int) bool {
+	return sleepCtx(ctx, time.Duration(delayMS)*time.Millisecond)
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {
@@ -709,7 +728,7 @@ func splitIllegal(ctx context.Context, c Client, snap *Snapshot, slave byte, are
 						return found, false, subPruned, subTimeout, nil
 					}
 					if !probeFound {
-						appendSpan(snap, slave, area, hOff, hOff+hQty, SpanIllegal, byte(ex.Code), 0, 0)
+						appendSpan(snap, slave, area, hOff, hOff+hQty, SpanSampled, byte(ex.Code), 0, 0)
 						continue
 					}
 				}
@@ -913,7 +932,7 @@ func MergeSnapshots(prev, next Snapshot) Snapshot {
 	if maxC <= 0 {
 		maxC = DefaultMaxCandidates
 	}
-	cands, truncated := MatchEntries(out.Entries, out.Spec.Query, maxC)
+	cands, truncated := scanCandidates(out.Entries, out.Spec.Query, maxC)
 	out.Candidates = cands
 	out.Summary.Candidates = len(cands)
 	out.Summary.Truncated = truncated
@@ -942,11 +961,17 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 		return Snapshot{}, err
 	}
 
+	if spec.Delta == DeltaToggle && prev.Spec.Query.Kind != "" && prev.Spec.Query.Kind != QueryAny {
+		return Snapshot{}, errors.New("按位寻点请先清空目标值、Hex 和字符串，再开始搜索")
+	}
 	filter := spec.Filter
 	if filter.Preset == "" && !filter.Usable && !filter.NonZero && !filter.ZeroOnly && !filter.ChangedOnly && !filter.ErrorsOnly {
 		filter.Usable = true
 	}
 	view := FilterSnapshot(prev, filter)
+	if prev.Spec.Query.Kind == QueryAny || prev.Spec.Query.Kind == "" {
+		return refineRaw(ctx, c, prev, view, spec, progress)
+	}
 
 	prevEntryMap := make(map[entryKey]RegisterEntry, len(prev.Entries))
 	for _, e := range prev.Entries {
@@ -1060,6 +1085,9 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 				connErr = err
 				break
 			}
+			if errors.Is(err, modbus.ErrTimeout) {
+				return out, err
+			}
 			if err != nil {
 				// Fall back to per-offset single reads when a merged batch encounters an exception across a gap.
 				for k := i; k < j; k++ {
@@ -1069,6 +1097,9 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 					}
 					o := offs[k]
 					sr, serr := readOnce(ctx, c, gk.slave, gk.area, o, 1, timeout, prev.Spec.RequestDelay, &out.Summary.Requests)
+					if errors.Is(serr, modbus.ErrTimeout) {
+						return out, serr
+					}
 					if errors.Is(serr, modbus.ErrConnection) {
 						connErr = serr
 						break
@@ -1109,6 +1140,16 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 		}
 	}
 
+	// Apply raw-word constraints before decoding. A multi-word candidate
+	// survives only if every backing word returned to its initial value.
+	if spec.Delta == DeltaInitial {
+		for k, e := range newVals {
+			if e.InitialRaw == nil || e.Raw != *e.InitialRaw {
+				delete(newVals, k)
+			}
+		}
+		spec.Delta = DeltaAny
+	}
 	// Re-evaluate previous candidates against freshly read words and filter by Delta.
 	for _, old := range view.Candidates {
 		if isBitArea(old.Area) {
@@ -1128,6 +1169,7 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 				continue
 			}
 			updated := old
+			updated.ToggleMask = cur.ToggleMask
 			updated.PrevValueText = old.ValueText
 			updated.Value = newVal
 			updated.ValueText = newText
@@ -1168,6 +1210,7 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 			sc = 1
 		}
 		updated := old
+		updated.ToggleMask = newVals[entryKey{old.Slave, old.Area, old.Offset}].ToggleMask
 		updated.PrevValueText = old.ValueText
 		updated.Hex = formatRegsHex(regs)
 		updated.Zero = allZero
@@ -1218,23 +1261,13 @@ func Refine(ctx context.Context, c Client, prev Snapshot, spec RefineSpec, progr
 			candEntryKeys[entryKey{c.Slave, c.Area, c.Offset + uint16(k)}] = struct{}{}
 		}
 	}
-	rawOnly := prev.Spec.Query.Kind == "" || prev.Spec.Query.Kind == QueryAny
 	filteredEntries := make([]RegisterEntry, 0, len(out.Entries))
 	nonZero, zero := 0, 0
 	for _, e := range out.Entries {
 		k := entryKey{e.Slave, e.Area, e.Offset}
 		_, keptByCand := candEntryKeys[k]
 		if !keptByCand {
-			if !rawOnly {
-				continue
-			}
-			prevVal := float64(e.Raw)
-			if e.PrevRaw != nil {
-				prevVal = float64(*e.PrevRaw)
-			}
-			if !matchDelta(prevVal, float64(e.Raw), fmt.Sprintf("%g", prevVal), fmt.Sprintf("%d", e.Raw), true, spec) {
-				continue
-			}
+			continue
 		}
 		filteredEntries = append(filteredEntries, e)
 		if e.Zero {
@@ -1287,6 +1320,11 @@ func recordRefineEntry(out *Snapshot, prevMap map[entryKey]RegisterEntry, newMap
 		Zero:      raw == 0,
 		BatchOnly: batchOnly,
 	}
+	entry.InitialRaw = prevMap[k].InitialRaw
+	if entry.InitialRaw == nil {
+		entry.InitialRaw = prevPtr
+	}
+	entry.ToggleMask = prevMap[k].ToggleMask
 	out.Entries = append(out.Entries, entry)
 	newMap[k] = entry
 	if raw == 0 {

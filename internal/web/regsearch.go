@@ -2,7 +2,7 @@ package web
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"mime"
@@ -43,8 +43,9 @@ type regSearchRequest struct {
 }
 
 type regSearchRefineRequest struct {
+	WaitMS    int     `json:"waitMs"`
 	Filter    string  `json:"filter"`
-	Delta     string  `json:"delta"` // "changed" | "inc" | "dec" | "unchanged" | "eq" | "any"
+	Delta     string  `json:"delta"` // "changed" | "inc" | "dec" | "unchanged" | "eq" | "any" | "initial" | "toggle"
 	Target    float64 `json:"target"`
 	Tolerance float64 `json:"tolerance"`
 	TimeoutMS int     `json:"timeoutMs"`
@@ -73,16 +74,24 @@ type regSearchBrief struct {
 	SlaveHits []regsearch.SlaveHitSummary `json:"slaveHits,omitempty"`
 	Summary   regsearch.Summary           `json:"summary"`
 	HasSnap   bool                        `json:"hasSnap"`
+	CanUndo   bool                        `json:"canUndo,omitempty"`
 	CanResume bool                        `json:"canResume,omitempty"`
 	Stopped   bool                        `json:"stopped,omitempty"`
 	Error     string                      `json:"error,omitempty"`
 }
 
 type regSearchJob struct {
-	cancel context.CancelFunc
+	// Completed jobs own an immutable snapshot. Cache one sorted result for paging.
+	pageMu     sync.Mutex
+	pageKey    string
+	pageView   regsearch.FilterView
+	pageSlaves []int
+	pageAreas  []string
+	cancel     context.CancelFunc
 
 	mu      sync.Mutex
 	brief   regSearchBrief
+	undo    *regsearch.Snapshot
 	snap    regsearch.Snapshot
 	hasSnap bool
 }
@@ -95,6 +104,7 @@ func (j *regSearchJob) snapshotBrief() regSearchBrief {
 	if len(b.Summary.SkippedSlaves) > 0 {
 		b.Summary.SkippedSlaves = append([]byte(nil), b.Summary.SkippedSlaves...)
 	}
+	b.CanUndo = j.undo != nil && !b.Running
 	b.HasSnap = j.hasSnap
 	b.CanResume = j.hasSnap && regsearch.CanResume(j.snap)
 	return b
@@ -457,7 +467,11 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	filter, err := regsearch.FilterFromPreset(in.Filter)
+	if in.WaitMS < 0 || in.WaitMS > 60000 {
+		writeError(w, http.StatusBadRequest, "反馈等待应为 0–60000 ms")
+		return
+	}
+	filter, _, _, err := filterAndSortWithPreset(r, in.Filter)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -496,7 +510,7 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prevJob.mu.Lock()
-	hasPrev, prevSnap := prevJob.hasSnap, prevJob.snap
+	hasPrev, prevSnap, undo := prevJob.hasSnap, prevJob.snap, prevJob.undo
 	prevJob.mu.Unlock()
 	if !hasPrev {
 		writeError(w, http.StatusConflict, "暂无可二次筛选的搜索结果")
@@ -510,12 +524,12 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(connCtx)
 	// Preserve prevSnap inside the job so a canceled or failed Refine never destroys the prior snapshot.
-	j := &regSearchJob{cancel: cancel, snap: prevSnap, hasSnap: true}
+	j := &regSearchJob{cancel: cancel, undo: undo, snap: prevSnap, hasSnap: true}
 	j.brief = regSearchBrief{
 		Running:   true,
 		Stage:     "refine",
 		Mode:      "refine",
-		Progress:  "正在执行二次筛选…",
+		Progress:  fmt.Sprintf("等待设备反馈 %d ms 后重读候选地址…", in.WaitMS),
 		SlaveHits: append([]regsearch.SlaveHitSummary(nil), prevSnap.SlaveHits...),
 		Summary:   prevSnap.Summary,
 	}
@@ -542,7 +556,7 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		var snap regsearch.Snapshot
 		var runErr error
-		if ctx.Err() == nil {
+		if regsearch.WaitForFeedback(ctx, in.WaitMS) {
 			s.pollGate.Lock()
 			if ctx.Err() == nil {
 				snap, runErr = regsearch.Refine(ctx, client, prevSnap, rspec, func(p regsearch.Progress) {
@@ -563,6 +577,7 @@ func (s *Server) handleRegSearchRefine(w http.ResponseWriter, r *http.Request) {
 		j.mu.Lock()
 		canceled := ctx.Err() != nil || snap.Summary.Canceled
 		if runErr == nil && !canceled {
+			j.undo = &prevSnap
 			j.snap = snap
 			j.hasSnap = true
 			j.brief.Summary = snap.Summary
@@ -611,6 +626,7 @@ func (s *Server) handleRegSearchResults(w http.ResponseWriter, r *http.Request) 
 	}
 	j.mu.Lock()
 	brief := j.brief
+	brief.CanUndo = j.undo != nil && !brief.Running
 	hasSnap, snap := j.hasSnap, j.snap
 	j.mu.Unlock()
 	brief.HasSnap = hasSnap
@@ -628,42 +644,51 @@ func (s *Server) handleRegSearchResults(w http.ResponseWriter, r *http.Request) 
 		}
 		limit = n
 	}
-	view := regsearch.FilterSnapshot(snap, filter)
-	regsearch.SortFilterView(&view, sortBy, sortDesc)
+	offset := 0
+	if v := r.URL.Query().Get("offset"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "offset 应为非负整数")
+			return
+		}
+		offset = n
+	}
+	q := r.URL.Query()
+	q.Del("offset")
+	q.Del("limit")
+	key := "view:" + q.Encode()
+	j.pageMu.Lock()
+	view, slaves, areaNames := j.pageView, j.pageSlaves, j.pageAreas
+	if brief.Running || key != j.pageKey {
+		view = sortedFilterView(snap, filter, sortBy, sortDesc)
+		slaves = make([]int, 0)
+		for _, id := range regsearch.UniqueSlaves(snap) {
+			slaves = append(slaves, int(id))
+		}
+		areaNames = make([]string, 0)
+		for _, a := range regsearch.UniqueAreas(snap) {
+			switch a {
+			case modbus.AreaCoils:
+				areaNames = append(areaNames, "0x")
+			case modbus.AreaDiscreteInputs:
+				areaNames = append(areaNames, "1x")
+			case modbus.AreaInputRegisters:
+				areaNames = append(areaNames, "3x")
+			case modbus.AreaHoldingRegisters:
+				areaNames = append(areaNames, "4x")
+			}
+		}
+
+		if !brief.Running {
+			j.pageKey, j.pageView, j.pageSlaves, j.pageAreas = key, view, slaves, areaNames
+		}
+	}
+	j.pageMu.Unlock()
 	totalEntries, totalCands, totalSpans := len(view.Entries), len(view.Candidates), len(view.Spans)
-	truncatedView := false
-	entries, cands, spans := view.Entries, view.Candidates, view.Spans
-	if limit > 0 {
-		if len(entries) > limit {
-			entries = entries[:limit]
-			truncatedView = true
-		}
-		if len(cands) > limit {
-			cands = cands[:limit]
-			truncatedView = true
-		}
-		if len(spans) > limit {
-			spans = spans[:limit]
-			truncatedView = true
-		}
-	}
-	slaves := make([]int, 0)
-	for _, id := range regsearch.UniqueSlaves(snap) {
-		slaves = append(slaves, int(id))
-	}
-	areaNames := make([]string, 0)
-	for _, a := range regsearch.UniqueAreas(snap) {
-		switch a {
-		case modbus.AreaCoils:
-			areaNames = append(areaNames, "0x")
-		case modbus.AreaDiscreteInputs:
-			areaNames = append(areaNames, "1x")
-		case modbus.AreaInputRegisters:
-			areaNames = append(areaNames, "3x")
-		case modbus.AreaHoldingRegisters:
-			areaNames = append(areaNames, "4x")
-		}
-	}
+	entries := resultPage(view.Entries, offset, limit)
+	cands := resultPage(view.Candidates, offset, limit)
+	spans := resultPage(view.Spans, offset, limit)
+	truncatedView := len(entries) < totalEntries || len(cands) < totalCands || len(spans) < totalSpans
 	writeJSON(w, http.StatusOK, map[string]any{
 		"brief":           brief,
 		"hasSnap":         true,
@@ -673,6 +698,7 @@ func (s *Server) handleRegSearchResults(w http.ResponseWriter, r *http.Request) 
 		"entries":         entries,
 		"candidates":      cands,
 		"spans":           spans,
+		"offset":          offset,
 		"totalEntries":    totalEntries,
 		"totalCandidates": totalCands,
 		"totalSpans":      totalSpans,
@@ -777,12 +803,12 @@ func (s *Server) handleRegSearchExport(w http.ResponseWriter, r *http.Request) {
 		name = "regsearch-report.md"
 		ctype = "text/markdown; charset=utf-8"
 	case "json":
-		data, err = json.MarshalIndent(snap, "", "  ")
+		data, err = regsearch.EncodeSnapshot(snap)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		data = append(data, '\n')
+
 		name = "regsearch-snapshot.json"
 		ctype = "application/json; charset=utf-8"
 	default:
@@ -1030,11 +1056,15 @@ func subsetByKeys(view regsearch.FilterView, keys []string) regsearch.FilterView
 }
 
 func filterAndSortFromQuery(r *http.Request) (regsearch.FilterSpec, string, bool, error) {
-	q := r.URL.Query()
-	preset := q.Get("filter")
+	preset := r.URL.Query().Get("filter")
 	if preset == "" {
 		preset = "nonzero"
 	}
+	return filterAndSortWithPreset(r, preset)
+}
+
+func filterAndSortWithPreset(r *http.Request, preset string) (regsearch.FilterSpec, string, bool, error) {
+	q := r.URL.Query()
 	f, err := regsearch.FilterFromPreset(preset)
 	if err != nil {
 		return f, "", false, err
@@ -1120,4 +1150,47 @@ func parseWebRegSearchQuery(in regSearchRequest) (regsearch.Query, error) {
 		q.Orders = append(q.Orders, modbus.ByteOrder(s))
 	}
 	return q, q.Normalize()
+}
+
+func (s *Server) handleRegSearchUndo(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID int `json:"id"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	s.probeStart.Lock()
+	defer s.probeStart.Unlock()
+	s.mu.Lock()
+	j := s.regSearch
+	if j == nil {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, "没有可撤销的筛选")
+		return
+	}
+	j.mu.Lock()
+	if j.brief.Running || j.brief.ID != in.ID || j.undo == nil {
+		j.mu.Unlock()
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, "当前搜索结果已改变或没有可撤销的筛选")
+		return
+	}
+	snap := *j.undo
+	j.mu.Unlock()
+	s.regSearchID++
+	restored := &regSearchJob{snap: snap, hasSnap: true, brief: regSearchBrief{
+		ID: s.regSearchID, Mode: "undo", Summary: snap.Summary, SlaveHits: snap.SlaveHits, Progress: "已撤销上轮筛选，恢复上轮读取值（未重新读取设备）",
+	}}
+	s.regSearch = restored
+	s.mu.Unlock()
+	s.changed()
+	writeJSON(w, http.StatusOK, restored.snapshotBrief())
+}
+
+func resultPage[T any](items []T, offset, limit int) []T {
+	items = items[min(offset, len(items)):]
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	return items
 }

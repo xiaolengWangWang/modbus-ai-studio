@@ -38,7 +38,7 @@ modbus-cli 是命令行的 Modbus 主站，和桌面版用同一套通信核心�
   discover [子选项]     两阶段只读发现：先搜索在线站号（或用 -slaves 跳过），再按分段（-range 40001:200）或全量（-full）
                         扫描寄存器并筛选可用/非 0 测点。支持 -value/-tol/-try-scales/-hex/-str、-chunk/-delay 限长节流、
                         -filter all|usable|nonzero|zero|changed|error、-save/-resume 断点续扫、
-                        -refine -delta changed|inc|dec|unchanged|eq 二次筛选、-view 离线查看及 -csv/-md 导出草稿或巡检报告
+                        -refine -delta changed|inc|dec|unchanged|eq|toggle|initial 二次筛选（-wait 2s 等待设备反馈）、-view 离线查看及 -csv/-md 导出草稿或巡检报告
   raw <PDU 十六进制>     发任意请求 PDU（功能码 + 数据），打印响应 PDU，例如 raw 08 00 00 12 34
   probe [方式] <地址> <数量>
                         检测寄存器：找出这段地址里哪些读得通、哪些是非法地址（异常 02）、哪些不响应，
@@ -129,7 +129,7 @@ JSON 输出（-json）
   modbus-cli -target 192.168.1.100:502 scan 1 247 40101
   modbus-cli -target 192.168.1.100:502 discover -from 1 -to 32 -areas 3,4 -range 0:2000 -save 快照.json -csv 点表草稿.csv -md 巡检报告.md
   modbus-cli -target 192.168.1.100:502 discover -slaves 1 -full -strategy fast -chunk 64 -delay 10ms -value 23.5 -tol 0.1
-  modbus-cli -target 192.168.1.100:502 discover -refine 快照.json -delta changed -csv 变化点.csv
+  modbus-cli -target 192.168.1.100:502 discover -refine 快照.json -filter usable -wait 2s -delta changed -csv 变化点.csv
   modbus-cli -target 192.168.1.100:502 -slave 3 raw 08 00 00 12 34
   modbus-cli -target 192.168.1.100:502 probe 40001 200
   modbus-cli -target 192.168.1.100:502 -timeout 3s -json probe single 40001 50

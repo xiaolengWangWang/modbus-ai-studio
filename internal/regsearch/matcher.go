@@ -371,6 +371,9 @@ func FilterSnapshot(snap Snapshot, f FilterSpec) FilterView {
 		Spans:      []AddressSpan{},
 	}
 
+	if textNeedle == "" && !f.ErrorsOnly && !f.NonZero && !f.ZeroOnly && !f.ChangedOnly && f.Slave == 0 && f.Area == modbus.AreaNone && f.Min == nil && f.Max == nil {
+		view.Entries = make([]RegisterEntry, 0, len(snap.Entries))
+	}
 	for _, e := range snap.Entries {
 		if !matchEntryFilter(e, f, textNeedle) {
 			continue
@@ -378,7 +381,9 @@ func FilterSnapshot(snap Snapshot, f FilterSpec) FilterView {
 		view.Entries = append(view.Entries, e)
 	}
 
-	if !f.ErrorsOnly {
+	// Older snapshots can contain a capped raw candidate prefix.
+	rawCapped := (snap.Spec.Query.Kind == QueryAny || snap.Spec.Query.Kind == "") && snap.Summary.Truncated
+	if !f.ErrorsOnly && !rawCapped {
 		for _, c := range snap.Candidates {
 			if !matchCandidateFilter(c, f, textNeedle) {
 				continue
@@ -453,7 +458,18 @@ func matchEntryFilter(e RegisterEntry, f FilterSpec, textNeedle string) bool {
 		}
 	}
 	if textNeedle != "" {
-		hay := strings.ToLower(fmt.Sprintf("%d %s %s %d %04x %s", e.Slave, e.AreaName, e.Ref, e.Raw, e.Raw, e.Error))
+		var buf [96]byte
+		b := strconv.AppendUint(buf[:0], uint64(e.Slave), 10)
+		b = append(b, ' ')
+		b = append(b, e.AreaName...)
+		b = append(b, ' ')
+		b = append(b, e.Ref...)
+		b = append(b, ' ')
+		b = strconv.AppendUint(b, uint64(e.Raw), 10)
+		b = append(b, ' ')
+		const digits = "0123456789abcdef"
+		b = append(b, digits[e.Raw>>12], digits[(e.Raw>>8)&15], digits[(e.Raw>>4)&15], digits[e.Raw&15], ' ')
+		hay := strings.ToLower(string(append(b, e.Error...)))
 		if !strings.Contains(hay, textNeedle) {
 			return false
 		}
