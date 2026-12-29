@@ -570,6 +570,7 @@ func (ws *Workspace) setMenu() {
 			item("打开趋势历史文件…", modal(ws.openTrendArchive)),
 			fyne.NewMenuItemSeparator(),
 			key(item("导入点表…", modal(ws.importPoints)), fyne.KeyI, false),
+ item("审核点表…",modal(ws.auditPoints)),
 			item("导出点表模板…", modal(ws.exportPointTemplate)),
 			item("导出到下游平台…", modal(ws.showExportCenter)),
 			item("调整字节序…", modal(func() { ws.showPointOrderDialog(ws.current()) })),

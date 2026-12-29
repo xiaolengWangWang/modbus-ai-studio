@@ -11,6 +11,7 @@ import (
 
 	"modbus-ai-studio/internal/ai"
 	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/points"
 	"modbus-ai-studio/internal/probe"
 	"modbus-ai-studio/internal/regsearch"
 	"modbus-ai-studio/internal/slavescan"
@@ -33,6 +34,7 @@ func (s Scope) Valid() bool {
 
 type Tools struct {
 	reports  []string
+	table    map[uint16][]points.Point
 	points   map[byte]map[uint16]regsearch.RegisterEntry
 	scope    Scope
 	client   probe.Client
@@ -106,6 +108,8 @@ func (t *Tools) Run(ctx context.Context, a ai.ToolCall) (any, error) {
 	d := probe.Def{Slave: byte(a.Slave), Function: s.Function, Start: uint16(*a.Offset), Qty: a.Count}
 	area := modbus.AreaOf(s.Function)
 	switch a.Tool {
+	case "locate":
+		result = t.locate(ctx, d)
 	case "watch":
 		result = t.watch(ctx, d, max(100, a.WaitMS))
 	case "stations":
@@ -185,6 +189,7 @@ func (t *Tools) Run(ctx context.Context, a ai.ToolCall) (any, error) {
 			result["changes"] = changes
 		}
 		result["words"] = words
+		t.checkSample(d, words, result)
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -388,6 +393,9 @@ func (t *Tools) watch(ctx context.Context, d probe.Def, delay int) map[string]an
 				}
 				t.remember(d, words, first)
 				row["words"] = words
+				if i == 4 {
+					t.checkSample(d, words, row)
+				}
 				changes := []uint16{}
 				for j, v := range words {
 					if v != first[j] {
@@ -404,4 +412,45 @@ func (t *Tools) watch(ctx context.Context, d probe.Def, delay int) map[string]an
 	}
 	t.reports = append(t.reports, fmt.Sprintf("站号 %d · FC%02d · 偏移 %d–%d · 采样成功 %d/%d 次", d.Slave, d.Function, d.Start, int(d.Start)+d.Qty-1, good, len(samples)))
 	return map[string]any{"samples": samples, "success": good, "incomplete": len(samples) < 5, "interval_ms": delay}
+}
+
+// UseTable installs numeric definitions for local checks. No names or enum labels enter evidence.
+func (t *Tools) UseTable(ps []points.Point) {
+	if !t.scope.Values {
+		return
+	}
+	t.table = map[uint16][]points.Point{}
+	for _, p := range ps {
+		if p.Area != modbus.AreaOf(t.scope.Function) || p.Type == points.TypeString || p.Normalize() != nil {
+			continue
+		}
+		t.table[p.Offset] = append(t.table[p.Offset], p)
+	}
+}
+func (t *Tools) checkSample(d probe.Def, words []uint16, result map[string]any) {
+	if t.table == nil || !t.scope.Values {
+		return
+	}
+	checked := 0
+	var issues []string
+	for i := range words {
+		for _, p := range t.table[d.Start+uint16(i)] {
+			if i+p.Regs() > len(words) {
+				continue
+			}
+			checked++
+			v, ok, err := p.Value(words[i : i+p.Regs()])
+			reason := ""
+			if err != nil || !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+				reason = "解码异常，检查类型和字节序"
+			} else if lo, hi, has := p.Limits(); has && (v < lo || v > hi) {
+				reason = "超出点表配置限值，需核对倍率与量程"
+			}
+			if reason != "" && len(issues) < 12 {
+				issues = append(issues, p.Ref()+" "+reason)
+			}
+		}
+	}
+	result["sample_audit"] = map[string]any{"checked": checked, "first_12_issues": issues}
+	t.reports = append(t.reports, fmt.Sprintf("站号 %d · 核对 %d 个完整测点 · 疑点（最多 12 项）%v", d.Slave, checked, issues))
 }

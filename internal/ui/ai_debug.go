@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 	"modbus-ai-studio/internal/ai"
@@ -35,6 +36,8 @@ type debugRun struct {
 	snapshot ai.Snapshot
 	grant    *debugGrant
 	steps    []string
+	summary  string
+	auto     *ai.ToolCall
 }
 
 var debugPanels = []string{"通信质量统计…", "诊断工作台…", "项目工作台…", "只读现场点检…", "功能码 / 数据类型 / 字节序调试…", "搜索站号…", "搜索站号与寄存器…", "检测寄存器", "检测结果对比…", "保存的结果…", "历史报文…", "选中测点实时趋势…", "打开趋势历史文件…", "导出到下游平台…", "导入点表…", "读取定义…", "智能轮询…", "读取诊断计数器…", "设置寄存器数据类型…", "自定义请求…", "响应超时…", "扫描串口参数…", "调整字节序…", "修改站号（Slave ID）…", "导出点表模板…", "新建读取窗口", "打开工作区…", "工作区另存为…"}
@@ -84,6 +87,8 @@ func (t *aiTool) confirmDebug() {
 	} else {
 		use.SetChecked(true)
 	}
+	history := widget.NewCheck("复查当前连接报文和日志，自动定位高频异常 02", nil)
+	audit := widget.NewCheck("审核授权区内点表并发送问题摘要（不含点名）", nil)
 	write := widget.NewCheck("另授权一次写入（单站 FC05 / FC06，含回读）", nil)
 	addr, val, ttl := widget.NewEntry(), widget.NewEntry(), intEntry(60)
 	if t.ws.readOnly {
@@ -92,10 +97,11 @@ func (t *aiTool) confirmDebug() {
 	fields := []*widget.FormItem{
 		widget.NewFormItem("连接", widget.NewLabel(s.desc)),
 		widget.NewFormItem("范围", widget.NewLabel("最多 32 个站号 · 6 步 · 96 次只读请求 · 180 秒")),
-		widget.NewFormItem("起始站号", from), widget.NewFormItem("结束站号", to), widget.NewFormItem("数据区", fc),
-		widget.NewFormItem("起始偏移", lo), widget.NewFormItem("结束偏移", hi),
+		widget.NewFormItem("站号起止", container.NewGridWithColumns(2, from, to)), widget.NewFormItem("数据区", fc),
+		widget.NewFormItem("偏移起止", container.NewGridWithColumns(2, lo, hi)),
+		widget.NewFormItem("异常定位", history), widget.NewFormItem("点表审核", audit),
 		widget.NewFormItem("本地寻点", use), widget.NewFormItem("数值授权", values),
-		widget.NewFormItem("控制", write), widget.NewFormItem("写入偏移", addr), widget.NewFormItem("原始值", val), widget.NewFormItem("写入有效秒数", ttl),
+		widget.NewFormItem("控制", write), widget.NewFormItem("写入参数", container.NewGridWithColumns(3, widget.NewLabel("偏移"), widget.NewLabel("原始值"), widget.NewLabel("有效秒数"), addr, val, ttl)),
 		widget.NewFormItem("发送范围", widget.NewLabel("提问、授权参数、工具结果。写入生效后取消不会撤销。")),
 	}
 	dialog.ShowForm("自主调试 · 本次授权", "授权并开始", "取消", fields, func(ok bool) {
@@ -133,6 +139,7 @@ func (t *aiTool) confirmDebug() {
 		}
 		data, _ := json.Marshal(map[string]any{"scope": scope, "local_snapshot": local, "one_write": d.grant, "allowed_panels": debugPanels})
 		d.snapshot = ai.Snapshot{ID: fmt.Sprintf("debug-%d", time.Now().UnixNano()), Source: "自主调试", CapturedAt: time.Now().Format(time.RFC3339Nano), Evidence: []ai.Evidence{{ID: "E1", Kind: "debug_scope", Data: data}}}
+		d.prepareReview(t.ws, scope, history.Checked, audit.Checked)
 		t.startAnalysis(false, d)
 	}, t.win)
 }
@@ -224,7 +231,7 @@ func (d *debugRun) run(ctx context.Context, a ai.ToolCall) (any, error) {
 	return d.tools.Run(ctx, a)
 }
 func (d *debugRun) report() string {
-	return "## 本地复核结果\n\n" + d.tools.Report() + "\n\n## 工具调用记录\n\n" + strings.Join(d.steps, "\n")
+	return "## 本地复核结果\n\n" + d.summary + d.tools.Report() + "\n\n## 工具调用记录\n\n" + strings.Join(d.steps, "\n")
 }
 
 func (g *debugGrant) consume(ctx context.Context, now time.Time) bool {

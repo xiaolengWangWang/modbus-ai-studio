@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"modbus-ai-studio/internal/ai"
 	"modbus-ai-studio/internal/modbus"
+	"modbus-ai-studio/internal/points"
 	"strings"
 	"testing"
 )
@@ -128,5 +129,59 @@ func TestWatchPrivateAndOffline(t *testing.T) {
 	v, err = tools.Run(context.Background(), call)
 	if err != nil || d.requests != 8 || v.(map[string]any)["incomplete"] != true {
 		t.Fatal(v, err)
+	}
+}
+
+type gapDevice struct {
+	demo
+	calls     int
+	transient bool
+}
+
+func (d *gapDevice) Do(ctx context.Context, r modbus.Request) (*modbus.Response, error) {
+	if r.Address <= 57 && int(r.Address)+int(r.Quantity) > 57 {
+		if r.Quantity == 1 {
+			d.calls++
+		}
+		if !d.transient || d.calls < 2 {
+			return nil, &modbus.ExceptionError{Function: r.Function, Code: modbus.ExceptionIllegalDataAddress}
+		}
+	}
+	return d.demo.Do(ctx, r)
+}
+func TestLocateGap(t *testing.T) {
+	for _, transient := range []bool{false, true} {
+		dev := &gapDevice{demo: demo{values: make([]uint16, 125)}, transient: transient}
+		tools := New(Scope{From: 1, To: 1, Function: 3, End: 124}, dev)
+		off := 0
+		v, err := tools.Run(context.Background(), ai.ToolCall{Tool: "locate", Slave: 1, Offset: &off, Count: 125})
+		if err != nil || dev.calls != 2 || tools.requests > 16 {
+			t.Fatal(v, err, dev.calls, tools.requests)
+		}
+		confirmed := v.(map[string]any)["repeated_single_02"].([]string)
+		if transient && len(confirmed) != 0 || !transient && (len(confirmed) != 1 || !strings.Contains(confirmed[0], "40058")) {
+			t.Fatal(v)
+		}
+	}
+}
+func TestLocateTimeout(t *testing.T) {
+	d := &demo{}
+	tools := New(Scope{From: 2, To: 2, Function: 3, End: 124}, d)
+	off := 0
+	v, err := tools.Run(context.Background(), ai.ToolCall{Tool: "locate", Slave: 2, Offset: &off, Count: 125})
+	if err != nil || d.requests != 1 || v.(map[string]any)["incomplete"] != true {
+		t.Fatal(v, err)
+	}
+}
+func TestLocalPointCheck(t *testing.T) {
+	dev := &demo{values: []uint16{653}}
+	tools := New(Scope{From: 1, To: 1, Function: 3, End: 0, Values: true}, dev)
+	lo, hi := 0.0, 60.0
+	tools.UseTable([]points.Point{{Name: "private-name", Type: modbus.TypeUint16, Area: modbus.AreaHoldingRegisters, Scale: 0.1, Min: &lo, Max: &hi}})
+	off := 0
+	v, err := tools.Run(context.Background(), ai.ToolCall{Tool: "read", Offset: &off, Slave: 1, Count: 1})
+	b, _ := json.Marshal(v)
+	if err != nil || strings.Contains(string(b), "private-name") || !strings.Contains(string(b), "40001 超出") {
+		t.Fatal(string(b), err)
 	}
 }

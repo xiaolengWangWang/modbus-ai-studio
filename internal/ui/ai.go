@@ -585,7 +585,7 @@ func (t *aiTool) startAnalysis(testOnly bool, debug *debugRun) {
 		if debug == nil {
 			response, err = client.Analyze(ctx, snapshot, question)
 		} else {
-			response, snapshot, err = client.Debug(ctx, snapshot, question, debug.run)
+			response, snapshot, err = debug.diagnose(ctx, client, snapshot, question)
 		}
 		uiDo(func() {
 			if t.closed || t.ws.closed || generation != t.generation {
@@ -604,7 +604,13 @@ func (t *aiTool) startAnalysis(testOnly bool, debug *debugRun) {
 				if debug != nil && debug.grant != nil && debug.grant.used {
 					message += "。已尝试授权控制，请核对回读结果，勿盲目重试。"
 				}
-				if !testOnly && t.exportText == "" {
+				if debug != nil && (len(debug.steps) > 0 || debug.summary != "") {
+					local := debug.report() + "\n\nAI 分析未完成：" + message
+					t.setOutput(local)
+					t.exportText = local
+					t.copyBtn.Enable()
+					t.exportBtn.Enable()
+				} else if !testOnly && t.exportText == "" {
 					t.setOutput("分析失败：" + message)
 				} else if t.exportText != "" {
 					message += "；已保留上次报告"

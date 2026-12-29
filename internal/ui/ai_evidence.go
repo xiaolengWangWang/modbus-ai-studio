@@ -12,7 +12,7 @@ import (
 
 func aiEvidenceName(kind string) string {
 	labels := map[string]string{
-		"debug_scope": "调试授权", "diagnostic_tool": "调试工具结果",
+		"fault_review": "报文与日志复查", "point_audit": "点表审核", "debug_scope": "调试授权", "diagnostic_tool": "调试工具结果",
 		"workspace_state": "连接状态", "communication_quality": "会话通信质量", "current_read_definition": "读取参数", "current_read_state": "读取状态", "current_registers": "寄存器值",
 		"selected_packet": "选中报文", "related_packet": "关联报文", "packet": "近期报文", "selected_log": "选中日志", "log_tx": "请求信息", "log_result": "响应信息", "register_probe": "检测结果",
 	}
