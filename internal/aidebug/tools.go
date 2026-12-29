@@ -97,7 +97,7 @@ func (t *Tools) Run(ctx context.Context, a ai.ToolCall) (any, error) {
 	if t.blocked != nil {
 		return nil, t.blocked
 	}
-	if !regsearch.WaitForFeedback(ctx, a.WaitMS) {
+	if a.Tool != "watch" && !regsearch.WaitForFeedback(ctx, a.WaitMS) {
 		return nil, ctx.Err()
 	}
 	start := time.Now()
@@ -106,6 +106,8 @@ func (t *Tools) Run(ctx context.Context, a ai.ToolCall) (any, error) {
 	d := probe.Def{Slave: byte(a.Slave), Function: s.Function, Start: uint16(*a.Offset), Qty: a.Count}
 	area := modbus.AreaOf(s.Function)
 	switch a.Tool {
+	case "watch":
+		result = t.watch(ctx, d, max(100, a.WaitMS))
 	case "stations":
 		scan, err := slavescan.ScanDetailed(ctx, t, s.From, s.To, 500*time.Millisecond, []slavescan.Probe{{Function: s.Function, Address: d.Start}}, nil)
 		if err != nil {
@@ -171,14 +173,8 @@ func (t *Tools) Run(ctx context.Context, a ai.ToolCall) (any, error) {
 		if !s.Values {
 			break
 		}
-		words := append([]uint16(nil), resp.Registers...)
-		for _, bit := range resp.Bits {
-			if bit {
-				words = append(words, 1)
-			} else {
-				words = append(words, 0)
-			}
-		}
+		words := responseWords(resp)
+		t.remember(d, words, old)
 		if a.Tool == "compare" {
 			changes := []map[string]any{}
 			for i, w := range words {
@@ -188,7 +184,6 @@ func (t *Tools) Run(ctx context.Context, a ai.ToolCall) (any, error) {
 			}
 			result["changes"] = changes
 		}
-		t.reads[d] = words
 		result["words"] = words
 	}
 	if ctx.Err() != nil {
@@ -327,4 +322,86 @@ func (t *Tools) Report() string {
 		return "本轮没有完成数值寻点复核。"
 	}
 	return strings.Join(t.reports, "\n\n")
+}
+
+func responseWords(resp *modbus.Response) []uint16 {
+	words := append([]uint16(nil), resp.Registers...)
+	for _, bit := range resp.Bits {
+		if bit {
+			words = append(words, 1)
+		} else {
+			words = append(words, 0)
+		}
+	}
+	return words
+}
+
+// remember makes the last successful sample available to decode, changes and find.
+func (t *Tools) remember(d probe.Def, words, baseline []uint16) {
+	if !t.scope.Values {
+		return
+	}
+	t.reads[d] = words
+	entries := make([]regsearch.RegisterEntry, len(words))
+	for i, w := range words {
+		e := regsearch.RegisterEntry{Slave: d.Slave, Area: modbus.AreaOf(d.Function), Offset: d.Start + uint16(i), Status: "ok", Raw: w}
+		if len(baseline) == len(words) {
+			e.PrevRaw = &baseline[i]
+			e.Changed = w != baseline[i]
+		}
+		entries[i] = e
+	}
+	t.AddPoints(entries)
+}
+
+func (t *Tools) watch(ctx context.Context, d probe.Def, delay int) map[string]any {
+	started := time.Now()
+	var first []uint16
+	var samples []map[string]any
+	good, failures := 0, 0
+	for i := 0; i < 5 && t.requests < RequestLimit; i++ {
+		if i > 0 && !regsearch.WaitForFeedback(ctx, delay) {
+			break
+		}
+		start := time.Now()
+		resp, err := t.Do(ctx, modbus.Request{Slave: d.Slave, Function: d.Function, Address: d.Start, Quantity: uint16(d.Qty)})
+		if t.blocked != nil || ctx.Err() != nil {
+			break
+		}
+		row := map[string]any{"at_ms": time.Since(started).Milliseconds(), "rtt_ms": time.Since(start).Milliseconds()}
+		if err != nil {
+			failures++
+			row["status"] = "通信错误"
+			if errors.Is(err, modbus.ErrTimeout) {
+				row["status"] = "超时"
+			} else if ex, ok := modbus.AsException(err); ok {
+				row["status"] = fmt.Sprintf("异常 %02X", byte(ex.Code))
+			}
+		} else {
+			good++
+			failures = 0
+			row["status"] = "正常响应"
+			if t.scope.Values {
+				words := responseWords(resp)
+				if first == nil {
+					first = words
+				}
+				t.remember(d, words, first)
+				row["words"] = words
+				changes := []uint16{}
+				for j, v := range words {
+					if v != first[j] {
+						changes = append(changes, d.Start+uint16(j))
+					}
+				}
+				row["changed_offsets"] = changes
+			}
+		}
+		samples = append(samples, row)
+		if failures >= 3 {
+			break
+		}
+	}
+	t.reports = append(t.reports, fmt.Sprintf("站号 %d · FC%02d · 偏移 %d–%d · 采样成功 %d/%d 次", d.Slave, d.Function, d.Start, int(d.Start)+d.Qty-1, good, len(samples)))
+	return map[string]any{"samples": samples, "success": good, "incomplete": len(samples) < 5, "interval_ms": delay}
 }

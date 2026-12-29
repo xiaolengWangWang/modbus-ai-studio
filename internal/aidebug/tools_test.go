@@ -81,3 +81,52 @@ func TestScopeAndPrivacy(t *testing.T) {
 		t.Fatal(string(b), err)
 	}
 }
+
+type delayedDemo struct{ demo }
+
+func (d *delayedDemo) Do(ctx context.Context, r modbus.Request) (*modbus.Response, error) {
+	if d.requests == 2 {
+		d.values[1] = 653
+	}
+	return d.demo.Do(ctx, r)
+}
+func TestWatchDelayedAndVerify(t *testing.T) {
+	d := &delayedDemo{demo{values: []uint16{3, 21}}}
+	tools := New(Scope{From: 1, To: 1, Function: 3, End: 1, Values: true}, d)
+	off := 0
+	call := ai.ToolCall{Tool: "watch", Slave: 1, Offset: &off, Count: 2}
+	v, err := tools.Run(context.Background(), call)
+	if err != nil || d.requests != 5 {
+		t.Fatal(v, err)
+	}
+	samples := v.(map[string]any)["samples"].([]map[string]any)
+	if len(samples[1]["changed_offsets"].([]uint16)) != 0 || samples[2]["changed_offsets"].([]uint16)[0] != 1 {
+		t.Fatal(samples)
+	}
+	v, err = tools.Run(context.Background(), ai.ToolCall{Tool: "changes", Slave: 1})
+	b, _ := json.Marshal(v)
+	if err != nil || !strings.Contains(string(b), `"before":21`) {
+		t.Fatal(string(b), err)
+	}
+	target := 65.3
+	_, err = tools.Run(context.Background(), ai.ToolCall{Tool: "find", Slave: 1, Target: &target, Tolerance: 0.01})
+	if err != nil || !strings.Contains(tools.Report(), "40002") || d.requests < 6 {
+		t.Fatal(tools.Report(), err)
+	}
+}
+func TestWatchPrivateAndOffline(t *testing.T) {
+	d := &demo{values: []uint16{54321}}
+	tools := New(Scope{From: 1, To: 2, Function: 3, End: 0}, d)
+	off := 0
+	call := ai.ToolCall{Tool: "watch", Slave: 1, Offset: &off, Count: 1}
+	v, err := tools.Run(context.Background(), call)
+	b, _ := json.Marshal(v)
+	if err != nil || strings.Contains(string(b), "54321") || strings.Contains(string(b), "words") || len(tools.points)+len(tools.reads) != 0 {
+		t.Fatal(string(b), err)
+	}
+	call.Slave = 2
+	v, err = tools.Run(context.Background(), call)
+	if err != nil || d.requests != 8 || v.(map[string]any)["incomplete"] != true {
+		t.Fatal(v, err)
+	}
+}
