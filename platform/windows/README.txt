@@ -56,6 +56,10 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
+### 3.4.2 AI 自主操作记录
+- 启用报文记录后，在“历史报文 → AI 操作”中按连接查看调试步骤、请求编号和控制回读结论。查看记录无需 AI 密钥。
+- 升级前请退出应用并备份整个数据目录。以可写方式打开报文库时自动新增记录表，历史记录保留。
+
 ### 3.4.1 自主调试修复
 - 单个站号正常应答后，可按问题中明确的偏移范围、现场值和容差继续搜索并复读。要求核对相邻点时，对定位到的单个异常 02 地址及授权范围内的相邻点逐个复核。
 - 诊断 JSON 格式错误时，每轮最多额外请求一次模型。重试回复不能执行写入或打开面板。
