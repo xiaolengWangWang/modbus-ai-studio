@@ -61,7 +61,7 @@ AI 界面由 `ai.go` 管理设置、来源、异步请求与取消；`ai_context
 ## 常用命令
 
 ```sh
-go run ./cmd/modbus-ai              # 运行桌面应用（启动时为空；“读取 → 打开换热站示例”加载示例并连接内置模拟器）
+go run ./cmd/modbus-ai              # 运行桌面应用（启动时为空；“文件 → 示例与恢复 → 打开换热站示例”加载示例并连接内置模拟器）
 build/macos.sh                      # 打包 dist/vX.Y.Z/ 下的 Intel 与 Apple Silicon .app 和 DMG（版本号取自 cmd/modbus-ai/main.go）
 build/windows.sh                    # 交叉编译 Windows x64 标准版与兼容版 zip（需要 brew install mingw-w64）
 build/linux-web.sh                  # 编 Linux Web 版 x64 / ARM64 的 tar.gz（不需要 cgo；装了加密软件的电脑上会因说明被加密而停止）
@@ -139,7 +139,7 @@ python3 scripts/check_docs.py
 
 打完包，`package` 工作流的 `smoke` 任务在 Windows x64、macOS Intel、macOS Apple Silicon、Linux x64、Linux ARM64 五种机器上各运行一次 `build/smoke.sh`：解开本机架构的 modbus-cli 包，对内置模拟器写入、回读；Linux 上启动 Web 版并打开页面；Windows、macOS 上确认桌面版程序是本机架构、`-version` 能运行（runner 没有显卡，不开窗口）；Windows 兼容版用软件渲染，真的启动一次，从 `data\ModbusAIStudio\app.sqlite3` 的运行日志检查窗口启动情况。任何一种机器没通过，`package` 就算失败，发版停在 prepare。
 
-Windows 标准版将启动日志保存到 `%AppData%\ModbusAIStudio\app.sqlite3`，兼容版优先使用程序目录的 `data\ModbusAIStudio\app.sqlite3`。排查启动和字体加载问题时，在“调试 → 保存的结果…”中导出相关运行日志。主窗口默认尺寸为 1152 × 648，按屏幕可用区域和 DPI 缩放。
+Windows 标准版将启动日志保存到 `%AppData%\ModbusAIStudio\app.sqlite3`，兼容版优先使用程序目录的 `data\ModbusAIStudio\app.sqlite3`。排查启动和字体加载问题时，在“调试 → 结果与文件 → 保存的结果…”中导出相关运行日志。主窗口默认尺寸为 1152 × 648，按屏幕可用区域和 DPI 缩放。
 
 ### GitHub 全平台发布
 

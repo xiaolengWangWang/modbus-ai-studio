@@ -12,7 +12,7 @@ import (
 type LayoutPreset string
 
 const (
-	LayoutPresetInspect      LayoutPreset = "inspect"      // 巡检：主表最大化，折叠底部详情并暂停 Diff 重算
+	LayoutPresetInspect      LayoutPreset = "inspect"      // 主表：主表最大化，折叠底部详情并暂停 Diff 重算
 	LayoutPresetTroubleshoot LayoutPreset = "troubleshoot" // 排障：上表 55% + 下停靠 45%，切至「诊断台 → 规则预判」
 	LayoutPresetCompare      LayoutPreset = "compare"      // 对比：上表 45% + 下停靠 55%，切至「诊断台 → 快照对比」
 )
@@ -51,7 +51,7 @@ func SpecForLayoutPreset(preset LayoutPreset) LayoutPresetSpec {
 	default:
 		return LayoutPresetSpec{
 			Preset:      LayoutPresetInspect,
-			Label:       "巡检",
+			Label:       "主表",
 			Shortcut:    "Ctrl/Cmd+1",
 			DockVisible: false,
 			SplitOffset: 0.85,
@@ -95,7 +95,7 @@ func NewLayoutPresetController(
 		onSelected: onSelected,
 	}
 
-	c.inspectBtn = widget.NewButton("巡检", func() { c.Apply(LayoutPresetInspect) })
+	c.inspectBtn = widget.NewButton("主表", func() { c.Apply(LayoutPresetInspect) })
 	c.troubleshootBtn = widget.NewButton("排障", func() { c.Apply(LayoutPresetTroubleshoot) })
 	c.compareBtn = widget.NewButton("对比", func() { c.Apply(LayoutPresetCompare) })
 

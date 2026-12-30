@@ -68,12 +68,8 @@ func (ws *Workspace) CaptureScenario(dir string) {
 		fmt.Println("captured", path)
 	}
 	menu := func(label string) func() {
-		for _, m := range ws.win.MainMenu().Items {
-			for _, it := range m.Items {
-				if it.Label == label {
-					return it.Action
-				}
-			}
+		if it := workspaceAction(ws.win.MainMenu(), label); it != nil {
+			return it.Action
 		}
 		return func() { fmt.Println("菜单里没有", label) }
 	}

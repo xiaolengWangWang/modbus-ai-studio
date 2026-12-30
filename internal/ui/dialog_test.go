@@ -23,12 +23,8 @@ import (
 // menuAction 取出菜单项的动作：菜单栏、macOS 原生菜单和快捷键调用的都是它。
 func menuAction(t *testing.T, ws *Workspace, label string) func() {
 	t.Helper()
-	for _, m := range ws.win.MainMenu().Items {
-		for _, it := range m.Items {
-			if it.Label == label {
-				return it.Action
-			}
-		}
+	if it := workspaceAction(ws.win.MainMenu(), label); it != nil {
+		return it.Action
 	}
 	t.Fatalf("菜单里没有“%s”", label)
 	return nil
@@ -103,9 +99,9 @@ func TestDialogsDoNotStack(t *testing.T) {
 		{"识别协议", "识别协议", false},
 		{"响应超时…", "响应超时", false},
 		{"扫描串口参数…", "扫描串口参数", false},
-		{"搜索站号…", "搜索站号", false},
+		{"搜索并切换读取站号…", "搜索站号", false},
 		{"读取诊断计数器…", "读取诊断计数器", false},
-		{"打开报文数据库", "报文数据库", false},
+		{"历史报文…", "历史报文", false},
 		{"报文数据库所在文件夹", "报文数据库", false},
 		{"检查更新…", "发现新版本 9.9.9", true},
 		{"新建读取窗口", "读取定义", false},

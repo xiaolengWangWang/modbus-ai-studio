@@ -131,7 +131,7 @@ func (ws *Workspace) viewMenu() *fyne.Menu {
 	items := []*fyne.MenuItem{
 		ws.detailsItem,
 		fyne.NewMenuItemSeparator(),
-		presetItem("巡检布局（主表最大化）", LayoutPresetInspect, fyne.Key1),
+		presetItem("主表布局（最大化）", LayoutPresetInspect, fyne.Key1),
 		presetItem("排障布局（诊断台 · 规则）", LayoutPresetTroubleshoot, fyne.Key2),
 		presetItem("对比布局（诊断台 · 快照）", LayoutPresetCompare, fyne.Key3),
 		fyne.NewMenuItemSeparator(),

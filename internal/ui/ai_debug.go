@@ -42,7 +42,7 @@ type debugRun struct {
 	auto     *ai.ToolCall
 }
 
-var debugPanels = []string{"通信质量统计…", "诊断工作台…", "项目工作台…", "只读现场点检…", "功能码 / 数据类型 / 字节序调试…", "搜索站号…", "搜索站号与寄存器…", "检测寄存器", "检测结果对比…", "保存的结果…", "历史报文…", "选中测点实时趋势…", "打开趋势历史文件…", "导出到下游平台…", "导入点表…", "读取定义…", "智能轮询…", "读取诊断计数器…", "设置寄存器数据类型…", "自定义请求…", "响应超时…", "扫描串口参数…", "调整字节序…", "修改站号（Slave ID）…", "导出点表模板…", "新建读取窗口", "打开工作区…", "工作区另存为…"}
+var debugPanels = []string{"通信质量统计…", "诊断工作台…", "项目工作台…", "只读现场点检…", "功能码 / 数据类型 / 字节序调试…", "搜索并切换读取站号…", "搜索站号与寄存器…", "检测寄存器", "检测结果对比…", "保存的结果…", "历史报文…", "选中测点实时趋势…", "打开趋势历史文件…", "导出到下游平台…", "导入点表…", "读取定义…", "智能轮询…", "读取诊断计数器…", "设置寄存器数据类型…", "自定义请求…", "响应超时…", "扫描串口参数…", "调整字节序…", "修改站号（Slave ID）…", "导出点表模板…", "新建读取窗口", "打开工作区…", "工作区另存为…"}
 
 func (t *aiTool) confirmDebug() {
 	if t.busy || t.closed || t.ws.closed {
@@ -187,14 +187,10 @@ func (d *debugRun) check(ctx context.Context, a ai.ToolCall) error {
 				if name != a.Panel {
 					continue
 				}
-				for _, menu := range ws.win.MainMenu().Items {
-					for _, item := range menu.Items {
-						if item.Label == name && !item.Disabled && item.Action != nil && !ws.dialogOpen() {
-							item.Action()
-							done <- nil
-							return
-						}
-					}
+				if item := workspaceAction(ws.win.MainMenu(), name); item != nil && !ws.dialogOpen() {
+					item.Action()
+					done <- nil
+					return
 				}
 			}
 			done <- errors.New("当前面板不可用")

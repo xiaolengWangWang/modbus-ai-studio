@@ -2,7 +2,7 @@
 
 Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 TCP、RTU 和 ASCII。可在 Windows、macOS 桌面上使用，也可通过浏览器访问部署在 Linux 网关或服务器上的 Web 版。
 
-[下载 v3.4.4 全平台正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v3.4.4) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v3.4.4 更新说明](dist/v3.4.4/release-3.4.4-summary.md)
+[下载 v3.4.5 全平台正式版](https://github.com/xiaolengWangWang/modbus-ai-studio/releases/tag/v3.4.5) · [查看全部版本](https://github.com/xiaolengWangWang/modbus-ai-studio/releases) · [v3.4.5 更新说明](dist/v3.4.5/release-3.4.5-summary.md)
 
 ![主界面](assets/screenshots/main.png)
 
@@ -14,7 +14,7 @@ Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 
 
 ## 快速上手
 
-1. **先看示例**：打开程序，选菜单“读取 → 打开换热站示例”。会打开三个读取窗口并连接内置模拟器；窗口 3 故意应答慢，演示自动分析和一键处理。
+1. **先看示例**：打开程序，选菜单“文件 → 示例与恢复 → 打开换热站示例”。会打开三个读取窗口并连接内置模拟器；窗口 3 故意应答慢，演示自动分析和一键处理。
 2. **连接你的设备**：在顶部选协议，分别填写 IP（也可填主机名）和端口，或选择串口参数，再点“连接”。不确定协议可选择“连接 → 识别协议”。
 3. **读数据**：点上方操作栏的“新建读取窗口”，在“定义”里填 Slave ID、功能码、起始地址（手册上的 40001 写法即可）和数量。
 4. **按点表显示**：有设备地址表时，用“读取 → 导入点表”导入 xlsx 或 CSV，读取窗口自动按点表显示名称、单位和工程值。
@@ -30,7 +30,7 @@ Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 
 | 排查超时、晚到响应和异常码 | [自动分析](docs/guide.md#出错时的自动分析)提供本地规则判断。需要进一步解释时，打开 [AI 诊断助手](docs/guide.md#deepseek-ai-诊断助手)，先检查发送预览。 |
 | 核对写入结果 | [桌面写入验证](docs/guide.md#写入与控制验证)可选原地址回读、仅写入、指定反馈点。 |
 | 复查故障 | 打开[调试 → 历史报文](docs/guide.md#报文记录与历史)，按站号、功能码、地址和时间筛选，也可离线回放。 |
-| 比较两次检测 | 在“调试 → 检测结果对比…”中打开两份 JSONL 报告，核对读取结果、异常和响应时间的变化。 |
+| 比较两次检测 | 在“调试 → 结果与文件 → 检测结果对比…”中打开两份 JSONL 报告，核对读取结果、异常和响应时间的变化。 |
 | 查看趋势 | 使用[实时趋势和采样对比](docs/guide.md#实时趋势和采样对比)查看当前读数的变化，或打开已保存的趋势文件。 |
 | 切换 Windows 主题 | 在“视图 → 主题”中切换配色或跟随系统，无需中断连接。 |
 
@@ -42,10 +42,10 @@ Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 
 
 | 任务 | 桌面 | Linux Web | 命令行 |
 | --- | --- | --- | --- |
-| 保存现场读数 | 调试 → 项目工作台 → 保存当前窗口快照 | 体检与导出 → 现场点检 → 快照 JSON | `-snapshot a.json get` |
-| 保存与复核项目 | 调试 → 项目工作台 | 项目工作台 | `-out 工位.json diff a.json b.json`、`project 工位.json` |
+| 保存现场读数 | 调试 → 工作台 → 项目工作台 → 保存当前窗口快照 | 体检与导出 → 现场点检 → 快照 JSON | `-snapshot a.json get` |
+| 保存与复核项目 | 调试 → 工作台 → 项目工作台 | 项目工作台 | `-out 工位.json diff a.json b.json`、`project 工位.json` |
 | 登记设备 | 网关与设备档案 | 网关与设备档案 | `-gateway A -scan-file scan.json -out 新项目.json project` |
-| 智能轮询 | 调试 → 智能轮询 | 读取窗口设置 | `-smart-poll` 与 `get` 配合使用 |
+| 智能轮询 | 调试 → 轮询与诊断 → 智能轮询 | 读取窗口设置 | `-smart-poll` 与 `get` 配合使用 |
 | 导出字段核对 | 保存字段映射 | 字段映射 CSV | `-mapping 字段.csv` 与 `export` 配合使用 |
 
 智能轮询默认关闭。设备搜索由用户主动发起。离线项目保留原始数据，请注意保密。
@@ -56,7 +56,7 @@ Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 
 | --- | --- | --- | --- |
 | [链路体检](docs/guide.md#链路质量体检) | 连接 → 通信质量统计 | 体检与导出 → 链路体检 | `health 当前.json` |
 | [只读现场点检](docs/guide.md#只读现场点检) | 调试 → 只读现场点检 | 体检与导出 → 现场点检 | `-report 点检.html checklist 当前.json` |
-| [生成下游配置](docs/guide.md#生态配置导出) | 读取 → 导出到下游平台 | 体检与导出 → 配置导出 | `export telegraf`、`export viscada` 或 `export nodered` |
+| [生成下游配置](docs/guide.md#生态配置导出) | 读取 → 导出 → 导出到下游平台 | 体检与导出 → 配置导出 | `export telegraf`、`export viscada` 或 `export nodered` |
 
 桌面版和 Web 版使用当前连接的统计与已有读取缓存，不额外发包。Linux Web 版的 **体检与导出** 在读取窗口上方。
 
@@ -64,18 +64,18 @@ Modbus AI Studio 是面向工业现场的 Modbus 调试与诊断工具，支持 
 
 ## 下载
 
-v3.4.4 同步提供 Windows、macOS、Linux Web 和命令行工具。请按系统和架构选择安装包，并核对发布页中的 SHA-256。
+v3.4.5 同步提供 Windows、macOS、Linux Web 和命令行工具。请按系统和架构选择安装包，并核对发布页中的 SHA-256。
 
 | 文件 | 适用 |
 | --- | --- |
-| `ModbusAIStudio-3.4.4-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
-| `ModbusAIStudio-3.4.4-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
-| `ModbusAIStudio-3.4.4-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-3.4.4-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
-| `ModbusAIStudio-Web-3.4.4-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
-| `ModbusAIStudio-Web-3.4.4-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
-| `ModbusAIStudio-Web-3.4.4-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
-| `modbus-cli-3.4.4-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
+| `ModbusAIStudio-3.4.5-Windows-x64.zip` | Windows 10 / 11 64 位。绿色版，解压后双击 `ModbusAIStudio.exe` |
+| `ModbusAIStudio-3.4.5-Windows-x64-Compat.zip` | Windows 兼容版：远程桌面、虚拟机、老工控机、显卡驱动有问题，或 Windows 7 / 8 / 8.1 64 位。自带软件渲染，不依赖显卡；数据放在程序目录的 `data` 文件夹 |
+| `ModbusAIStudio-3.4.5-macOS-AppleSilicon.dmg` | M 系列芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-3.4.5-macOS-Intel.dmg` | Intel 芯片的 Mac，macOS 12 及以上 |
+| `ModbusAIStudio-Web-3.4.5-Linux-x64.tar.gz` | Linux x86-64 网关、服务器上的 Web 版，包括银河麒麟 x86-64 设备的候选包 |
+| `ModbusAIStudio-Web-3.4.5-Linux-arm64.tar.gz` | Linux ARM64 上的 Web 版，包括银河麒麟 ARM64 设备的候选包 |
+| `ModbusAIStudio-Web-3.4.5-Linux-loong64.tar.gz` | Linux LoongArch64 上的 Web 版，适用于采用标准 LoongArch Linux ABI 且内核为 5.19 或更新版本的设备 |
+| `modbus-cli-3.4.5-<系统>-<架构>.zip / .tar.gz` | 命令行工具 modbus-cli：windows-x64、macos-x64 / macos-arm64、linux-x64 / linux-arm64。加 `-json` 输出 JSON，方便脚本和 AI 调用，见 [命令行工具](docs/guide.md#命令行工具) |
 
 Linux 桌面版没有安装包，可以 [从源码编译](docs/development.md#从源码编译)；网关、服务器上用 Web 版，见 [Linux Web 版](docs/guide.md#linux-web-版)。Windows 远程桌面、虚拟机里打不开时用兼容版；macOS 提示无法打开，见 [常见问题](docs/faq.md#安装与运行)。
 
