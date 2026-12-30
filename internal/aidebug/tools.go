@@ -46,6 +46,7 @@ type Tools struct {
 func New(s Scope, c probe.Client) *Tools {
 	return &Tools{points: make(map[byte]map[uint16]regsearch.RegisterEntry), scope: s, client: c, reads: make(map[probe.Def][]uint16)}
 }
+func (t *Tools) Scope() Scope      { return t.scope }
 func (t *Tools) Mode() modbus.Mode { return t.client.Mode() }
 
 var outside = errors.New("超出本次授权范围，已阻止请求")

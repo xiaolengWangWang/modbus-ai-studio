@@ -204,7 +204,16 @@ func (d *debugRun) run(ctx context.Context, a ai.ToolCall) (result any, err erro
 	}
 	label := a.Tool
 	if a.Offset != nil {
-		label += fmt.Sprintf(" · Slave %d · 偏移 %d · 数量 %d", a.Slave, *a.Offset, a.Count)
+		if a.Tool == "stations" {
+			scope := d.tools.Scope()
+			label += fmt.Sprintf(" · 授权站号 %d", scope.From)
+			if scope.From != scope.To {
+				label += fmt.Sprintf("–%d", scope.To)
+			}
+		} else {
+			label += fmt.Sprintf(" · Slave %d", a.Slave)
+		}
+		label += fmt.Sprintf(" · 偏移 %d · 数量 %d", *a.Offset, a.Count)
 	}
 	d.steps = append(d.steps, fmt.Sprintf("T%d · %s", len(d.steps)+1, label))
 	if a.Tool == "panel" {

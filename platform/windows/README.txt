@@ -56,6 +56,9 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
+### 3.4.3 自主调试报告修复
+- 搜索站号时显示授权站号或范围。单站读寄存器仍显示实际目标站号。
+
 ### 3.4.2 AI 自主操作记录
 - 启用报文记录后，在“历史报文 → AI 操作”中按连接查看调试步骤、请求编号和控制回读结论。查看记录无需 AI 密钥。
 - 升级前请退出应用并备份整个数据目录。以可写方式打开报文库时自动新增记录表，历史记录保留。
