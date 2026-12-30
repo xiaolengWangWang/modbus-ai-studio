@@ -36,6 +36,7 @@ type debugRun struct {
 	snapshot ai.Snapshot
 	grant    *debugGrant
 	steps    []string
+	history  *debugHistory
 	summary  string
 	auto     *ai.ToolCall
 }
@@ -133,6 +134,7 @@ func (t *aiTool) confirmDebug() {
 			}
 			d.grant = &debugGrant{Slave: byte(scope.From), Address: uint16(pos), Value: uint16(n), Function: fn, Until: time.Now().Add(time.Duration(seconds) * time.Second)}
 		}
+		d.initHistory(currentRecorder(), scope)
 		local := scope.Values && use.Checked
 		if local {
 			d.tools.AddPoints(snap.Entries)
@@ -189,9 +191,13 @@ func (d *debugRun) check(ctx context.Context, a ai.ToolCall) error {
 	}
 }
 
-func (d *debugRun) run(ctx context.Context, a ai.ToolCall) (any, error) {
+func (d *debugRun) run(ctx context.Context, a ai.ToolCall) (result any, err error) {
 	if !a.Valid() {
 		return nil, errors.New("工具参数无效")
+	}
+	if h := d.history; h != nil {
+		h.beginStep(a)
+		defer func() { h.finishStep(err) }()
 	}
 	if err := d.check(ctx, a); err != nil {
 		return nil, err
@@ -220,6 +226,10 @@ func (d *debugRun) run(ctx context.Context, a ai.ToolCall) (any, error) {
 		sub, cancel := context.WithDeadline(ctx, g.Until)
 		defer cancel()
 		rep := control.Verify(sub, d.client, target, []uint16{g.Value}, control.DefaultSchedule)
+		if h := d.history; h != nil {
+			h.step.Group = rep.GroupID
+			h.step.Verdict = string(rep.Result)
+		}
 		d.steps[len(d.steps)-1] += fmt.Sprintf(" · Slave %d FC%02d 偏移 %d 原始值 %d · %s", g.Slave, byte(g.Function), g.Address, g.Value, resultTitle[rep.Result])
 		uiDo(func() {
 			if !d.ui.closed {
@@ -231,7 +241,7 @@ func (d *debugRun) run(ctx context.Context, a ai.ToolCall) (any, error) {
 	return d.tools.Run(ctx, a)
 }
 func (d *debugRun) report() string {
-	return "## 本地复核结果\n\n" + d.summary + d.tools.Report() + "\n\n## 工具调用记录\n\n" + strings.Join(d.steps, "\n")
+	return "## 本地复核结果\n\n" + d.historyNote() + d.summary + d.tools.Report() + "\n\n## 工具调用记录\n\n" + strings.Join(d.steps, "\n")
 }
 
 func (g *debugGrant) consume(ctx context.Context, now time.Time) bool {

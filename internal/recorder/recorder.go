@@ -402,6 +402,9 @@ func migrate(db *sql.DB) error {
 	if err := migrateIdentity(ctx, conn); err != nil {
 		return err
 	}
+	if err := migrateAI(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, liveProjectionSchema); err != nil {
 		return err
 	}
@@ -1118,6 +1121,10 @@ func (r *Recorder) Prune(before time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM ai_runs WHERE finished_at < ?
+		OR (finished_at IS NULL AND started_at < ? AND started_at < ?)`, before.UnixMilli(), before.UnixMilli(), time.Now().Add(-24*time.Hour).UnixMilli()); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM control_exchanges WHERE updated_at < ?`, before.UnixMicro()); err != nil {
 		return err
 	}
@@ -1142,6 +1149,7 @@ func (r *Recorder) Prune(before time.Time) error {
 		AND NOT EXISTS (SELECT 1 FROM events WHERE session_id = sessions.id)
 		AND NOT EXISTS (SELECT 1 FROM anomalies WHERE session_id = sessions.id)
 		AND NOT EXISTS (SELECT 1 FROM control_exchanges WHERE session_id = sessions.id)
+		AND NOT EXISTS (SELECT 1 FROM ai_runs WHERE session_id = sessions.id)
 		AND NOT EXISTS (SELECT 1 FROM capture_blocks WHERE session_id = sessions.id)`, before.UnixMilli()); err != nil {
 		return err
 	}

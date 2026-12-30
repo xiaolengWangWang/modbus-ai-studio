@@ -8,13 +8,16 @@
 
 备份时先退出所有应用实例及数据库管理工具，再复制整个数据目录。运行期间 SQLite 的 WAL 文件可能含有尚未合并的数据，不能只复制主库；在线备份应使用 SQLite 一致性快照。Web 版继续按天记录报文并将访问口令存入 `web-password` 文件，CLI 不使用桌面应用库。
 
-以下报文库的建表定义统一保存在 `internal/recorder/recorder.go` 的 `schema` 中。下面说明字段含义和查询方式，不维护另一份建表脚本。
+报文库基础表定义位于 `internal/recorder/recorder.go`，AI 操作的增量迁移位于 `internal/recorder/ai_operations.go`。下面说明字段含义和查询方式，不维护另一份建表脚本。
 
 ## 表与关联
 
 | 表 | 用途 | 主键与关联 |
 | --- | --- | --- |
 | `sessions` | 一次设备连接的起止、协议、目标和窗口 | `id` 为整数主键；会话编号跨进程随机起点递增，不能作为时间使用 |
+| `ai_runs` | 一轮桌面自主调试的授权范围、授权到期时间和执行状态 | `run_id` 为随机编号，按 `session_id` 和 `connection_id` 区分设备会话和连接代次 |
+| `ai_operations` | 工具名、调用来源、站号、功能码、偏移、数量、起止时间、执行状态和控制结论 | 联合主键为 `run_id, step_no`，步骤编号对应报告中的 T 编号 |
+| `ai_operation_requests` | 每个读取步骤实际发出的请求编号 | 联合主键为 `run_id, step_no, request_id`，可排除同期手动操作和后台轮询 |
 | `control_packets` | 控制操作的逐帧 TX、RX 和错误，包括控制前读取原值及写后验证 | 与采集表共用字段，另有 `control_group` 关联同一次控制 |
 | `control_exchanges` | 每次控制请求的发送值、应答时间、结果及验证结论 | 按会话、连接代次、控制组和请求编号关联 |
 | `capture_blocks` | 每次传输实际读写的字节、网卡捕获的包和采集状态，按连接分块无损保存 | 按会话、连接代次和块内顺序读取 |
@@ -102,6 +105,25 @@ WHERE session_id = ?
 ORDER BY id DESC
 LIMIT 100;
 ```
+
+## AI 自主操作查询
+
+迁移编号为 `2026123001`。首次以可写方式打开报文库时，新增三张严格类型表、查询索引和视图。只读打开旧卷不修改文件，不根据旧报文猜测操作来源。外键随会话级联清理。时间使用 Unix 毫秒。
+
+`ai_operation_history` 视图按轮次和步骤显示操作，可用下列查询定位某轮调试的实际读取报文。
+
+```sql
+SELECT a.step_no, a.tool, q.request_id, p.direction, p.status
+FROM ai_operation_history AS a
+JOIN ai_operation_requests AS q USING (run_id, step_no)
+LEFT JOIN packets AS p ON p.session_id = a.session_id
+ AND p.connection_id = a.connection_id AND p.request_id = q.request_id
+WHERE a.run_id = ? ORDER BY a.step_no, q.request_id, p.id
+```
+
+控制步骤按 `session_id`、`connection_id` 和 `control_group = control_exchanges.group_id` 关联控制前原值、写入和回读。工具调用完成与控制生效分别查看 `status` 和 `verdict`。分卷时按 `run_id` 和 `step_no` 对照各卷，以有结束时间的记录为准。缺少结束记录时应视为结果未知。请求关联在该步结束时一起提交，进程中途退出可能只留下开始记录。
+
+新表不复制原始报文、原始写入值、提问、模型回复或密钥。原有控制表仍保存控制值，正式诊断报告及冻结证据仍由桌面应用库保存。保留期清理以已结束调试的结束时间为准，未记录结束的轮次至少保留 24 小时后才会按清理截止时间处理。
 
 ## 压缩与兼容
 

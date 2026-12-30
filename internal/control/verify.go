@@ -80,6 +80,7 @@ type Readback struct {
 
 // Report 是一次控制验证的完整记录。
 type Report struct {
+	GroupID      string `json:"-"` // Correlates the verdict with recorded control exchanges.
 	Original     float64
 	OriginalRegs []uint16
 	Target       float64  // 写入寄存器对应的工程值
@@ -295,6 +296,7 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 	}
 	defer release()
 	group := rand.Text()
+	rep.GroupID = group
 	defer func() { c.RecordControlResult(group, string(rep.Result), rep.Hint) }()
 	orig, origVal, err := t.read(ctx, c, group, true)
 	if err != nil {

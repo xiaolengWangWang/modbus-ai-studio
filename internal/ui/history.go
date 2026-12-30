@@ -131,7 +131,10 @@ func (ws *Workspace) openHistory() {
 	ws.bindFaultLog(fl, in, w)
 	fl.follow.Hide()
 	logTab := container.NewTabItem("日志", fl.root)
-	tabs := container.NewAppTabs(container.NewTabItem("报文", tp.root), anomalyTab, logTab)
+	aiHistory := widget.NewLabel("")
+	aiHistory.Selectable = true
+	aiTab := container.NewTabItem("AI 操作", container.NewScroll(aiHistory))
+	tabs := container.NewAppTabs(container.NewTabItem("报文", tp.root), anomalyTab, logTab, aiTab)
 	fl.onChange = func(n int) {
 		logTab.Text = fmt.Sprintf("日志 (%d)", n)
 		tabs.Refresh()
@@ -165,6 +168,7 @@ func (ws *Workspace) openHistory() {
 			request := generation
 			queryPath := selectedPath
 			control := tp.category.Selected == "控制报文"
+			aiHistory.SetText("")
 			info.SetText("正在读取记录…")
 			tp.clear()
 			ap.clear()
@@ -175,6 +179,7 @@ func (ws *Workspace) openHistory() {
 				ps, err := r.PacketsByClassFile(queryPath, s.ID, maxTraffic, control)
 				anomalies, err3 := r.AnomaliesFile(queryPath, s.ID, maxTraffic)
 				events, err2 := r.EventsFile(queryPath, s.ID)
+				aiText := aiHistoryText(r.AIHistoryFile(queryPath, s.ID))
 				aps := anomalyPackets(anomalies)
 				uiDo(func() {
 					if closed || request != generation {
@@ -184,6 +189,7 @@ func (ws *Workspace) openHistory() {
 						info.SetText("读取失败：" + err.Error())
 						return
 					}
+					aiHistory.SetText(aiText)
 					tp.setPackets(ps)
 					ap.setPackets(aps)
 					anomalyTab.Text = fmt.Sprintf("异常报文 (%d)", len(anomalies))
@@ -215,6 +221,7 @@ func (ws *Workspace) openHistory() {
 		generation++
 		request := generation
 		queryPath := selectedPath
+		aiHistory.SetText("")
 		info.SetText("正在读取连接列表…")
 		sel.SetOptions(nil) // 读完之前不能选旧文件里的连接
 		go func() {
@@ -316,8 +323,8 @@ func (ws *Workspace) openHistory() {
 	}
 	refresh()
 	dbBtns := container.New(flowLayout{},
-		widget.NewButton("统一事件检索",func(){ws.openUnifiedHistory(w,selectedPath)}),
-		widget.NewButton("跨卷检索",func(){ws.openMultiHistory(w,r)}),
+		widget.NewButton("统一事件检索", func() { ws.openUnifiedHistory(w, selectedPath) }),
+		widget.NewButton("跨卷检索", func() { ws.openMultiHistory(w, r) }),
 		widget.NewButton("故障回看", func() {
 			index := slices.Index(sel.Options, sel.Selected)
 			if index < 0 || index >= len(sessions) {

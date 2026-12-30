@@ -162,8 +162,14 @@ func (d *debugRun) prepareReview(ws *Workspace, s aidebug.Scope, history, audit 
 	}
 }
 
-func (d *debugRun) diagnose(ctx context.Context, c *ai.Client, s ai.Snapshot, q string) (ai.Response, ai.Snapshot, error) {
+func (d *debugRun) diagnose(ctx context.Context, c *ai.Client, s ai.Snapshot, q string) (response ai.Response, snapshot ai.Snapshot, runErr error) {
+	if h := d.history; h != nil {
+		h.run.Started = time.Now()
+		h.save()
+		defer func() { h.run.Finished = time.Now(); h.run.Status = operationStatus(runErr); h.save() }()
+	}
 	if d.auto != nil {
+		d.auto.Local = true
 		result, err := d.run(ctx, *d.auto)
 		if err != nil {
 			return ai.Response{}, s, err

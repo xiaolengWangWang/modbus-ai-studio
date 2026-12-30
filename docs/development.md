@@ -183,7 +183,7 @@ go test ./build/release ./internal/update -run 'Test(CheckReadme|UnpackWindows|I
 
 ## SQLite3 存储
 
-应用直接读写标准 SQLite3 文件，不编译或附带 `sqlite3.exe`。会话、报文、日志的字段、压缩标记、索引及兼容规则见 [SQLite3 数据文件与表结构](sqlite-storage.md)。大字段采用无损 zlib 压缩，查询条件保留原样；历史列表先选择最近的会话，再只统计这些会话。数据库迁移和压缩的公共逻辑集中在 `internal/recorder/`，建表定义只保留在 `schema` 一处。
+应用直接读写标准 SQLite3 文件，不编译或附带 `sqlite3.exe`。会话、报文、日志的字段、压缩标记、索引及兼容规则见 [SQLite3 数据文件与表结构](sqlite-storage.md)。大字段采用无损 zlib 压缩，查询条件保留原样；历史列表先选择最近的会话，再只统计这些会话。数据库迁移和压缩的公共逻辑集中在 `internal/recorder/`，基础表和版本化迁移由打开报文库的逻辑统一执行。
 
 CI 在桌面平台验证 Fyne 原生界面，在 `CGO_ENABLED=0` 下验证 Web、CLI 与两套 SQLite 存储实现；SQLite 驱动本身不再区分 cgo / 纯 Go 构建。
 
