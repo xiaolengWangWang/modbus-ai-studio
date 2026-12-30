@@ -97,7 +97,16 @@ const systemPrompt = `你是 Modbus 现场诊断助手。只根据用户提供�
 var errDiagnosticJSON = errors.New("AI 未返回有效的诊断 JSON，请重试")
 
 func (c *Client) Analyze(ctx context.Context, s Snapshot, question string) (Response, error) {
-	return c.analyzeTurn(ctx, s, question, nil, false)
+	resp, err := c.analyzeTurn(ctx, s, question, nil, false)
+	if err == nil {
+		for _, e := range s.Evidence {
+			if e.Kind == "debug_scope" || e.Kind == "diagnostic_tool" {
+				resp.Result, err = localDebugResult(s, resp.Result)
+				break
+			}
+		}
+	}
+	return resp, err
 }
 
 func (c *Client) analyzeTurn(ctx context.Context, s Snapshot, question string, action *ToolCall, retry bool) (Response, error) {

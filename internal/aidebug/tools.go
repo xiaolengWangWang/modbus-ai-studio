@@ -224,6 +224,39 @@ func (t *Tools) AddPoints(entries []regsearch.RegisterEntry) {
 	}
 }
 
+// Refresh only contiguous runs already present in the approved snapshot.
+// Reserve reads for independent candidate verification. Unrefreshed rows may
+// still suggest a candidate, but never establish a match without a fresh read.
+func (t *Tools) refreshPoints(ctx context.Context, rows []regsearch.RegisterEntry) (int, error) {
+	budget := min(12, (RequestLimit-t.requests)/2)
+	refreshed := 0
+	for len(rows) > 0 && budget > 0 {
+		first := rows[0]
+		n := 1
+		for n < len(rows) && n < 32 && int(rows[n].Offset) == int(first.Offset)+n {
+			n++
+		}
+		resp, err := t.Do(ctx, modbus.Request{Slave: first.Slave, Function: t.scope.Function, Address: first.Offset, Quantity: uint16(n)})
+		if ctx.Err() != nil {
+			return refreshed, ctx.Err()
+		}
+		if t.blocked != nil {
+			return refreshed, t.blocked
+		}
+		if err == nil {
+			for i, w := range responseWords(resp) {
+				rows[i].Raw = w
+			}
+			refreshed += n
+		} else if errors.Is(err, modbus.ErrTimeout) {
+			break
+		}
+		budget--
+		rows = rows[n:]
+	}
+	return refreshed, nil
+}
+
 func (t *Tools) match(ctx context.Context, a ai.ToolCall) (any, error) {
 	points := t.points[byte(a.Slave)]
 	if len(points) == 0 {
@@ -245,15 +278,20 @@ func (t *Tools) match(ctx context.Context, a ai.ToolCall) (any, error) {
 			if mask == 0 && e.PrevRaw != nil {
 				mask = e.Raw ^ *e.PrevRaw
 			}
-			changes = append(changes, map[string]any{"offset": e.Offset, "reference": e.Ref, "before": e.PrevRaw, "after": e.Raw, "bit_mask": mask})
+			changes = append(changes, map[string]any{"offset": e.Offset, "reference": e.Ref, "before": e.PrevRaw, "after": e.Raw, "bit_mask": mask, "net_changed": e.PrevRaw != nil && *e.PrevRaw != e.Raw})
 		}
 		return map[string]any{"changes": changes, "total": len(rows), "requests": 0}, nil
+	}
+	before := t.requests
+	refreshed, err := t.refreshPoints(ctx, rows)
+	if err != nil {
+		return nil, err
 	}
 	// Recheck a short list using the exact same width, order and multiplier.
 	// Reuse a physical read across equivalent interpretations of the same words.
 	tol := math.Max(a.Tolerance, math.Abs(*a.Target)*1e-12)
 	hits, capped := regsearch.MatchEntries(rows, regsearch.Query{Kind: regsearch.QueryNumber, Target: *a.Target, Tolerance: tol, TryCommonScales: true}, 1024)
-	before := t.requests
+	capped = capped || refreshed < len(rows)
 	type key struct {
 		off   uint16
 		width int
@@ -317,11 +355,12 @@ func (t *Tools) match(ctx context.Context, a ai.ToolCall) (any, error) {
 	if len(addresses) > 1 {
 		note = "多个地址吻合，请在现场值改变后再次验证。"
 	}
+	note += fmt.Sprintf(" 本轮刷新 %d/%d 个快照点，分批读取不能证明实时唯一。", refreshed, len(rows))
 	if capped {
 		note += " 只验证了部分候选。"
 	}
 	t.reports = append(t.reports, fmt.Sprintf("目标 %g ± %g · %d 个地址 · %s\n%s", *a.Target, a.Tolerance, len(addresses), note, strings.Join(lines, "\n")))
-	return map[string]any{"verified_matches": matches, "distinct_addresses": len(addresses), "points": len(points), "partial": capped, "requests": t.requests - before, "note": note}, ctx.Err()
+	return map[string]any{"verified_matches": matches, "distinct_addresses": len(addresses), "points": len(points), "refreshed": refreshed, "partial": capped, "requests": t.requests - before, "note": note}, ctx.Err()
 }
 
 func (t *Tools) Report() string {
@@ -364,6 +403,8 @@ func (t *Tools) remember(d probe.Def, words, baseline []uint16) {
 func (t *Tools) watch(ctx context.Context, d probe.Def, delay int) map[string]any {
 	started := time.Now()
 	var first []uint16
+	masks := make([]uint16, d.Qty)
+	firstChange := make(map[uint16]int64)
 	var samples []map[string]any
 	good, failures := 0, 0
 	for i := 0; i < 5 && t.requests < RequestLimit; i++ {
@@ -375,7 +416,8 @@ func (t *Tools) watch(ctx context.Context, d probe.Def, delay int) map[string]an
 		if t.blocked != nil || ctx.Err() != nil {
 			break
 		}
-		row := map[string]any{"at_ms": time.Since(started).Milliseconds(), "rtt_ms": time.Since(start).Milliseconds()}
+		elapsed := time.Since(started).Milliseconds()
+		row := map[string]any{"at_ms": elapsed, "rtt_ms": time.Since(start).Milliseconds()}
 		if err != nil {
 			failures++
 			row["status"] = "通信错误"
@@ -400,8 +442,18 @@ func (t *Tools) watch(ctx context.Context, d probe.Def, delay int) map[string]an
 				}
 				changes := []uint16{}
 				for j, v := range words {
+					off := d.Start + uint16(j)
 					if v != first[j] {
-						changes = append(changes, d.Start+uint16(j))
+						changes = append(changes, off)
+						if masks[j] == 0 {
+							firstChange[off] = elapsed
+						}
+						masks[j] |= v ^ first[j]
+					}
+					if masks[j] != 0 {
+						e := t.points[d.Slave][off]
+						e.ToggleMask = masks[j]
+						t.points[d.Slave][off] = e
 					}
 				}
 				row["changed_offsets"] = changes
@@ -413,7 +465,23 @@ func (t *Tools) watch(ctx context.Context, d probe.Def, delay int) map[string]an
 		}
 	}
 	t.reports = append(t.reports, fmt.Sprintf("站号 %d · FC%02d · 偏移 %d–%d · 采样成功 %d/%d 次", d.Slave, d.Function, d.Start, int(d.Start)+d.Qty-1, good, len(samples)))
-	return map[string]any{"samples": samples, "success": good, "incomplete": len(samples) < 5, "interval_ms": delay}
+	out := map[string]any{"samples": samples, "success": good, "incomplete": len(samples) < 5, "interval_ms": delay}
+	if len(firstChange) > 0 {
+		out["first_change_ms"] = firstChange
+		for i, mask := range masks {
+			if mask == 0 {
+				continue
+			}
+			off := d.Start + uint16(i)
+			e := t.points[d.Slave][off]
+			state := "末值与初值不同"
+			if e.Raw == first[i] {
+				state = "已恢复初值"
+			}
+			t.reports = append(t.reports, fmt.Sprintf("偏移 %d · 首次变化 %d ms · 翻转位 0x%04X · %s", off, firstChange[off], mask, state))
+		}
+	}
+	return out
 }
 
 // UseTable installs numeric definitions for local checks. No names or enum labels enter evidence.
