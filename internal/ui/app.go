@@ -613,6 +613,7 @@ func (ws *Workspace) setMenu() {
 		ws.winMenu,
 		ws.viewMenu(),
 		fyne.NewMenu("帮助",
+			item("工具功能说明…", modal(ws.showToolGuide)),
 			item("检查更新…", modal(func() { ws.checkUpdate(true) })),
 			ws.autoUpdItem,
 			fyne.NewMenuItemSeparator(),

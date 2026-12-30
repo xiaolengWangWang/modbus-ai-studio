@@ -56,6 +56,10 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
+### 3.4.6 工具功能说明
+
+打开“帮助 → 工具功能说明”，按菜单分类或输入“无点表”“只写”“巡检”等关键词，查看 39 项工具的入口、用途和操作影响。说明可离线查看，无需配置 AI。
+
 ### 3.4.5 桌面菜单精简
 - 调试菜单集中搜索、检测、AI 诊断、点检与历史报文。原“巡检”布局改名为“主表”。快捷键保持不变。
 
