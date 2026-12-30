@@ -119,7 +119,7 @@ func (t *Tools) Run(ctx context.Context, a ai.ToolCall) (any, error) {
 		}
 		hits := []map[string]any{}
 		for _, h := range scan.Hits {
-			hits = append(hits, map[string]any{"slave": h.ID, "reply": h.Note(), "rtt_ms": h.RTT.Milliseconds()})
+			hits = append(hits, map[string]any{"slave": h.ID, "normal": h.Err == nil, "reply": h.Note(), "rtt_ms": h.RTT.Milliseconds()})
 		}
 		result["answered"], result["no_response"], result["inconclusive"] = hits, scan.NoResponse, scan.Inconclusive
 	case "search":
@@ -279,6 +279,7 @@ func (t *Tools) match(ctx context.Context, a ai.ToolCall) (any, error) {
 			}
 			if err != nil {
 				resp = nil
+				capped = true
 			}
 			reads[k] = resp
 		}
@@ -319,7 +320,7 @@ func (t *Tools) match(ctx context.Context, a ai.ToolCall) (any, error) {
 		note += " 只验证了部分候选。"
 	}
 	t.reports = append(t.reports, fmt.Sprintf("目标 %g ± %g · %d 个地址 · %s\n%s", *a.Target, a.Tolerance, len(addresses), note, strings.Join(lines, "\n")))
-	return map[string]any{"verified_matches": matches, "points": len(points), "partial": capped, "requests": t.requests - before, "note": note}, ctx.Err()
+	return map[string]any{"verified_matches": matches, "distinct_addresses": len(addresses), "points": len(points), "partial": capped, "requests": t.requests - before, "note": note}, ctx.Err()
 }
 
 func (t *Tools) Report() string {

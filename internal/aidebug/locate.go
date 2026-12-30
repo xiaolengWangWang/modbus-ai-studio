@@ -12,6 +12,7 @@ import (
 func (t *Tools) locate(ctx context.Context, d probe.Def) map[string]any {
 	limit := min(RequestLimit, t.requests+40)
 	var confirmed, uncertain []string
+	var offsets []int
 	incomplete := false
 	read := func(off, n int) error {
 		_, err := t.Do(ctx, modbus.Request{Slave: d.Slave, Function: d.Function, Address: uint16(off), Quantity: uint16(n)})
@@ -57,6 +58,7 @@ func (t *Tools) locate(ctx context.Context, d probe.Def) map[string]any {
 		again := read(off, 1)
 		if illegal(again) {
 			confirmed = append(confirmed, ref)
+			offsets = append(offsets, off)
 		} else {
 			uncertain = append(uncertain, ref+" 未重现 02")
 			if errors.Is(again, modbus.ErrTimeout) {
@@ -68,5 +70,5 @@ func (t *Tools) locate(ctx context.Context, d probe.Def) map[string]any {
 		visit(int(d.Start)+i, min(32, d.Qty-i))
 	}
 	t.reports = append(t.reports, fmt.Sprintf("站号 %d FC%02d · 偏移 %d–%d · 两次单读异常 02 %v · 待核对 %v · 未完成 %t", d.Slave, d.Function, d.Start, int(d.Start)+d.Qty-1, confirmed, uncertain, incomplete))
-	return map[string]any{"repeated_single_02": confirmed, "uncertain": uncertain, "incomplete": incomplete, "note": "批量成功不能确认每个单点可读。未重现时需检查批量长度与跨段限制。"}
+	return map[string]any{"repeated_single_02": confirmed, "confirmed_offsets": offsets, "uncertain": uncertain, "incomplete": incomplete, "note": "批量成功不能确认每个单点可读。未重现时需检查批量长度与跨段限制。"}
 }

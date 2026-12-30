@@ -185,3 +185,19 @@ func TestLocalPointCheck(t *testing.T) {
 		t.Fatal(string(b), err)
 	}
 }
+
+func TestZeroPaddingAmbiguity(t *testing.T) {
+	d := &demo{values: make([]uint16, 32)}
+	d.values[13] = 653
+	tools := New(Scope{From: 1, To: 1, Function: 3, End: 31, Values: true}, d)
+	off := 0
+	target := 65.3
+	_, err := tools.Run(context.Background(), ai.ToolCall{Tool: "search", Slave: 1, Offset: &off, Count: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := tools.Run(context.Background(), ai.ToolCall{Tool: "find", Slave: 1, Target: &target, Tolerance: .01})
+	if err != nil || v.(map[string]any)["distinct_addresses"].(int) < 2 || !strings.Contains(tools.Report(), "多个地址吻合") {
+		t.Fatal(v, err)
+	}
+}

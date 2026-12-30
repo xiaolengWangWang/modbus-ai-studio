@@ -8,7 +8,7 @@ import (
 )
 
 const MaxToolCalls = 6
-const toolPrompt = `已进入自主诊断，默认为只读。按 debug_scope 授权的站号、固定功能码和绝对偏移排查，最多六轮。每轮仅输出一个 JSON 工具请求或原格式最终报告。请求示例 {"tool":"search","slave":1,"offset":0,"count":32,"wait_ms":0}。使用 debug_scope 内的实际参数。
+const toolPrompt = `已进入自主诊断。各轮只输出一个工具 JSON 或最终报告。用户指定的只读步骤尚未执行且仍有授权时，必须先调用下一工具，不得要求用户代做。查看全部 T 编号的工具结果，不重复已执行步骤。find 的 distinct_addresses 大于 1 或 partial 为 true 时不得报告唯一地址，须列出已复读的候选参考地址和偏移。默认为只读。按 debug_scope 授权的站号、固定功能码和绝对偏移排查，最多六轮。每轮仅输出一个 JSON 工具请求或原格式最终报告。请求示例 {"tool":"search","slave":1,"offset":0,"count":32,"wait_ms":0}。使用 debug_scope 内的实际参数。
 stations 用指定 offset 单点试探授权的全部站号，省略 slave，count=1。正常与异常应答分开判断，超时不能证明离线。
 search 按 offset 起搜 count 个寄存器，返回可读区间和空洞。probe 自动拆分异常区间。verify 对最多 16 个地址逐点独立验证。read 批量读，compare 重读相同范围对比上次 read，decode 从上次 read 缓存做多类型解码。除 stations 外指定一个获准站号，count 1–32。wait_ms 0–5000。未授权值时禁用 compare 和 decode。
 优先复查 fault_review 里的失败次数、请求编号和相关日志次数，日志和报文可能重复，不相加。结合 point_audit 检查点表，授权数值时用 read 复读相关完整测点，检查 sample_audit 中的工程值与限值疑点，写入限值不是设备物理量程，不能从点名猜测设备含义。异常02使用 locate（count 1–125）分段二分定位并单独复核，先检查已有 T1 自动定位结果，不重复执行。只有 repeated_single_02 是两次单读均为异常02的地址。核对单个地址用 verify 检查该地址及授权范围内相邻地址，并区分零基偏移和参考地址。通信不稳或存在延迟时直接执行 watch，按 wait_ms 间隔（最少 100 毫秒）采样最多 5 次，连续 3 次失败停止。未授权数值仅报告通信统计。授权时根据样本时间和变化偏移判断，再用 changes、find、verify 复核。已支持的任务直接调用工具，不要仅打开面板或要求用户代为操作。
@@ -64,6 +64,7 @@ func (c *Client) Debug(ctx context.Context, s Snapshot, q string, run DebugTool)
 	s.Evidence = append([]Evidence(nil), s.Evidence...)
 	var usage Usage
 	known := true
+	retried := false
 	first := 1
 	for _, e := range s.Evidence {
 		if e.Kind == "diagnostic_tool" && e.ID == "T1" {
@@ -74,23 +75,35 @@ func (c *Client) Debug(ctx context.Context, s Snapshot, q string, run DebugTool)
 		if err := ctx.Err(); err != nil {
 			return Response{}, s, err
 		}
-		var call ToolCall
-		var option *ToolCall
-		if step <= MaxToolCalls {
-			option = &call
-		}
-		resp, err := c.analyzeTurn(ctx, s, q, option)
-		if err != nil {
-			return Response{}, s, err
-		}
-		usage.PromptTokens += resp.Usage.PromptTokens
-		usage.CompletionTokens += resp.Usage.CompletionTokens
-		usage.TotalTokens += resp.Usage.TotalTokens
-		known = known && resp.UsageKnown
-		if call.Tool == "" {
-			resp.Usage = usage
-			resp.UsageKnown = known
-			return resp, s, nil
+		call, automatic := followUp(s, q)
+		if !automatic || step > MaxToolCalls {
+			call = ToolCall{}
+			var option *ToolCall
+			if step <= MaxToolCalls {
+				option = &call
+			}
+			resp, err := c.analyzeTurn(ctx, s, q, option, false)
+			if errors.Is(err, errDiagnosticJSON) && !retried && ctx.Err() == nil {
+				retried = true
+				known = false // malformed response usage is unavailable
+				call = ToolCall{}
+				resp, err = c.analyzeTurn(ctx, s, q, option, true)
+				if err == nil && (call.Tool == "apply" || call.Tool == "panel") {
+					return Response{}, s, errors.New("格式重试禁止写入和打开面板")
+				}
+			}
+			if err != nil {
+				return Response{}, s, err
+			}
+			usage.PromptTokens += resp.Usage.PromptTokens
+			usage.CompletionTokens += resp.Usage.CompletionTokens
+			usage.TotalTokens += resp.Usage.TotalTokens
+			known = known && resp.UsageKnown
+			if call.Tool == "" {
+				resp.Usage = usage
+				resp.UsageKnown = known
+				return resp, s, nil
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return Response{}, s, err
