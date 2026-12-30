@@ -80,15 +80,16 @@ type Readback struct {
 
 // Report 是一次控制验证的完整记录。
 type Report struct {
-	GroupID      string `json:"-"` // Correlates the verdict with recorded control exchanges.
-	Original     float64
-	OriginalRegs []uint16
-	Target       float64  // 写入寄存器对应的工程值
-	Written      []uint16 // 按写入字节序编码的寄存器
-	WriteErr     error
-	Readbacks    []Readback
-	Result       Result
-	Hint         string // 确定性诊断给出的原因，例如字节序不一致
+	FeedbackBefore *uint16 `json:",omitempty"`
+	GroupID        string  `json:"-"` // Correlates the verdict with recorded control exchanges.
+	Original       float64
+	OriginalRegs   []uint16
+	Target         float64  // 写入寄存器对应的工程值
+	Written        []uint16 // 按写入字节序编码的寄存器
+	WriteErr       error
+	Readbacks      []Readback
+	Result         Result
+	Hint           string // 确定性诊断给出的原因，例如字节序不一致
 }
 
 // Encode 把工程值编码为要写入的寄存器（编码预览同样调用它）。
@@ -261,6 +262,14 @@ func validateControl(ctx context.Context, c *modbus.Client, t Target, regs []uin
 // Verify 读原值、写入 regs（Encode / EncodeText 的结果）、按 schedule 多次回读并判定（设计文档 11.4、11.5）。
 // 不自动恢复原值。
 func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, schedule []time.Duration) Report {
+	return VerifyWith(ctx, c, t, regs, schedule, Verification{})
+}
+
+// VerifyWith binds verification to the same station, connection and control lock.
+func VerifyWith(ctx context.Context, c *modbus.Client, t Target, regs []uint16, schedule []time.Duration, v Verification) Report {
+	if err := v.Validate(t); err != nil {
+		return Report{Result: ResultProtocolError, Hint: err.Error(), WriteErr: err}
+	}
 	if len(schedule) == 0 {
 		schedule = DefaultSchedule
 	}
@@ -297,19 +306,36 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 	defer release()
 	group := rand.Text()
 	rep.GroupID = group
-	defer func() { c.RecordControlResult(group, string(rep.Result), rep.Hint) }()
-	orig, origVal, err := t.read(ctx, c, group, true)
-	if err != nil {
-		rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, "读取原值失败："+err.Error(), err
-		return rep
+	defer func() {
+		detail := rep.Hint
+		if v.Mode != Original {
+			detail = v.Description() + " " + detail
+		}
+		c.RecordControlResult(group, string(rep.Result), detail)
+	}()
+	var initial uint16
+	switch v.Mode {
+	case Feedback:
+		initial, err = v.read(ctx, c, t.Slave, group, true)
+		if err != nil {
+			rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, "读取反馈失败，未写入："+err.Error(), err
+			return rep
+		}
+		rep.FeedbackBefore = &initial
+	case Original:
+		orig, origVal, err := t.read(ctx, c, group, true)
+		if err != nil {
+			rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, "读取原值失败："+err.Error(), err
+			return rep
+		}
+		rep.OriginalRegs, rep.Original = orig, origVal
 	}
-	rep.OriginalRegs, rep.Original = orig, origVal
 	if err := ctx.Err(); err != nil {
 		rep.Result, rep.Hint, rep.WriteErr = ResultProtocolError, "写入前已取消", err
 		return rep
 	}
 	if b, ok := t.bit(); ok {
-		rep.Written = []uint16{withBit(orig[0], b, regs[0] != 0)} // 只改这一位，其他位按刚读到的写回
+		rep.Written = []uint16{withBit(rep.OriginalRegs[0], b, regs[0] != 0)} // 只改这一位，其他位按刚读到的写回
 	}
 
 	rep.WriteErr = t.write(ctx, c, rep.Written, group)
@@ -331,6 +357,13 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 		return rep
 	}
 
+	if v.Mode == WriteOnly {
+		rep.Result, rep.Hint = ResultAcknowledged, "收到正常写应答，未验证实际状态"
+		if rep.WriteErr != nil {
+			rep.Result, rep.Hint = ResultUnknown, "未收到正常写应答，执行结果未知，请勿盲目重发"
+		}
+		return rep
+	}
 	start := time.Now()
 	for _, at := range schedule {
 		if d := at - time.Since(start); d > 0 {
@@ -342,8 +375,21 @@ func Verify(ctx context.Context, c *modbus.Client, t Target, regs []uint16, sche
 			}
 		}
 		rb := Readback{At: at}
-		rb.Registers, rb.Value, rb.Err = t.read(ctx, c, group, false)
+		if v.Mode == Feedback {
+			value, e := v.read(ctx, c, t.Slave, group, false)
+			rb.Err = e
+			if e == nil {
+				rb.Registers = []uint16{value}
+				rb.Value = float64(value)
+			}
+		} else {
+			rb.Registers, rb.Value, rb.Err = t.read(ctx, c, group, false)
+		}
 		rep.Readbacks = append(rep.Readbacks, rb)
+	}
+	if v.Mode == Feedback {
+		rep.Result, rep.Hint = v.classifyFeedback(rep, initial)
+		return rep
 	}
 	rep.Result, rep.Hint = classify(t, rep)
 	if ack && rep.Result != ResultPass {

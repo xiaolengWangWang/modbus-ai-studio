@@ -56,7 +56,8 @@ Windows 使用当前用户 DPAPI 加密保存密钥。默认不发送寄存器�
 常见问题：https://github.com/xiaolengWangWang/modbus-ai-studio/blob/main/docs/faq.md
 发布与下载：https://github.com/xiaolengWangWang/modbus-ai-studio/releases
 
-### 3.4.4 自主调试复核
+### 3.4.4 自主调试复核与写入验证
+- 桌面手动写入和 AI 单次授权默认原地址回读，也可选择仅写入或指定反馈点。正常应答不代表实际动作生效。
 - 调试事实和回读结论来自本地工具。寻点前按额度刷新快照，连续采样保留已恢复的变化。
 
 ### 3.4.3 自主调试报告修复

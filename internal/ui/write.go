@@ -19,14 +19,15 @@ import (
 
 // writeSpec 是一次写入验证：目标、要写入的寄存器，以及结果里怎么显示数值。
 type writeSpec struct {
-	owner   *session // 实际执行验证的会话；恢复原值必须绑定同一会话
-	title   string
-	target  control.Target
-	regs    []uint16 // 按写入字节序编码好的寄存器
-	value   float64  // 输入的目标值
-	rounded bool     // 整型取整改变了输入的值
-	format  func(float64) string
-	unit    string
+	verification control.Verification
+	owner        *session // 实际执行验证的会话；恢复原值必须绑定同一会话
+	title        string
+	target       control.Target
+	regs         []uint16 // 按写入字节序编码好的寄存器
+	value        float64  // 输入的目标值
+	rounded      bool     // 整型取整改变了输入的值
+	format       func(float64) string
+	unit         string
 }
 
 func (s writeSpec) withUnit(text string) string {
@@ -49,7 +50,7 @@ func (s writeSpec) showRegs(regs []uint16, o modbus.ByteOrder, v float64) string
 }
 
 // showWrite 打开选中单元的写入对话框：点表里的可写点按工程值写入；其他保持寄存器按窗口的显示格式写入；
-// 线圈写 ON / OFF。确认后都会多次回读验证（设计文档 13.4、第 11 章）。
+// 线圈写 ON / OFF。默认多次回读验证（设计文档 13.4、第 11 章）。
 func (ws *Workspace) showWrite(w *readWindow) {
 	if ws.readOnly {
 		ws.showReadOnlyInfo()
@@ -83,12 +84,35 @@ func (ws *Workspace) showWrite(w *readWindow) {
 // 返回的 update 由调用方挂到输入框的 OnChanged 上。
 func (ws *Workspace) writeForm(title string, fields []*widget.FormItem, build func() (writeSpec, []string, error)) (update func()) {
 	owner := ws.session // 确认框绑定打开时的设备会话，不允许跨连接写入
+	picker := newVerificationPicker(func() { update() })
+	initial, _, _ := build()
+	if initial.target.Bit == nil {
+		fields = append(fields, widget.NewFormItem("验证方式", picker.content))
+	}
+	originalBuild := build
+	build = func() (writeSpec, []string, error) {
+		spec, notes, err := originalBuild()
+		if err == nil {
+			spec.verification, err = picker.value(spec.target)
+		}
+		return spec, notes, err
+	}
+	hint := widget.NewLabel("")
+	hint.Wrapping = fyne.TextWrapWord
 	preview := widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
 	preview.Wrapping = fyne.TextWrapBreak
 	checks := widget.NewLabel("")
 	checks.Wrapping = fyne.TextWrapWord
 	update = func() {
 		spec, notes, err := build()
+		message := spec.verification.Description()
+		if picker.mode.SelectedIndex() != 1 {
+			message += " 写后 0 / 200 / 1000 ms 复核。"
+		}
+		if err != nil {
+			message = ""
+		}
+		hint.SetText(message)
 		var lines []string
 		if b := spec.target.Bit; err == nil && b != nil {
 			// 按位写要先读整个寄存器才知道写回什么，这里只能说明怎么写
@@ -120,7 +144,7 @@ func (ws *Workspace) writeForm(title string, fields []*widget.FormItem, build fu
 	content := container.NewVBox(widget.NewForm(fields...), widget.NewSeparator(),
 		widget.NewLabelWithStyle("编码预览", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), preview,
 		widget.NewLabelWithStyle("检查", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), checks,
-		widget.NewLabel("确认后写入，并在 0 / 200 / 1000 ms 回读验证。"))
+		hint)
 	d := dialog.NewCustomConfirm(title, "确认写入", "取消", content, func(ok bool) {
 		if !ok {
 			return
@@ -430,7 +454,9 @@ func unitSuffix(unit string) string {
 }
 
 var resultTitle = map[control.Result]string{
-	control.ResultPass:          "控制验证 PASS",
+	control.ResultPass:          "控制验证 PASS · 原地址回读一致",
+	control.ResultAcknowledged:  "设备已应答 · 未验证动作",
+	control.ResultFeedbackMatch: "反馈值符合期望 · 请核对现场动作",
 	control.ResultNotApplied:    "控制验证 FAILED：未生效",
 	control.ResultOverwritten:   "控制验证 FAILED：被覆盖",
 	control.ResultMismatch:      "控制验证 FAILED：值不符",
@@ -457,10 +483,10 @@ func (ws *Workspace) runVerify(spec writeSpec) {
 		return
 	}
 	spec.owner = s
-	progress := dialog.NewCustomWithoutButtons("控制验证", container.NewVBox(widget.NewLabel("写入并回读中…"), widget.NewProgressBarInfinite()), ws.win)
+	progress := dialog.NewCustomWithoutButtons("控制验证", container.NewVBox(widget.NewLabel("执行写入流程中…"), widget.NewProgressBarInfinite()), ws.win)
 	progress.Show()
 	go func() {
-		rep := control.Verify(s.ctx, s.client, spec.target, spec.regs, control.DefaultSchedule)
+		rep := control.VerifyWith(s.ctx, s.client, spec.target, spec.regs, control.DefaultSchedule, spec.verification)
 		uiDo(func() {
 			progress.Hide()
 			if !ws.closed {
@@ -480,8 +506,20 @@ func (ws *Workspace) showReport(spec writeSpec, rep control.Report) {
 		proto = rep.WriteErr.Error()
 	}
 	t := spec.target
-	original := spec.showRegs(rep.OriginalRegs, t.ReadOrder, rep.Original)
+	original := ""
+	if spec.verification.Mode != control.Original {
+		lines = append(lines, spec.verification.Description(), "请求写入值："+spec.showRegs(spec.regs, t.EncodeOrder(), spec.value))
+		if rep.FeedbackBefore != nil {
+			lines = append(lines, fmt.Sprintf("写入前反馈：%d", *rep.FeedbackBefore))
+		}
+		if rep.WriteErr == nil {
+			lines = append(lines, "协议写入：收到正常应答")
+		} else {
+			lines = append(lines, "流程异常："+rep.WriteErr.Error())
+		}
+	}
 	if rep.OriginalRegs != nil {
+		original = spec.showRegs(rep.OriginalRegs, t.ReadOrder, rep.Original)
 		lines = append(lines, "原值："+original, "目标："+spec.showRegs(spec.regs, t.EncodeOrder(), spec.value), "协议写入："+proto)
 		if t.Bit != nil && len(rep.Written) == 1 {
 			lines = append(lines, fmt.Sprintf("写回：%s = 0x%04X（只改第 %d 位，原来 0x%04X）",
@@ -493,6 +531,10 @@ func (ws *Workspace) showReport(spec writeSpec, rep control.Report) {
 			lines = append(lines, fmt.Sprintf("回读 %d ms：%v", rb.At.Milliseconds(), rb.Err))
 			continue
 		}
+		if spec.verification.Mode == control.Feedback {
+			lines = append(lines, fmt.Sprintf("反馈 %d ms：%d", rb.At.Milliseconds(), rb.Registers[0]))
+			continue
+		}
 		lines = append(lines, fmt.Sprintf("回读 %d ms：%s", rb.At.Milliseconds(), spec.showRegs(rb.Registers, t.ReadOrder, rb.Value)))
 	}
 	if rep.Hint != "" {
@@ -500,7 +542,9 @@ func (ws *Workspace) showReport(spec writeSpec, rep control.Report) {
 	}
 	title := widget.NewLabelWithStyle(resultTitle[rep.Result], fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	title.Importance = widget.SuccessImportance
-	if rep.Result != control.ResultPass {
+	if rep.Result == control.ResultAcknowledged {
+		title.Importance = widget.WarningImportance
+	} else if rep.Result != control.ResultPass && rep.Result != control.ResultFeedbackMatch {
 		title.Importance = widget.DangerImportance
 	}
 	body := widget.NewLabel(strings.Join(lines, "\n"))

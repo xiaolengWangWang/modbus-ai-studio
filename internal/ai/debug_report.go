@@ -63,7 +63,11 @@ func localDebugResult(s Snapshot, model Result) (Result, error) {
 			if verdict == "" {
 				return Result{}, errors.New("缺少本地控制结论")
 			}
-			text += fmt.Sprintf(" · 本地回读 %s（%d 次）", verdict, r.Readbacks)
+			if verdict == "ACK_ONLY" {
+				text += " · 收到正常写应答，未回读"
+			} else {
+				text += fmt.Sprintf(" · 本地控制结论 %s（回读 %d 次）", verdict, r.Readbacks)
+			}
 		case "stations":
 			var ok, exceptions []int
 			for _, h := range r.Answered {
@@ -124,7 +128,14 @@ func localDebugResult(s Snapshot, model Result) (Result, error) {
 	if verdict == "" {
 		out.Summary += "本轮无写入回读记录。"
 	} else {
-		out.Summary += "本地控制回读结论为 " + verdict + "。"
+		switch verdict {
+		case "ACK_ONLY":
+			out.Summary += "设备已应答，未验证实际动作。"
+		case "FEEDBACK_MATCH":
+			out.Summary += "末次反馈符合期望，不能单凭反馈确认本次动作。"
+		default:
+			out.Summary += "本地控制结论为 " + verdict + "。"
+		}
 	}
 	if verdict != "PASS" {
 		conflict := positiveWrite.MatchString(model.Summary)

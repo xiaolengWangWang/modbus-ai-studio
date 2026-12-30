@@ -20,12 +20,13 @@ import (
 )
 
 type debugGrant struct {
-	Slave    byte                `json:"slave"`
-	Address  uint16              `json:"offset"`
-	Value    uint16              `json:"raw_value"`
-	Function modbus.FunctionCode `json:"function"`
-	Until    time.Time           `json:"expires"`
-	used     bool
+	Verification control.Verification `json:"verification"`
+	Slave        byte                 `json:"slave"`
+	Address      uint16               `json:"offset"`
+	Value        uint16               `json:"raw_value"`
+	Function     modbus.FunctionCode  `json:"function"`
+	Until        time.Time            `json:"expires"`
+	used         bool
 }
 
 type debugRun struct {
@@ -90,7 +91,15 @@ func (t *aiTool) confirmDebug() {
 	}
 	history := widget.NewCheck("复查当前连接报文和日志，自动定位高频异常 02", nil)
 	audit := widget.NewCheck("审核授权区内点表并发送问题摘要（不含点名）", nil)
-	write := widget.NewCheck("另授权一次写入（单站 FC05 / FC06，含回读）", nil)
+	picker := newVerificationPicker(nil)
+	picker.content.Hide()
+	write := widget.NewCheck("另授权一次写入（单站 FC05 / FC06）", func(on bool) {
+		if on {
+			picker.content.Show()
+		} else {
+			picker.content.Hide()
+		}
+	})
 	addr, val, ttl := widget.NewEntry(), widget.NewEntry(), intEntry(60)
 	if t.ws.readOnly {
 		write.Disable()
@@ -103,6 +112,7 @@ func (t *aiTool) confirmDebug() {
 		widget.NewFormItem("异常定位", history), widget.NewFormItem("点表审核", audit),
 		widget.NewFormItem("本地寻点", use), widget.NewFormItem("数值授权", values),
 		widget.NewFormItem("控制", write), widget.NewFormItem("写入参数", container.NewGridWithColumns(3, widget.NewLabel("偏移"), widget.NewLabel("原始值"), widget.NewLabel("有效秒数"), addr, val, ttl)),
+		widget.NewFormItem("写入验证", picker.content),
 		widget.NewFormItem("发送范围", widget.NewLabel("提问、授权参数、工具结果。写入生效后取消不会撤销。")),
 	}
 	dialog.ShowForm("自主调试 · 本次授权", "授权并开始", "取消", fields, func(ok bool) {
@@ -132,7 +142,16 @@ func (t *aiTool) confirmDebug() {
 			if scope.Function == 1 {
 				fn = modbus.FuncWriteSingleCoil
 			}
-			d.grant = &debugGrant{Slave: byte(scope.From), Address: uint16(pos), Value: uint16(n), Function: fn, Until: time.Now().Add(time.Duration(seconds) * time.Second)}
+			v, e := picker.value(control.Target{Address: uint16(pos), Type: modbus.TypeUint16, Area: modbus.AreaOf(scope.Function)})
+			if e != nil {
+				t.state.SetText(e.Error())
+				return
+			}
+			if v.Mode == control.Feedback && (int(v.Address) < scope.Start || int(v.Address) > scope.End) {
+				t.state.SetText("反馈偏移必须在本次授权范围内")
+				return
+			}
+			d.grant = &debugGrant{Verification: v, Slave: byte(scope.From), Address: uint16(pos), Value: uint16(n), Function: fn, Until: time.Now().Add(time.Duration(seconds) * time.Second)}
 		}
 		d.initHistory(currentRecorder(), scope)
 		local := scope.Values && use.Checked
@@ -234,12 +253,22 @@ func (d *debugRun) run(ctx context.Context, a ai.ToolCall) (result any, err erro
 		}
 		sub, cancel := context.WithDeadline(ctx, g.Until)
 		defer cancel()
-		rep := control.Verify(sub, d.client, target, []uint16{g.Value}, control.DefaultSchedule)
+		rep := control.VerifyWith(sub, d.client, target, []uint16{g.Value}, control.DefaultSchedule, g.Verification)
 		if h := d.history; h != nil {
 			h.step.Group = rep.GroupID
 			h.step.Verdict = string(rep.Result)
 		}
 		d.steps[len(d.steps)-1] += fmt.Sprintf(" · Slave %d FC%02d 偏移 %d 原始值 %d · %s", g.Slave, byte(g.Function), g.Address, g.Value, resultTitle[rep.Result])
+		if g.Verification.Mode != control.Original {
+			d.steps[len(d.steps)-1] += " · " + g.Verification.Description() + " · " + rep.Hint
+			if g.Verification.Mode == control.Feedback {
+				for _, rb := range rep.Readbacks {
+					if rb.Err == nil {
+						d.steps[len(d.steps)-1] += fmt.Sprintf(" · %d ms 反馈 %d", rb.At.Milliseconds(), rb.Registers[0])
+					}
+				}
+			}
+		}
 		uiDo(func() {
 			if !d.ui.closed {
 				d.ui.state.SetText(resultTitle[rep.Result])

@@ -127,7 +127,13 @@ func aiHistoryText(rows []recorder.AIHistoryRow, err error) string {
 		if x.Address >= 0 {
 			fmt.Fprintf(&b, " · 偏移 %d · 数量 %d", x.Address, x.Quantity)
 		}
-		if x.Verdict != "" {
+		switch x.Verdict {
+		case "ACK_ONLY":
+			b.WriteString(" · 仅写入，已应答，未回读")
+		case "FEEDBACK_MATCH":
+			b.WriteString(" · 指定反馈值符合期望")
+		case "":
+		default:
 			fmt.Fprintf(&b, " · 回读结论 %s", x.Verdict)
 		}
 		if x.Group != "" {
